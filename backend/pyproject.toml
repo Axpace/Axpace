@@ -1,0 +1,16 @@
+[project]
+name = "axpace-api"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+  "fastapi>=0.115", "uvicorn>=0.34", "sqlalchemy>=2.0", "psycopg[binary]>=3.2",
+  "httpx>=0.28", "cryptography>=44", "python-multipart>=0.0.20", "openai>=3.24.0",
+  "python-dotenv>=1.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
