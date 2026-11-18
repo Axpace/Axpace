@@ -6,7 +6,7 @@ import zipfile
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,7 +17,7 @@ from sqlalchemy import select
 
 from . import config, db, schemas as s, service as svc, storage
 from .security import (bearer, connection_auth, current_user, decrypt, digest, encrypt,
-                       issue_session, password_matches, public_profile, supabase_auth)
+                       issue_session, password_matches, public_profile, supabase_auth, ensure_profile)
 
 @asynccontextmanager
 async def lifespan(app):
@@ -44,13 +44,69 @@ async def boundaries(request,call_next):
     response=await call_next(request)
     response.headers['Cache-Control']='no-store'
     response.headers['X-Content-Type-Options']='nosniff'
+    response.headers['Referrer-Policy']='no-referrer'
     return response
 
 P='/api/v1'
+
+def registration_origin(request):
+    if config.MODE != 'supabase': raise HTTPException(400, 'Registration requires Supabase')
+    origin = request.headers.get('origin')
+    if not origin or origin not in config.ORIGINS: raise HTTPException(403, 'Origin not allowed')
+    # ponytail: per-worker burst limit; Supabase enforces the shared Auth/email limits.
+    ip = 'registration:' + request.client.host
+    now = time.monotonic()
+    attempts[ip] = [t for t in attempts[ip] if t > now - 300]
+    if len(attempts[ip]) >= 3: raise HTTPException(429, 'Too many attempts; try again in five minutes')
+    attempts[ip].append(now)
+    return origin
+
+@app.post(P+'/auth/signup')
+def signup(body:s.Signup, request:Request):
+    origin = registration_origin(request)
+    supabase_auth('signup?' + urlencode({'redirect_to':origin+'/auth/confirm'}),
+                  {'email':body.email.lower().strip(), 'password':body.password,
+                   'data':{'display_name':body.display_name}}, hide_existing=True)
+    return {'ok':True}
+
+@app.post(P+'/auth/resend')
+def resend_confirmation(body:s.Recovery, request:Request):
+    origin = registration_origin(request)
+    supabase_auth('resend?' + urlencode({'redirect_to':origin+'/auth/confirm'}),
+                  {'type':'signup', 'email':body.email.lower().strip()}, hide_existing=True)
+    return {'ok':True}
+
+@app.post(P+'/auth/recover')
+def recover_password(body:s.Recovery,request:Request):
+    if config.MODE!='supabase': raise HTTPException(400,'Password recovery requires Supabase')
+    origin=request.headers.get('origin')
+    if not origin or origin not in config.ORIGINS: raise HTTPException(403,'Origin not allowed')
+    ip='recover:'+request.client.host
+    attempts[ip]=[t for t in attempts[ip] if t>time.monotonic()-300]
+    if len(attempts[ip])>=3: raise HTTPException(429,'Too many attempts; try again in five minutes')
+    attempts[ip].append(time.monotonic())
+    supabase_auth('recover?'+urlencode({'redirect_to':origin+'/auth/password'}),{'email':body.email.lower().strip()})
+    return {'ok':True}
+
+@app.post(P+'/auth/verify-link')
+def verify_link(body:s.VerifyLink):
+    if config.MODE!='supabase': raise HTTPException(400,'Email links require Supabase')
+    auth=supabase_auth('verify',body.model_dump())
+    with db.tx() as conn:
+        ensure_profile(conn,auth['user'])
+    return {'access_token':auth['access_token']}
+
+@app.put(P+'/auth/password')
+def update_password(body:s.Password,request:Request,response:Response,user=Depends(current_user)):
+    if config.MODE!='supabase': raise HTTPException(400,'Password recovery requires Supabase')
+    supabase_auth('user',{'password':body.password},bearer(request),method='PUT')
+    response.delete_cookie('axpace_refresh',path=P+'/auth')
+    return {'ok':True}
+
 @app.get(P+'/health')
 def health():
     return {'configured':db.engine is not None,'mode':config.MODE,'cloud_status':'deferred' if config.MODE=='local' else 'configured',
-            'max_file_bytes':config.MAX_FILE}
+            'max_file_bytes':config.MAX_FILE,'managed_execution':config.MANAGED_EXECUTION}
 
 attempts=defaultdict(list)
 def cookie(response,value):
@@ -70,7 +126,7 @@ def login(body:s.Login,request:Request,response:Response):
             access,refresh=issue_session(conn,users[0]['id'])
         else:
             auth=supabase_auth('token?grant_type=password',{'email':body.email,'password':body.password})
-            if not users or users[0]['id']!=auth['user']['id']: raise HTTPException(403,'Invited accounts only')
+            users = [ensure_profile(conn,auth['user'])]
             access,refresh=auth['access_token'],auth['refresh_token']
         cookie(response,refresh)
         return {'access_token':access,'user':public_profile(users[0],True)}
@@ -90,8 +146,7 @@ def refresh(request:Request,response:Response):
         else:
             auth=supabase_auth('token?grant_type=refresh_token',{'refresh_token':token})
             access,new_refresh=auth['access_token'],auth['refresh_token']
-            user=db.one(conn,db.profiles,auth['user']['id'])
-            if not user: raise HTTPException(403,'Invited accounts only')
+            user=ensure_profile(conn,auth['user'])
         cookie(response,new_refresh)
         return {'access_token':access,'user':public_profile(user,True)}
 
@@ -99,7 +154,7 @@ def refresh(request:Request,response:Response):
 def logout(request:Request,response:Response,user=Depends(current_user)):
     if config.MODE=='local':
         with db.tx() as conn: conn.execute(db.sessions.delete().where(db.sessions.c.user_id==user['id']))
-    else: supabase_auth('logout',{},bearer(request))
+    else: supabase_auth('logout?scope=local',{},bearer(request))
     response.delete_cookie('axpace_refresh',path=P+'/auth')
     return {'ok':True}
 
@@ -130,10 +185,16 @@ def environment(ident:str,user=Depends(current_user)):
 
 def save_environment(body,user,ident=None):
     data=body.model_dump()
+    original=data.pop('configuration',None)
+    if original is not None:
+        from .imports import validate_config
+        data['configuration_cipher']=encrypt(json.dumps(validate_config(original)))
     fields={k:data.pop(k) for k in ('title','summary','category')}
     with db.tx() as conn:
         if ident:
-            svc.own(conn,db.environments,ident,user['id'])
+            previous=svc.own(conn,db.environments,ident,user['id'])
+            if 'configuration' not in body.model_fields_set and previous['data'].get('configuration_cipher'):
+                data['configuration_cipher']=previous['data']['configuration_cipher']
             db.change(conn,db.environments,ident,**fields,data=data)
         else: ident=db.add(conn,db.environments,creator_id=user['id'],**fields,data=data)['id']
         return svc.environment_view(db.one(conn,db.environments,ident),user['id'])
@@ -148,6 +209,8 @@ def list_products(user=Depends(current_user)):
     with db.tx() as conn: return [db.flatten(r) for r in db.rows(conn,db.products)]
 
 def save_product(body,user,ident=None):
+    if body.execution_mode=='openai' and not config.MANAGED_EXECUTION:
+        raise HTTPException(409,'Hosted agent execution is unavailable. Choose manual delivery or a connected agent.')
     with db.tx() as conn:
         svc.own(conn,db.environments,body.environment_id,user['id'])
         if body.execution_mode=='openai':
@@ -180,10 +243,12 @@ def list_agents(user=Depends(current_user)):
 
 @app.get(P+'/agents/schema')
 def agent_schema(user=Depends(current_user)):
+    if not config.MANAGED_EXECUTION: raise HTTPException(409,'Hosted agent settings are unavailable. Use a connected agent.')
     from .openai_provider import config_schema
     return config_schema()
 
 def save_agent(body,user,ident=None):
+    if not config.MANAGED_EXECUTION: raise HTTPException(409,'Hosted agent settings are unavailable. Use a connected agent.')
     from .openai_provider import validate_configuration
     cfg=dict(body.config)
     cfg['agent']={**cfg.get('agent',{}),'model':body.model,'instructions':body.instructions}
@@ -259,6 +324,8 @@ def create_order(body:s.NewOrder,user=Depends(current_user)):
                 raise HTTPException(409,'Idempotency key reused with different order')
             return svc.safe_order(conn,order,user['id'])
         product=db.flatten(svc.require(db.one(conn,db.products,body.product_id)))
+        if product['execution_mode']=='openai' and not config.MANAGED_EXECUTION:
+            raise HTTPException(409,'This service requires a hosted agent executor which is currently unavailable')
         if product['creator_id']==user['id']: raise HTTPException(422,'Use a buyer account to order your own service')
         svc.validate_files(conn,body.input_file_ids,user['id'])
         execution={}
@@ -291,6 +358,8 @@ async def action(ident:str,body:s.Action,user=Depends(current_user)):
     remote=None
     with db.tx() as conn:
         order=svc.participant(conn,ident,user['id'])
+        if not config.MANAGED_EXECUTION and order['product_snapshot']['execution_mode']=='openai' and body.action in ('revise','retry','input','tool_result','approval','reconcile'):
+            raise HTTPException(409,'Hosted agent execution is currently unavailable')
         db.lock_creator(conn,order['creator_id'])
         order=svc.participant(conn,ident,user['id'])
         creator=user['id']==order['creator_id']
@@ -394,6 +463,8 @@ def download(ident:str,user=Depends(current_user)):
 
 @app.get(P+'/skills/axpace-connect.zip')
 def skill_zip(user=Depends(current_user)):
+    if config.SKILL_ARCHIVE is not None:
+        return Response(config.SKILL_ARCHIVE,media_type='application/zip',headers={'Content-Disposition':'attachment; filename=axpace-connect.zip'})
     folder=config.ROOT/'skills'/'axpace-connect'
     buffer=io.BytesIO()
     with zipfile.ZipFile(buffer,'w',zipfile.ZIP_DEFLATED) as archive:
@@ -506,3 +577,8 @@ def connector_download(ident:str,file_id:str,request:Request,connection=Depends(
         if file_id not in (order['input_file_ids'] or []): raise HTTPException(404,'Input file not found')
         f=svc.require(db.one(conn,db.files,file_id))
     return download_response(f)
+
+@app.post(P+'/configuration-imports/preview')
+def preview_configuration(body:s.ImportConfiguration,user=Depends(current_user)):
+    from .imports import preview
+    return preview([d.model_dump() for d in body.documents],body.provider)

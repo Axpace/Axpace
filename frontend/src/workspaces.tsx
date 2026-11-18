@@ -1,3 +1,7 @@
+import {
+  ConfigurationImport,
+  type ImportPreview,
+} from "./configuration-import";
 import { useState, useEffect, type FormEvent } from "react";
 import {
   Link,
@@ -194,7 +198,7 @@ export function WorkspaceDetail() {
   const own = env.creator_id === user.id;
   return (
     <>
-      <Link to="/" className="back-link">
+      <Link to="/app" className="back-link">
         <ArrowLeft size={16} />
         {t("allWorkspaces")}
       </Link>
@@ -328,7 +332,7 @@ export function CreatorProfile() {
   const { environments, products } = profile;
   return (
     <>
-      <Link to="/" className="back-link">
+      <Link to="/app" className="back-link">
         <ArrowLeft size={16} />
         {t("discover")}
       </Link>
@@ -457,8 +461,25 @@ const blankEnvironment: Omit<Environment, "id" | "creator_id"> = {
 };
 export function EnvironmentEditor() {
   const { id } = useParams(),
-    { t, notify } = useApp(),
+    { t, notify, language } = useApp(),
     navigate = useNavigate();
+  const tr = (ko: string, en: string) => (language === "ko" ? ko : en);
+  const [stage, setStage] = useState(id ? "edit" : "import");
+  function applyImport(result: ImportPreview) {
+    setValue((v) => ({
+      ...v,
+      title: result.title || v.title,
+      summary: result.summary || v.summary,
+      configuration: result.configuration,
+      public_fields: [],
+    }));
+    setTextFields((v) => ({
+      ...v,
+      tools: result.tools.join("\n"),
+      roles: result.roles.join("\n"),
+    }));
+    setStage("edit");
+  }
   const [value, setValue] = useState(blankEnvironment),
     [busy, setBusy] = useState(false),
     [loading, setLoading] = useState(!!id),
@@ -487,6 +508,7 @@ export function EnvironmentEditor() {
             use_cases: e.use_cases || [],
             public_fields: e.public_fields || [],
             cover_color: e.cover_color,
+            configuration: e.configuration,
           });
           setLoaded(true);
           setTextFields({
@@ -531,128 +553,199 @@ export function EnvironmentEditor() {
       </Link>
       <PageHeader
         title={t(id ? "workspaceEditor" : "newEnvironment")}
-        subtitle={t("editorSub")}
+        subtitle={tr(
+          "기존 구성을 가져오고, 공유할 내용을 선택하세요.",
+          "Bring your configuration, then choose what to share.",
+        )}
       />
-      <form className="editor-layout" onSubmit={submit}>
-        <div className="form-stack">
-          <section className="form-panel">
-            <h2>{t("overview")}</h2>
-            <Field label={t("title")}>
-              <input
-                required
-                maxLength={180}
-                value={value.title}
-                onChange={(e) => setValue({ ...value, title: e.target.value })}
-              />
-            </Field>
-            <Field label={t("summary")}>
-              <textarea
-                required
-                rows={3}
-                maxLength={4000}
-                value={value.summary}
-                onChange={(e) =>
-                  setValue({ ...value, summary: e.target.value })
-                }
-              />
-            </Field>
-            <div className="field-row">
-              <Field label={t("category")}>
-                <input
-                  required
-                  value={value.category}
-                  maxLength={80}
-                  onChange={(e) =>
-                    setValue({ ...value, category: e.target.value })
-                  }
-                  placeholder={t("categoryPlaceholder")}
-                />
-              </Field>
-              <Field label={t("coverColor")}>
-                <div className="color-picker">
-                  {["#edf1fc", "#e8f1ec", "#faf0e3", "#f2eafb", "#e6f1f4"].map(
-                    (color) => (
-                      <button
-                        key={color}
-                        type="button"
-                        style={{ background: color }}
-                        className={value.cover_color === color ? "chosen" : ""}
-                        aria-label={color}
-                        onClick={() =>
-                          setValue({ ...value, cover_color: color })
-                        }
-                      >
-                        {value.cover_color === color && <Check size={17} />}
-                      </button>
-                    ),
-                  )}
-                </div>
-              </Field>
-            </div>
-          </section>
-          <section className="form-panel">
-            <h2>{t("steps")}</h2>
-            {(["tools", "roles", "steps", "use_cases"] as const).map((key) => (
-              <Field
-                key={key}
-                label={t(key === "use_cases" ? "useCases" : key)}
-                hint={t("lineHint")}
-              >
-                <textarea
-                  rows={3}
-                  value={textFields[key]}
-                  onChange={(e) =>
-                    setTextFields({ ...textFields, [key]: e.target.value })
-                  }
-                />
-              </Field>
-            ))}
-          </section>
-        </div>
-        <aside className="editor-aside">
-          <div className="form-panel">
-            <h2>
-              <LockKeyhole size={18} />
-              {t("publicFields")}
-            </h2>
-            <p className="muted small-copy">{t("publicFieldsHint")}</p>
-            {(["tools", "roles", "steps", "use_cases"] as const).map((key) => (
-              <label key={key} className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={value.public_fields.includes(key)}
-                  onChange={(e) =>
-                    setValue({
-                      ...value,
-                      public_fields: e.target.checked
-                        ? [...value.public_fields, key]
-                        : value.public_fields.filter((x) => x !== key),
-                    })
-                  }
-                />
-                <span>{t(key === "use_cases" ? "useCases" : key)}</span>
-              </label>
-            ))}
+      {stage === "import" ? (
+        <ConfigurationImport
+          onApply={applyImport}
+          onManual={() => setStage("edit")}
+          onCancel={id || value.title ? () => setStage("edit") : undefined}
+        />
+      ) : (
+        <>
+          <div className="import-edit-bar">
+            <span>{tr("02 / 공유할 내용", "02 / Sharing details")}</span>
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => setStage("import")}
+            >
+              {tr("구성 가져오기", "Import configuration")}
+            </button>
           </div>
-          {error && <ErrorBox error={error} />}
-          <button
-            className="button primary full-width"
-            disabled={busy || !loaded}
-          >
-            {t(busy ? "saving" : "save")}
-          </button>
-          <Link to="/my-workspaces" className="button ghost full-width">
-            {t("cancel")}
-          </Link>
-        </aside>
-      </form>
+          {value.configuration && (
+            <details className="form-panel import-private">
+              <summary>
+                {tr(
+                  "가져온 구성 · 제작자만 볼 수 있습니다",
+                  "Imported configuration · creator only",
+                )}
+              </summary>
+              <p>
+                {tr(
+                  "모델·지침·연결 설정은 공개 페이지에 포함되지 않습니다. 실행은 서비스 설정에서 별도로 연결하세요.",
+                  "Models, instructions and connection settings are not published. Connect execution separately in service settings.",
+                )}
+              </p>
+              <pre>{JSON.stringify(value.configuration, null, 2)}</pre>
+              <button
+                type="button"
+                className="button ghost"
+                onClick={() => setValue({ ...value, configuration: null })}
+              >
+                {tr("가져온 구성 제거", "Remove imported configuration")}
+              </button>
+            </details>
+          )}
+          <form className="editor-layout" onSubmit={submit}>
+            <div className="form-stack">
+              <section className="form-panel">
+                <h2>{t("overview")}</h2>
+                <Field label={t("title")}>
+                  <input
+                    required
+                    maxLength={180}
+                    value={value.title}
+                    onChange={(e) =>
+                      setValue({ ...value, title: e.target.value })
+                    }
+                  />
+                </Field>
+                <Field label={t("summary")}>
+                  <textarea
+                    required
+                    rows={3}
+                    maxLength={4000}
+                    value={value.summary}
+                    onChange={(e) =>
+                      setValue({ ...value, summary: e.target.value })
+                    }
+                  />
+                </Field>
+                <div className="field-row">
+                  <Field label={t("category")}>
+                    <input
+                      required
+                      value={value.category}
+                      maxLength={80}
+                      onChange={(e) =>
+                        setValue({ ...value, category: e.target.value })
+                      }
+                      placeholder={t("categoryPlaceholder")}
+                    />
+                  </Field>
+                  <Field label={t("coverColor")}>
+                    <div className="color-picker">
+                      {[
+                        "#edf1fc",
+                        "#e8f1ec",
+                        "#faf0e3",
+                        "#f2eafb",
+                        "#e6f1f4",
+                      ].map((color) => (
+                        <button
+                          key={color}
+                          type="button"
+                          style={{ background: color }}
+                          className={
+                            value.cover_color === color ? "chosen" : ""
+                          }
+                          aria-label={color}
+                          onClick={() =>
+                            setValue({ ...value, cover_color: color })
+                          }
+                        >
+                          {value.cover_color === color && <Check size={17} />}
+                        </button>
+                      ))}
+                    </div>
+                  </Field>
+                </div>
+              </section>
+              <section className="form-panel">
+                <h2>
+                  {tr("공개할 구성 요약", "Public configuration summary")}
+                </h2>
+                {(["tools", "roles", "steps", "use_cases"] as const).map(
+                  (key) => (
+                    <Field
+                      key={key}
+                      label={t(key === "use_cases" ? "useCases" : key)}
+                      hint={
+                        key === "steps" || key === "use_cases"
+                          ? tr(
+                              "선택 입력 · 구성에 없는 작업 순서는 자동으로 만들지 않습니다.",
+                              "Optional · workflow order is not inferred from configuration.",
+                            )
+                          : t("lineHint")
+                      }
+                    >
+                      <textarea
+                        rows={3}
+                        value={textFields[key]}
+                        onChange={(e) =>
+                          setTextFields({
+                            ...textFields,
+                            [key]: e.target.value,
+                          })
+                        }
+                      />
+                    </Field>
+                  ),
+                )}
+              </section>
+            </div>
+            <aside className="editor-aside">
+              <div className="form-panel">
+                <h2>
+                  <LockKeyhole size={18} />
+                  {t("publicFields")}
+                </h2>
+                <p className="muted small-copy">{t("publicFieldsHint")}</p>
+                {(["tools", "roles", "steps", "use_cases"] as const).map(
+                  (key) => (
+                    <label key={key} className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={value.public_fields.includes(key)}
+                        onChange={(e) =>
+                          setValue({
+                            ...value,
+                            public_fields: e.target.checked
+                              ? [...value.public_fields, key]
+                              : value.public_fields.filter((x) => x !== key),
+                          })
+                        }
+                      />
+                      <span>{t(key === "use_cases" ? "useCases" : key)}</span>
+                    </label>
+                  ),
+                )}
+              </div>
+              {error && <ErrorBox error={error} />}
+              <button
+                className="button primary full-width"
+                disabled={busy || !loaded}
+              >
+                {t(busy ? "saving" : "save")}
+              </button>
+              <Link to="/my-workspaces" className="button ghost full-width">
+                {t("cancel")}
+              </Link>
+            </aside>
+          </form>
+        </>
+      )}
     </>
   );
 }
 export function ProductEditor() {
   const { id } = useParams(),
     [search] = useSearchParams(),
-    { t, user, notify } = useApp(),
+    { t, user, notify, managedExecution } = useApp(),
     navigate = useNavigate();
   const { data: catalog } = useResource<Catalog>("/catalog"),
     { data: agentData } = useResource<Agent[]>("/agents"),
@@ -793,6 +886,7 @@ export function ProductEditor() {
                     type="radio"
                     name="mode"
                     value={mode}
+                    disabled={mode === "openai" && !managedExecution}
                     checked={value.execution_mode === mode}
                     onChange={() =>
                       setValue({ ...value, execution_mode: mode })
@@ -802,6 +896,7 @@ export function ProductEditor() {
                 </label>
               ))}
             </div>
+            {!managedExecution && <p className="muted">{t("connectedExecutionOnly")}</p>}
             {value.execution_mode === "openai" && (
               <Field label={t("agents")}>
                 <select

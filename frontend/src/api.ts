@@ -1,8 +1,10 @@
 import type { User } from "./types";
-const BASE = import.meta.env.VITE_API_URL || "/api/v1";
+import { request, openUrl, saveFile } from "./client.ts";
 let token: string | null = null;
 let refreshing: Promise<string | null> | null = null;
+let authGeneration = 0;
 export const setToken = (value: string | null) => {
+  authGeneration++;
   token = value;
 };
 function errorText(body: unknown, fallback: string): string {
@@ -22,19 +24,22 @@ function errorText(body: unknown, fallback: string): string {
   return fallback;
 }
 export async function refresh(): Promise<string | null> {
+  const generation = authGeneration;
   if (!refreshing)
-    refreshing = fetch(`${BASE}/auth/refresh`, {
+    refreshing = request('/auth/refresh', {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: "{}",
     })
       .then(async (r) => {
+        if (generation !== authGeneration) return null;
         if (!r.ok) {
           token = null;
           return null;
         }
         const data = await r.json();
+        if (generation !== authGeneration) return null;
         token = data.access_token;
         return token;
       })
@@ -53,7 +58,7 @@ export async function api<T>(
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (options.body && !(options.body instanceof FormData))
     headers.set("Content-Type", "application/json");
-  const response = await fetch(`${BASE}${path}`, {
+  const response = await request(path, {
     ...options,
     headers,
     credentials: "include",
@@ -77,7 +82,7 @@ async function downloadPath(
   filename: string,
   retry = true,
 ): Promise<void> {
-  const response = await fetch(`${BASE}${path}`, {
+  const response = await request(path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     credentials: "include",
   });
@@ -93,17 +98,12 @@ async function downloadPath(
   if (response.headers.get("content-type")?.includes("application/json")) {
     const data = await response.json();
     if (data.url) {
-      window.open(data.url, "_blank", "noopener,noreferrer");
+      await openUrl(data.url);
       return;
     }
     throw new Error("Missing download URL");
   }
-  const url = URL.createObjectURL(await response.blob()),
-    link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  await saveFile(await response.blob(), filename);
 }
 export const download = (id: string, filename: string) =>
   downloadPath(`/files/${encodeURIComponent(id)}/download`, filename);

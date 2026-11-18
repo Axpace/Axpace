@@ -1,0 +1,10 @@
+{
+  "name": "axpace-local",
+  "interface": {"displayName": "Axpace"},
+  "plugins": [{
+    "name": "axpace-session-export",
+    "source": {"source": "local", "path": "./plugins/axpace-session-export"},
+    "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+    "category": "Productivity"
+  }]
+}

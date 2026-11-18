@@ -1,0 +1,62 @@
+{
+  "name": "axpace-landing",
+  "account_id": "5552728c38966fb9eececebdb4f63794",
+  "main": "src/entry.py",
+  "compatibility_date": "2026-10-09",
+  "compatibility_flags": [
+    "python_workers"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false
+  },
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "89f1ecabedf7438a933d987ed5dab285"
+    }
+  ],
+  "build": {
+    "command": "python3 build.py"
+  },
+  "assets": {
+    "directory": "../../frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*",
+      "/openapi.json",
+      "/docs",
+      "/docs/*",
+      "/redoc"
+    ]
+  },
+  "routes": [
+    {
+      "pattern": "axpace.app/*",
+      "zone_name": "axpace.app"
+    }
+  ],
+  "env": {
+    "preview": {
+      "name": "axpace-web-preview",
+      "workers_dev": true,
+      "routes": [],
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE",
+          "id": "89f1ecabedf7438a933d987ed5dab285"
+        }
+      ],
+      "triggers": {
+        "crons": []
+      }
+    }
+  },
+  "triggers": {
+    "crons": [
+      "* * * * *"
+    ]
+  }
+}

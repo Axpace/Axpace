@@ -11,6 +11,22 @@ from .security import decrypt
 ACTIVE = ('starting','running','needs_input','cancel_requested','unknown')
 TERMINAL = ('completed','cancelled','failed')
 
+def expire_external_runs():
+    now = datetime.now(timezone.utc)
+    with db.tx() as conn:
+        active = db.rows(conn, db.runs, db.runs.c.connection_id.is_not(None), db.runs.c.status.in_(ACTIVE))
+        for candidate in active:
+            db.lock_creator(conn, candidate['creator_id'])
+            run = db.one(conn, db.runs, candidate['id'])
+            if run['status'] not in ACTIVE or run['status'] == 'cancel_requested': continue
+            order = db.one(conn, db.orders, run['order_id'])
+            if (now - datetime.fromisoformat(run['started_at'])).total_seconds() >= 3600:
+                db.change(conn, db.runs, run['id'], status='cancel_requested')
+                status(conn, order, 'cancel_requested')
+            elif run['last_seen_at'] and (now - datetime.fromisoformat(run['last_seen_at'])).total_seconds() > 120 and run['status'] != 'unknown':
+                db.change(conn, db.runs, run['id'], status='unknown', data={**run['data'], 'error':'Connection heartbeat overdue; verify external execution'})
+                status(conn, order, 'unknown')
+
 def require(row):
     if not row: raise HTTPException(404, 'Not found')
     return row
@@ -34,6 +50,9 @@ def status(conn, order, value):
 
 def environment_view(row, user_id):
     data = db.flatten(row)
+    cipher = data.pop('configuration_cipher',None)
+    if cipher and row['creator_id'] == user_id:
+        data['configuration'] = json.loads(decrypt(cipher))
     if row['creator_id'] != user_id:
         for name in ('tools','roles','steps','use_cases'):
             if name not in data.get('public_fields', []): data.pop(name, None)

@@ -17,6 +17,7 @@ export type Environment = {
   use_cases: string[];
   public_fields: string[];
   cover_color: string;
+  configuration?: Record<string, unknown> | null;
   created_at?: string;
 };
 export type Product = {
@@ -131,6 +132,8 @@ export type Catalog = {
   products: Product[];
 };
 export type Health = {
+  managed_execution?: boolean;
+  max_file_bytes?: number;
   configured?: boolean;
   ready?: boolean;
   status?: string;

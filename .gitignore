@@ -11,4 +11,13 @@ dist/
 .DS_Store
 *.egg-info/
 *.tsbuildinfo
-supabase/.temp/
+**/supabase/.temp/
+
+.wrangler/
+
+# Cloudflare Python build artifacts
+.venv-workers/
+python_modules/
+deploy/cloudflare/src/axpace/
+deploy/cloudflare/src/connect_archive.py
+target/

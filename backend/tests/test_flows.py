@@ -337,3 +337,165 @@ def test_login_refresh_logout_and_secret_validation_errors(api):
     assert cross_site.status_code == 403
     assert api.client.post(P + '/auth/logout', headers={'Authorization': 'Bearer ' + new}).status_code == 200
     assert api.client.get(P + '/me', headers={'Authorization': 'Bearer ' + new}).status_code == 401
+
+
+def test_configuration_import_and_private_storage(api):
+    import json
+    from axpace.imports import LIMIT
+    openai = {'agent': {'name':'Research','model':'gpt-test','instructions':'private instructions',
+                       'tools':[{'type':'mcp','server_label':'Research MCP','headers':{'Authorization':'private-value'}}],
+                       'max_tokens':1234,'reasoning':{'effort':'high'},'text':{'format':{'type':'json_object'}}},
+              'environment':{'type':'none','skills':[{'name':'Research notes'}]}}
+    preview = call(api,'creator','POST','/configuration-imports/preview',json={
+        'documents':[{'name':'agent.json','text':json.dumps(openai)}]})
+    assert preview['inventory']['model']=='gpt-test'
+    assert preview['inventory']['mcp']==['Research MCP']
+    assert preview['inventory']['skills']==['Research notes']
+    assert preview['configuration']['documents'][0]['config']['agent']['max_tokens']==1234
+    assert 'private-value' not in json.dumps(preview)
+    payload={'title':'Imported','summary':'My setup','category':'Research','public_fields':[],
+             'tools':preview['tools'],'configuration':preview['configuration']}
+    saved=call(api,'creator','POST','/environments',json=payload)
+    assert saved['configuration']==preview['configuration']
+    with db.tx() as conn:
+        assert 'private instructions' not in json.dumps(db.one(conn,db.environments,saved['id']))
+    for path in [f"/environments/{saved['id']}",'/catalog',f"/profiles/{api.users['creator']['id']}"]:
+        public=call(api,'buyer','GET',path)
+        assert 'configuration' not in json.dumps(public)
+        assert 'private instructions' not in json.dumps(public)
+        assert 'Research MCP' not in json.dumps(public)
+    payload.pop('configuration')
+    assert call(api,'creator','PUT',f"/environments/{saved['id']}",json=payload)['configuration']
+    payload['configuration']=None
+    assert 'configuration' not in call(api,'creator','PUT',f"/environments/{saved['id']}",json=payload)
+    markdown='---\nname: Writer\nmodel:\n  id: claude-test\nskills:\n  - name: Editor\n---\nPrivate writing instructions'
+    claude=call(api,'creator','POST','/configuration-imports/preview',json={'documents':[{'name':'writer.md','text':markdown}]})
+    assert claude['inventory']['provider']=='claude' and claude['inventory']['skills']==['Editor']
+    skill=call(api,'creator','POST','/configuration-imports/preview',json={'documents':[
+        {'name':'writer/SKILL.md','text':'---\nname: writer\ndescription: Writes notes\n---\nWrite notes.'}]})
+    assert skill['title']=='writer' and skill['inventory']['has_instructions']
+    for name,text in [('bad.json','[]'),('bad.json','{"foo":1}'),('agent.md','---\nname: &a x\nmodel: *a\n---\nTest'),('../agent.json','{}')]:
+        call(api,'creator','POST','/configuration-imports/preview',422,json={'documents':[{'name':name,'text':text}]})
+    call(api,'creator','POST','/configuration-imports/preview',413,json={'documents':[{'name':'agent.json','text':'가'*(LIMIT//2)}]})
+
+
+def test_cloud_password_recovery_guards_and_update(api, monkeypatch):
+    from axpace import config, security
+    from fastapi import HTTPException
+    monkeypatch.setattr(config, 'MODE', 'supabase')
+    main.attempts.clear()
+    calls = []
+    user = api.users['buyer']
+    def auth(path, data=None, token=None, method=None):
+        calls.append((path, data, token, method))
+        if path == 'verify':
+            if data['token_hash'] == 'expired': raise HTTPException(401, 'Expired link')
+            return {'access_token': 'verified-access', 'user': {'id': user['id'], 'email':user['email'], 'email_confirmed_at':'confirmed'}}
+        if path == 'user' and method is None:
+            if token != 'verified-access': raise HTTPException(401, 'Invalid access')
+            return {'id': user['id'], 'email':user['email'], 'email_confirmed_at':'confirmed'}
+        return {}
+    monkeypatch.setattr(main, 'supabase_auth', auth)
+    monkeypatch.setattr(security, 'supabase_auth', auth)
+    origin = config.ORIGINS[0]
+    assert api.client.post(P+'/auth/recover',json={'email':'buyer@example.test'}).status_code == 403
+    r=api.client.post(P+'/auth/recover',headers={'Origin':origin},json={'email':'buyer@example.test'})
+    assert r.status_code == 200
+    assert 'redirect_to=' in calls[-1][0] and '%2Fauth%2Fpassword' in calls[-1][0]
+    assert api.client.post(P+'/auth/verify-link',json={'token_hash':'expired','type':'recovery'}).status_code == 401
+    assert api.client.post(P+'/auth/verify-link',json={'token_hash':'valid','type':'signup'}).status_code == 200
+    r=api.client.post(P+'/auth/verify-link',json={'token_hash':'valid','type':'recovery'})
+    assert r.json() == {'access_token':'verified-access'}
+    assert api.client.put(P+'/auth/password',json={'password':'a-new-long-password'}).status_code == 401
+    headers={'Authorization':'Bearer verified-access'}
+    r=api.client.put(P+'/auth/password',headers=headers,json={'password':'tiny-secret'})
+    assert r.status_code == 422 and 'tiny-secret' not in r.text
+    r=api.client.put(P+'/auth/password',headers=headers,json={'password':'a-new-long-password'})
+    assert r.status_code == 200
+    assert calls[-1] == ('user',{'password':'a-new-long-password'},'verified-access','PUT')
+    for _ in range(2):
+        assert api.client.post(P+'/auth/recover',headers={'Origin':origin},json={'email':'buyer@example.test'}).status_code == 200
+    assert api.client.post(P+'/auth/recover',headers={'Origin':origin},json={'email':'buyer@example.test'}).status_code == 429
+
+
+def test_public_registration_and_verified_profile(api, monkeypatch):
+    from axpace import config, security
+    from uuid import uuid4
+    monkeypatch.setattr(config, 'MODE', 'supabase')
+    main.attempts.clear()
+    info = {'id':str(uuid4()), 'email':'new@example.test', 'email_confirmed_at':'now',
+            'user_metadata':{'display_name':'New member','role':'admin'}}
+    calls = []
+    def auth(path, data=None, token=None, method=None, **kwargs):
+        calls.append((path, data))
+        if path == 'user': return dict(info)
+        return {'access_token':'access','refresh_token':'refresh','user':dict(info)}
+    monkeypatch.setattr(main, 'supabase_auth', auth)
+    monkeypatch.setattr(security, 'supabase_auth', auth)
+    payload = {'email':info['email'], 'password':'a-long-test-password', 'display_name':'New member'}
+    origin = {'Origin':config.ORIGINS[0]}
+    assert api.client.post(P+'/auth/signup',json=payload).status_code == 403
+    assert api.client.post(P+'/auth/signup',headers=origin,json={**payload,'password':'short'}).status_code == 422
+    assert api.client.post(P+'/auth/signup',headers=origin,json=payload).json() == {'ok':True}
+    assert '%2Fauth%2Fconfirm' in calls[-1][0]
+    with db.tx() as conn: assert db.one(conn,db.profiles,info['id']) is None
+    for _ in range(2):
+        assert api.client.post(P+'/auth/resend',headers=origin,json={'email':info['email']}).status_code == 200
+    assert api.client.post(P+'/auth/resend',headers=origin,json={'email':info['email']}).status_code == 429
+    info['email_confirmed_at'] = None
+    headers = {'Authorization':'Bearer access'}
+    assert api.client.get(P+'/me',headers=headers).status_code == 403
+    info['email_confirmed_at'] = 'now'
+    for _ in range(2):
+        response = api.client.get(P+'/me',headers=headers)
+        assert response.status_code == 200 and response.json()['id'] == info['id']
+        assert 'role' not in response.json()
+    with db.tx() as conn: assert len(db.rows(conn,db.profiles,db.profiles.c.id==info['id'])) == 1
+    assert api.client.post(P+'/auth/login',json={'email':info['email'],'password':payload['password']}).status_code == 200
+    assert api.client.post(P+'/auth/refresh',headers={'Cookie':'axpace_refresh=refresh'}).status_code == 200
+    assert api.client.post(P+'/auth/logout',headers=headers).status_code == 200
+    assert calls[-1][0] == 'logout?scope=local'
+    info['id'] = str(uuid4())
+    assert api.client.get(P+'/me',headers=headers).status_code == 409
+
+
+def test_workers_do_not_accept_unserviceable_hosted_jobs(api, monkeypatch):
+    from axpace import config
+    item, body, _ = product(api)
+    with db.tx() as conn:
+        row = db.one(conn, db.products, item['id'])
+        db.change(conn, db.products, item['id'], data={**row['data'], 'execution_mode':'openai'})
+    monkeypatch.setattr(config, 'MANAGED_EXECUTION', False)
+    assert api.client.get(P+'/health').json()['managed_execution'] is False
+    call(api, 'creator', 'POST', '/products', expected=409, json={**body,'execution_mode':'openai'})
+    call(api, 'buyer', 'POST', '/orders', expected=409, json={
+        'product_id':item['id'], 'brief':'This must not get stranded', 'idempotency_key':'unavailable-executor', 'input_file_ids':[]})
+    with db.tx() as conn: assert not db.rows(conn, db.orders)
+
+
+def test_packaged_connector_download_still_requires_auth(api, monkeypatch):
+    from axpace import config
+    monkeypatch.setattr(config, 'SKILL_ARCHIVE', b'packaged-skill')
+    assert api.client.get(P+'/skills/axpace-connect.zip').status_code == 401
+    response = call(api, 'creator', 'GET', '/skills/axpace-connect.zip')
+    assert response.content == b'packaged-skill'
+
+
+def test_external_heartbeat_expiry_without_hosted_executor(api):
+    from axpace import service
+    conn, headers = connection(api)
+    item, _, _ = product(api, mode='external', connection_id=conn['id'])
+    job, _ = order(api, item)
+    claimed = claim(api, headers, job['id'])
+    ident = claimed['run']['id']
+    with db.tx() as c:
+        db.change(c, db.runs, ident, last_seen_at=(datetime.now(timezone.utc)-timedelta(minutes=3)).isoformat())
+    service.expire_external_runs()
+    with db.tx() as c:
+        assert db.one(c, db.orders, job['id'])['status'] == 'unknown'
+        db.change(c, db.runs, ident, started_at=(datetime.now(timezone.utc)-timedelta(hours=2)).isoformat())
+    service.expire_external_runs()
+    with db.tx() as c:
+        assert db.one(c, db.orders, job['id'])['status'] == 'cancel_requested'
+    service.expire_external_runs()
+    with db.tx() as c: assert db.one(c, db.runs, ident)['status'] == 'cancel_requested'

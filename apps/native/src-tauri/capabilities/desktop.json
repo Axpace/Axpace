@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-agent",
+  "description": "Local agent commands, only for the bundled desktop window",
+  "windows": ["main"],
+  "platforms": ["macOS", "windows", "linux"],
+  "permissions": ["allow-launch-defaults", "allow-connect-agent", "allow-agent-command", "allow-disconnect-agent"]
+}

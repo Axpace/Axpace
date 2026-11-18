@@ -7,6 +7,8 @@ import httpx
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPBearer
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from uuid import UUID
 
 from . import config, db
 
@@ -39,16 +41,48 @@ def issue_session(conn, user_id):
         refresh_hash=digest(refresh), expires_at=time.time()+900, refresh_expires_at=time.time()+86400))
     return access, refresh
 
-def supabase_auth(path, data=None, token=None):
+def supabase_auth(path, data=None, token=None, method=None, hide_existing=False):
     headers = {'apikey':config.SUPABASE_KEY}
     if token: headers['Authorization'] = f'Bearer {token}'
     try:
         with httpx.Client(timeout=20) as client:
-            r = client.request('POST' if data is not None else 'GET', config.SUPABASE_URL+'/auth/v1/'+path,
+            r = client.request(method or ('POST' if data is not None else 'GET'), config.SUPABASE_URL+'/auth/v1/'+path,
                                headers=headers, json=data)
-        if r.status_code >= 400: raise HTTPException(401, 'Authentication failed')
-        return r.json()
+        if r.status_code >= 400:
+            if r.status_code >= 500: raise HTTPException(503, 'Authentication service unavailable')
+            if hide_existing:
+                try: code = r.json().get('error_code')
+                except (ValueError, AttributeError): code = None
+                if code in ('user_already_exists', 'email_exists'): return {}
+            if r.status_code == 429: raise HTTPException(429, 'Too many attempts; try again later')
+            if method == 'PUT': raise HTTPException(400, 'Password update failed. Use a different password with at least 12 characters, or request a new link.')
+            raise HTTPException(401, 'Authentication failed. The link may be expired or already used.')
+        return r.json() if r.content else {}
     except httpx.HTTPError: raise HTTPException(503, 'Authentication service unavailable')
+
+def ensure_profile(conn, user_info):
+    if not user_info.get('email_confirmed_at') or user_info.get('is_anonymous'):
+        raise HTTPException(403, 'Verify your email before signing in')
+    try:
+        ident = str(UUID(user_info['id']))
+        email = user_info['email'].strip().lower()
+        if not email or len(email) > 320: raise ValueError()
+    except (KeyError, ValueError, TypeError, AttributeError):
+        raise HTTPException(401, 'Invalid authenticated user')
+    user = db.one(conn, db.profiles, ident)
+    if user: return user
+    metadata = user_info.get('user_metadata') or {}
+    name = metadata.get('display_name') if isinstance(metadata, dict) else None
+    name = name.strip()[:100] if isinstance(name, str) else ''
+    try:
+        with conn.begin_nested():
+            db.add(conn, db.profiles, id=ident, email=email,
+                   display_name=name or 'Axpace member', bio='', password_hash=None)
+    except IntegrityError:
+        # Only an identical Auth UUID can reuse a profile; email alone never links accounts.
+        if not db.one(conn, db.profiles, ident):
+            raise HTTPException(409, 'Account profile needs support')
+    return db.one(conn, db.profiles, ident)
 
 def current_user(request: Request, _credential=Depends(HTTPBearer(auto_error=False,scheme_name='UserAccessToken'))):
     token = bearer(request)
@@ -61,8 +95,8 @@ def current_user(request: Request, _credential=Depends(HTTPBearer(auto_error=Fal
             user = db.one(conn, db.profiles, session['user_id'])
         else:
             user_info = supabase_auth('user', token=token)
-            user = db.one(conn, db.profiles, user_info['id'])
-        if not user: raise HTTPException(403, 'An invited account is required')
+            user = ensure_profile(conn, user_info)
+        if not user: raise HTTPException(403, 'Account unavailable')
         return public_profile(user, private=True)
 
 def connection_auth(request: Request, _credential=Depends(HTTPBearer(auto_error=False,scheme_name='AgentConnectionToken'))):

@@ -177,7 +177,7 @@ export function Orders() {
         </div>
       ) : (
         <Empty title={t("noOrders")} hint={t("noOrdersHint")}>
-          <Link to="/" className="button secondary">
+          <Link to="/app" className="button secondary">
             {t("discover")}
             <ArrowUpRight size={16} />
           </Link>

@@ -15,6 +15,8 @@ SUPABASE_SECRET = os.getenv('SUPABASE_SECRET_KEY', '')
 BUCKET = 'axpace-private'
 ORIGINS = os.getenv('AXPACE_ORIGINS', 'http://localhost:5173,http://127.0.0.1:5173').split(',')
 MAX_FILE = int(os.getenv('AXPACE_MAX_FILE_BYTES', '209715200'))
+SKILL_ARCHIVE = None
+MANAGED_EXECUTION = os.getenv('AXPACE_MANAGED_EXECUTION', 'true') == 'true'
 
 
 def cipher():

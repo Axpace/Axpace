@@ -359,7 +359,8 @@ async def reconcile(run, provider):
 
 
 async def tick():
-    with db.tx() as conn: active = db.rows(conn, db.runs, db.runs.c.status.in_(svc.ACTIVE))
+    svc.expire_external_runs()
+    with db.tx() as conn: active = db.rows(conn, db.runs, db.runs.c.connection_id.is_(None), db.runs.c.status.in_(svc.ACTIVE))
     for run in active:
         with db.tx() as conn:
             db.lock_creator(conn, run['creator_id'])
@@ -369,11 +370,6 @@ async def tick():
             if age(run['started_at']) >= 3600 and order['status'] != 'cancel_requested':
                 db.change(conn, db.runs, run['id'], status='cancel_requested')
                 svc.status(conn, order, 'cancel_requested'); run['status'] = 'cancel_requested'
-            if run.get('connection_id'):
-                if run['status'] != 'cancel_requested' and run.get('last_seen_at') and age(run['last_seen_at']) > 120:
-                    db.change(conn, db.runs, run['id'], status='unknown', data={**run['data'], 'error': 'Connection heartbeat overdue; verify external execution'})
-                    svc.status(conn, order, 'unknown')
-                continue
         provider = None
         try:
             provider = provider_for(run['creator_id'])

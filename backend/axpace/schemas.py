@@ -8,6 +8,25 @@ class Login(Body):
     email: str = Field(min_length=3,max_length=320)
     password: str = Field(min_length=1,max_length=256)
 
+class Recovery(Body):
+    email: str = Field(min_length=3,max_length=320,pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+
+class Signup(Recovery):
+    password: str = Field(min_length=12,max_length=256)
+    display_name: str = Field(min_length=1,max_length=100)
+    @field_validator('display_name')
+    @classmethod
+    def nonblank_name(cls, value):
+        if not value.strip(): raise ValueError('Display name is required')
+        return value.strip()
+
+class VerifyLink(Body):
+    token_hash: str = Field(min_length=1,max_length=2048)
+    type: Literal['recovery','invite','signup']
+
+class Password(Body):
+    password: str = Field(min_length=12,max_length=256)
+
 class Environment(Body):
     title: str = Field(min_length=1,max_length=180)
     summary: str = Field(min_length=1,max_length=4000)
@@ -17,6 +36,7 @@ class Environment(Body):
     steps: list[str] = Field(default_factory=list,max_length=40)
     use_cases: list[str] = Field(default_factory=list,max_length=40)
     public_fields: list[Literal['tools','roles','steps','use_cases']] = Field(default_factory=lambda:['tools','roles','steps','use_cases'])
+    configuration: dict[str,Any]|None = None
     cover_color: str = '#e9efff'
     @field_validator('cover_color')
     @classmethod
@@ -76,3 +96,11 @@ class Report(Body):
     submission_id: str|None = Field(default=None,min_length=8,max_length=100)
     text: str = Field(default='',max_length=100000)
     file_ids: list[str] = Field(default_factory=list,max_length=20)
+
+class ImportDocument(Body):
+    name: str = Field(min_length=1,max_length=300)
+    text: str = Field(max_length=2*1024*1024)
+
+class ImportConfiguration(Body):
+    provider: Literal['auto','openai','claude','skills'] = 'auto'
+    documents: list[ImportDocument] = Field(min_length=1,max_length=100)

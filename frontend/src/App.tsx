@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   BrowserRouter,
   NavLink,
@@ -6,6 +6,8 @@ import {
   Route,
   Link,
   useLocation,
+  useNavigate,
+  Navigate,
 } from "react-router-dom";
 import {
   ArrowUpRight,
@@ -23,8 +25,14 @@ import {
   AlertCircle,
   ChevronDown,
   CircleHelp,
+  Monitor,
 } from "lucide-react";
 import { api, login, logout, refresh } from "./api";
+import { SignUp } from "./signup";
+import { PasswordAccess } from "./password-access";
+import { parseAuthLink } from "./auth-link";
+import { safeReturnTo } from "./navigation";
+import { Landing } from "./landing";
 import { translate, type Language } from "./i18n";
 import { AppContext, Avatar, Workflow } from "./ui";
 import {
@@ -39,9 +47,11 @@ import { AgentSettings, AgentEditor, Connections } from "./settings";
 import { Orders, OrderDetail } from "./orders";
 import type { User, Health } from "./types";
 
+type NativeTools = { title: Record<Language, string>; content: ReactNode };
+
 function Brand({ light = false }: { light?: boolean }) {
   return (
-    <Link to="/" className={`brand ${light ? "light" : ""}`}>
+    <Link to="/app" className={`brand ${light ? "light" : ""}`}>
       <span className="brand-mark">
         <svg viewBox="0 0 32 32" fill="none">
           <path d="M5 26 14 6h4l9 20h-7l-4-10-4 10H5Z" fill="currentColor" />
@@ -96,7 +106,7 @@ function SignIn({
         <div className="login-art-copy">
           <div className="beta-label">
             <span />
-            {t("privateBeta")}
+            {health?.mode === "supabase" ? (language === "ko" ? "Axpace 계정" : "Axpace account") : t("privateBeta")}
           </div>
           <h1>{t("welcome")}</h1>
           <p>{t("welcomeSub")}</p>
@@ -136,7 +146,7 @@ function SignIn({
       </aside>
       <main className="login-main">
         <div className="login-top">
-          <span>{t("localFirst")}</span>
+          <span>Axpace</span>
           <button
             className="language-button"
             onClick={() => setLanguage(language === "ko" ? "en" : "ko")}
@@ -150,7 +160,7 @@ function SignIn({
             <Layers3 size={28} />
           </div>
           <h2>{t("loginTitle")}</h2>
-          <p>{t("loginHint")}</p>
+          <p>{health?.mode === "supabase" ? (language === "ko" ? "이메일 인증을 마친 Axpace 계정으로 로그인하세요." : "Sign in with your verified Axpace account.") : t("loginHint")}</p>
           {unready && (
             <div className="setup-box">
               <AlertCircle size={20} />
@@ -200,9 +210,10 @@ function SignIn({
               <ArrowRight size={18} />
             </button>
           </form>
+          {health?.mode === "supabase" && <p><Link to="/auth/signup">{language === "ko" ? "회원가입" : "Sign up"}</Link> · <Link to="/auth/password">{language === "ko" ? "비밀번호 설정 또는 재설정" : "Set or reset password"}</Link></p>}
           <p className="account-hint">
             <CircleHelp size={15} />
-            {t("accountHint")}
+            {health?.mode === "supabase" ? (language === "ko" ? "Axpace와 Terrarium에서 같은 계정을 사용할 수 있습니다." : "Use the same account in Axpace and Terrarium.") : t("accountHint")}
           </p>
         </div>
         <footer className="login-footer">
@@ -212,26 +223,30 @@ function SignIn({
     </div>
   );
 }
-function Shell({
+export function Shell({
   user,
   onLogout,
   language,
   setLanguage,
   health,
+  nativeTools,
 }: {
   user: User;
   onLogout: () => void;
   language: Language;
   setLanguage: (l: Language) => void;
   health: (Health & { mode?: string }) | null;
+  nativeTools?: NativeTools;
 }) {
   const t = (key: string) => translate(language, key),
     [menu, setMenu] = useState(false),
     [toast, setToast] = useState("");
   const location = useLocation();
+  const [toolsVisited, setToolsVisited] = useState(location.pathname === '/device');
   useEffect(() => {
     setMenu(false);
     window.scrollTo(0, 0);
+    if (location.pathname === '/device') setToolsVisited(true);
   }, [location.pathname]);
   useEffect(() => {
     if (toast) {
@@ -240,14 +255,15 @@ function Shell({
     }
   }, [toast]);
   const nav = [
-    { to: "/", label: "discover", icon: Compass },
+    { to: "/app", label: "discover", icon: Compass },
     { to: "/my-workspaces", label: "workspace", icon: Layers3 },
     { to: "/orders", label: "orders", icon: FolderCheck },
-    { to: "/agents", label: "agents", icon: WorkflowIcon },
+    ...(health?.managed_execution ? [{ to: "/agents", label: "agents", icon: WorkflowIcon }] : []),
     { to: "/connections", label: "connections", icon: Cable },
+    ...(nativeTools ? [{ to: '/device', label: nativeTools.title[language], icon: Monitor }] : []),
   ];
   return (
-    <AppContext.Provider value={{ user, language, t, notify: setToast }}>
+    <AppContext.Provider value={{ user, language, t, notify: setToast, managedExecution: health?.managed_execution === true, maxFileBytes: health?.max_file_bytes }}>
       <a href="#main-content" className="skip-link">
         {t("skip")}
       </a>
@@ -264,7 +280,7 @@ function Shell({
           <span className="workspace-emblem">A</span>
           <div>
             <strong>Axpace</strong>
-            <span>{t("privateBeta")}</span>
+            <span>{health?.mode === "supabase" ? (language === "ko" ? "Axpace 계정" : "Axpace account") : t("privateBeta")}</span>
           </div>
           <ChevronDown size={15} />
         </div>
@@ -273,13 +289,13 @@ function Shell({
             <NavLink
               to={to}
               key={to}
-              end={to === "/"}
+              end={to === "/app"}
               className={({ isActive }) =>
                 `nav-item ${isActive ? "active" : ""} ${i === 3 ? "nav-separated" : ""}`
               }
             >
               <Icon size={19} />
-              <span>{t(label)}</span>
+              <span>{to === '/device' ? label : t(label)}</span>
               {i === 0 && <ArrowUpRight size={15} className="nav-trailing" />}
             </NavLink>
           ))}
@@ -287,7 +303,7 @@ function Shell({
         <div className="sidebar-bottom">
           <div className="prototype-note">
             <span className="tiny-spark">✳</span>
-            <strong>{t("privateBeta")}</strong>
+            <strong>{health?.mode === "supabase" ? (language === "ko" ? "Axpace 계정" : "Axpace account") : t("privateBeta")}</strong>
             <p>{t("paymentNote")}</p>
           </div>
           <button
@@ -332,10 +348,10 @@ function Shell({
             <span>Axpace</span>
             <span>/</span>
             <strong>
-              {t(
+              {location.pathname === '/device' && nativeTools ? nativeTools.title[language] : t(
                 nav.find((n) =>
-                  n.to === "/"
-                    ? location.pathname === "/"
+                  n.to === "/app"
+                    ? location.pathname === "/app"
                     : location.pathname.startsWith(n.to),
                 )?.label ||
                   (location.pathname.startsWith("/workspaces/")
@@ -361,8 +377,10 @@ function Shell({
           </div>
         </header>
         <main id="main-content" className="main-content">
+          {nativeTools && toolsVisited && <div hidden={location.pathname !== '/device'}>{nativeTools.content}</div>}
           <Routes>
-            <Route path="/" element={<Gallery />} />
+            {nativeTools && <Route path="/device" element={null} />}
+            <Route path="/app" element={<Gallery />} />
             <Route path="/my-workspaces" element={<MyWorkspace />} />
             <Route path="/workspaces/new" element={<EnvironmentEditor />} />
             <Route path="/workspaces/:id" element={<WorkspaceDetail />} />
@@ -375,16 +393,16 @@ function Shell({
             <Route path="/creators/:id" element={<CreatorProfile />} />
             <Route path="/orders" element={<Orders />} />
             <Route path="/orders/:id" element={<OrderDetail />} />
-            <Route path="/agents" element={<AgentSettings />} />
-            <Route path="/agents/new" element={<AgentEditor />} />
-            <Route path="/agents/:id/edit" element={<AgentEditor />} />
+            <Route path="/agents" element={health?.managed_execution ? <AgentSettings /> : <Navigate to="/connections" replace />} />
+            <Route path="/agents/new" element={health?.managed_execution ? <AgentEditor /> : <Navigate to="/connections" replace />} />
+            <Route path="/agents/:id/edit" element={health?.managed_execution ? <AgentEditor /> : <Navigate to="/connections" replace />} />
             <Route path="/connections" element={<Connections />} />
             <Route
               path="*"
               element={
                 <div className="empty">
                   <h1>{t("notFound")}</h1>
-                  <Link to="/" className="button primary">
+                  <Link to="/app" className="button primary">
                     {t("discover")}
                   </Link>
                 </div>
@@ -395,7 +413,7 @@ function Shell({
         <footer className="app-footer">
           <span>
             Axpace<span className="footer-dot">✳</span>
-            {t("privateBeta")}
+            {health?.mode === "supabase" ? (language === "ko" ? "Axpace 계정" : "Axpace account") : t("privateBeta")}
           </span>
           <span>{t("testOnly")}</span>
         </footer>
@@ -416,7 +434,8 @@ function Shell({
     </AppContext.Provider>
   );
 }
-export default function App() {
+export function AppContent({ nativeTools, onSignOut }: { nativeTools?: NativeTools; onSignOut?: () => Promise<void> } = {}) {
+  const location = useLocation(), navigate = useNavigate();
   const [language, setLanguageState] = useState<Language>(() =>
       localStorage.getItem("axpace-language") === "en" ? "en" : "ko",
     ),
@@ -432,6 +451,13 @@ export default function App() {
       .then(setHealth)
       .catch(() => setHealth({ configured: false }));
   useEffect(() => {
+    const receiveLink = () => {
+      if (parseAuthLink(window.location.hash).present) window.location.reload();
+    };
+    window.addEventListener("hashchange", receiveLink);
+    return () => window.removeEventListener("hashchange", receiveLink);
+  }, []);
+  useEffect(() => {
     document.documentElement.lang = language;
     document.title = translate(language, "documentTitle");
   }, [language]);
@@ -444,6 +470,8 @@ export default function App() {
           const me = await api<User>("/me");
           if (mounted) setUser(me);
         }
+      } catch {
+        if (mounted) setUser(null);
       } finally {
         if (mounted) setReady(true);
       }
@@ -452,34 +480,20 @@ export default function App() {
       mounted = false;
     };
   }, []);
-  return (
-    <BrowserRouter>
-      {!ready ? (
-        <div className="boot">
-          <div className="boot-brand">axpace.</div>
-          <LoaderCircle className="spin" size={22} />
-        </div>
-      ) : user ? (
-        <Shell
-          user={user}
-          language={language}
-          setLanguage={setLanguage}
-          health={health}
-          onLogout={() => {
-            void logout()
-              .catch(() => {})
-              .finally(() => setUser(null));
-          }}
-        />
-      ) : (
-        <SignIn
-          onLogin={setUser}
-          language={language}
-          setLanguage={setLanguage}
-          health={health}
-          checkHealth={checkHealth}
-        />
-      )}
-    </BrowserRouter>
-  );
+  if (['/auth/password', '/auth/confirm'].includes(location.pathname)) return <PasswordAccess key={location.pathname} language={language} />;
+  if (!ready) return <div className="boot"><div className="boot-brand">axpace.</div><LoaderCircle className="spin" size={22} /></div>;
+  if (location.pathname === '/') return user ? <Navigate to="/app" replace /> : <Landing checkSession={false} />;
+  if (user) {
+    if (['/auth/login', '/auth/signup'].includes(location.pathname)) return <Navigate to={safeReturnTo(location.state?.returnTo)} replace />;
+    return <Shell user={user} language={language} setLanguage={setLanguage} health={health} nativeTools={nativeTools}
+      onLogout={() => { void logout().catch(() => {}).finally(async () => { try { await onSignOut?.(); } finally { setUser(null); navigate('/', { replace: true }); } }); }} />;
+  }
+  if (location.pathname === '/auth/signup') return <SignUp language={language} />;
+  if (location.pathname !== '/auth/login') return <Navigate to="/auth/login" replace state={{returnTo: location.pathname + location.search}} />;
+  return <SignIn onLogin={(nextUser) => { setUser(nextUser); navigate(safeReturnTo(location.state?.returnTo), {replace:true}); }}
+    language={language} setLanguage={setLanguage} health={health} checkHealth={checkHealth} />;
+}
+
+export default function App() {
+  return <BrowserRouter><AppContent /></BrowserRouter>;
 }

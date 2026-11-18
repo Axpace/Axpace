@@ -353,6 +353,7 @@ small {
   color: #fff;
 }
 .sidebar {
+  overflow-y: auto;
   width: var(--sidebar);
   position: fixed;
   inset: 0 auto 0 0;
@@ -3800,3 +3801,32 @@ small {
     font-size: 12px;
   }
 }
+
+.configuration-import { max-width: 900px; margin: 0 auto; }
+.import-heading,.import-edit-bar,.import-footer { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+.import-heading h2 { margin-bottom:8px; }
+.import-step { color:var(--muted,#687387); font-size:13px; white-space:nowrap; }
+.import-methods { display:flex; gap:8px; margin:26px 0 22px; flex-wrap:wrap; }
+.import-methods button { display:flex; align-items:center; gap:9px; padding:13px 18px; border:1px solid #dce1ec; border-radius:8px; background:white; color:#525d71; }
+.import-methods button.selected { background:#eef0ff; border-color:#3445cb; color:#2839bb; }
+.import-drop { background:#f7f8fc; border:1px dashed #b9c3d8; border-radius:10px; padding:32px 20px; text-align:center; }
+.import-drop>svg { color:#3445cb; margin-bottom:12px; }
+.import-drop h3 { margin-bottom:9px; }
+.import-drop p { font-size:13px; line-height:1.7; color:#5b667b; }
+.import-file-actions { display:flex; justify-content:center; gap:10px; margin:20px 0; flex-wrap:wrap; }
+.import-file-actions label { position:relative; overflow:hidden; cursor:pointer; }
+.import-file-actions input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+.import-file-actions label:focus-within { outline:2px solid #3445cb; outline-offset:3px; }
+.import-privacy { display:flex; align-items:flex-start; gap:9px; color:#5b667b; font-size:12px; line-height:1.8; margin:20px 0; }
+.import-privacy svg { flex-shrink:0; margin-top:3px; }
+.import-review { border-top:1px solid #e1e5ed; padding-top:24px; margin-top:24px; }
+.import-inventory { margin:16px 0; }
+.import-inventory>div { display:grid; grid-template-columns:145px minmax(0,1fr); gap:16px; padding:12px 0; border-bottom:1px solid #edf0f5; font-size:13px; overflow-wrap:anywhere; }
+.import-inventory span { color:#667085; }
+.import-review details,.import-private { margin:14px 0; font-size:13px; }
+.import-review summary,.import-private summary { cursor:pointer; font-weight:600; padding:8px 0; }
+.import-review pre,.import-private pre { max-height:320px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; background:#f5f7fb; padding:16px; font-size:12px; }
+.import-notice { font-size:12px; line-height:1.8; padding:12px; background:#f4f6fb; margin:12px 0; }
+.import-footer { border-top:1px solid #e1e5ed; margin-top:24px; padding-top:14px; }
+.import-edit-bar { margin-bottom:20px; font-size:13px; }
+@media(max-width:600px){.import-methods button { padding:12px 10px; font-size:12px; flex:1; justify-content:center; }.import-methods button svg {display:none;}.import-inventory>div {grid-template-columns:110px minmax(0,1fr);}.import-heading {align-items:flex-start;}.import-drop {padding:24px 12px;}}

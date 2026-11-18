@@ -1,0 +1,17 @@
+project_id = "riaskzxshhhaedqdeejy"
+
+[auth]
+site_url = "https://axpace.app"
+enable_signup = true
+enable_anonymous_sign_ins = false
+minimum_password_length = 12
+additional_redirect_urls = ["http://localhost:5174/auth/password", "http://127.0.0.1:5174/auth/password", "http://localhost:5174/auth/confirm", "http://127.0.0.1:5174/auth/confirm", "https://axpace.app/auth/password", "https://axpace.app/auth/confirm"]
+
+[auth.email]
+enable_signup = true
+enable_confirmations = true
+max_frequency = "60s"
+
+[auth.email.template.confirmation]
+subject = "Axpace 이메일 인증"
+content_path = "./supabase/templates/confirmation.html"

@@ -31,6 +31,8 @@ import { safeColor, money } from "./workflow";
 import type { Language } from "./i18n";
 import type { User, Environment, Product, Attachment } from "./types";
 export type AppContextType = {
+  managedExecution: boolean;
+  maxFileBytes?: number;
   user: User;
   language: Language;
   t: (key: string) => string;
@@ -176,11 +178,7 @@ export function Workflow({
     ? environment.steps.slice(0, large ? 5 : 3)
     : environment.roles?.length
       ? environment.roles.slice(0, 3)
-      : [
-          t("welcomeDiagramInput"),
-          t("welcomeDiagramAgent"),
-          t("welcomeDiagramOutput"),
-        ];
+      : [];
   const tools = environment.tools || [];
   return (
     <div
@@ -191,6 +189,7 @@ export function Workflow({
     >
       <div className="workflow-grid" />
       <div className="flow-track">
+        {steps.length === 0 && <p className="muted">{t("noContent")}</p>}
         {steps.map((step, i) => (
           <div className="flow-part" key={i}>
             <div className={`flow-node node-${i}`}>
@@ -205,7 +204,7 @@ export function Workflow({
               </span>
               <span>{step}</span>
             </div>
-            {i < steps.length - 1 && (
+            {!!environment.steps?.length && i < steps.length - 1 && (
               <span className="flow-line">
                 <ArrowRight size={13} />
               </span>
@@ -412,7 +411,7 @@ export function FileUpload({
   orderId?: string;
   onBusy?: (busy: boolean) => void;
 }) {
-  const { t } = useApp();
+  const { t, maxFileBytes } = useApp();
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   return (
@@ -452,6 +451,7 @@ export function FileUpload({
         />
       </label>
       <span className="field-hint">{t("uploadNotice")}</span>
+      {maxFileBytes && <span className="field-hint">{t("maxFileSize")} {Math.floor(maxFileBytes / 1024 / 1024)} MiB</span>}
       {files.map((f) => (
         <div className="attachment" key={f.id}>
           <FileText size={15} />

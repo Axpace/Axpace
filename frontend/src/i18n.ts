@@ -107,6 +107,8 @@ export const labels: Record<string, [string, string]> = {
   manual: ["수동 작업", "Manual work"],
   openai: ["OpenAI 에이전트", "OpenAI agent"],
   external: ["연결된 에이전트", "Connected agent"],
+  connectedExecutionOnly: ["웹에서는 직접 납품하거나 연결된 에이전트로 실행할 수 있습니다. 서버의 OpenAI 자동 실행은 제공하지 않습니다.", "Use manual delivery or a connected agent. Hosted OpenAI execution is unavailable."],
+  maxFileSize: ["파일당 최대", "Maximum per file:"],
   myWorkspaceTitle: ["나의 작업을 소개하세요", "Make your work discoverable"],
   myWorkspaceSub: [
     "작업환경을 공유하고, 나의 노하우를 서비스로 연결하세요.",
