@@ -2,8 +2,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import (Boolean, Column, Float, ForeignKey, Integer, JSON, MetaData,
-                        String, Table, Text, UniqueConstraint, create_engine, select, event)
+from sqlalchemy import (Boolean, Column, Float, ForeignKey, JSON, MetaData,
+                        String, Table, Text, create_engine, select, event)
 from . import config
 
 meta = MetaData()
@@ -18,32 +18,9 @@ sessions = Table('local_sessions', meta, key(), Column('user_id', String(36), Fo
                  Column('expires_at', Float), Column('refresh_expires_at', Float))
 environments = Table('environments', meta, key(), owner(), Column('title', String(180)), Column('summary', Text),
                      Column('category', String(80)), Column('data', JSON, nullable=False), stamp())
-agents = Table('agents', meta, key(), owner(), Column('name', String(120)), Column('config_cipher', Text), stamp())
 connections = Table('connections', meta, key(), owner(), Column('name', String(120)),
                     Column('token_hash', String(64), unique=True), Column('revoked', Boolean, default=False),
                     Column('last_seen_at', String(40)), stamp())
-credentials = Table('credentials', meta, Column('creator_id', String(36), ForeignKey('profiles.id'), primary_key=True),
-                    Column('cipher', Text, nullable=False), Column('updated_at', String(40)))
-products = Table('products', meta, key(), owner(), Column('environment_id', String(36), ForeignKey('environments.id')),
-                 Column('data', JSON, nullable=False), stamp())
-orders = Table('orders', meta, key(), owner(), Column('buyer_id', String(36), ForeignKey('profiles.id'), index=True),
-               Column('status', String(30), nullable=False, index=True), Column('brief', Text),
-               Column('product_snapshot', JSON), Column('execution_cipher', Text), Column('input_file_ids', JSON),
-               Column('revision_count', Integer, default=0), Column('idempotency_key', String(100)),
-               Column('updated_at', String(40)), stamp(), UniqueConstraint('buyer_id','idempotency_key'))
-runs = Table('runs', meta, key(), owner(), Column('order_id', String(36), ForeignKey('orders.id'), index=True),
-             Column('status', String(30), nullable=False, index=True), Column('connection_id', String(36)),
-             Column('session_id', String(160)), Column('claim_id', String(100)), Column('lease_hash', String(64)),
-             Column('lease_cipher', Text), Column('data', JSON, nullable=False), Column('started_at', String(40)),
-             Column('finished_at', String(40)), Column('last_seen_at', String(40)), stamp())
-files = Table('files', meta, key(), Column('owner_id', String(36), ForeignKey('profiles.id')),
-              Column('order_id', String(36), ForeignKey('orders.id'), index=True), Column('run_id', String(36)),
-              Column('name', String(255)), Column('object_key', String(200)), Column('size', Integer), stamp())
-deliveries = Table('deliveries', meta, key(), Column('order_id', String(36), ForeignKey('orders.id'), index=True),
-                   Column('run_id', String(36)), Column('text', Text), Column('file_ids', JSON),
-                   Column('published', Boolean, nullable=False), Column('submission_id', String(100), unique=True), stamp())
-events = Table('order_events', meta, key(), Column('order_id', String(36), ForeignKey('orders.id'), index=True),
-               Column('actor_id', String(36)), Column('kind', String(50)), Column('text', Text), stamp())
 
 engine = None
 if config.DATABASE_URL:
@@ -90,6 +67,3 @@ def change(conn, table, ident, **values):
 
 def flatten(row):
     return {k:v for k,v in row.items() if k != 'data'} | row.get('data', {})
-
-def lock_creator(conn, creator_id):
-    conn.execute(select(profiles.c.id).where(profiles.c.id==creator_id).with_for_update()).first()

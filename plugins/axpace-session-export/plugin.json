@@ -1,6 +1,0 @@
-{
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "axpace-session-export",
-  "version": "0.1.0",
-  "description": "Turn project Codex history into evidence-backed workflows and Axpace configurations."
-}

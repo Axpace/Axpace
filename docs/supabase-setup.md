@@ -1,5 +1,7 @@
 # Supabase 연결 상태와 재개 절차
 
+> 2026-11-19: 상품·주문 기능을 제거하고, 빈 테이블 8개(`products`, `orders`, `runs`, `files`, `deliveries`, `order_events`, `agents`, `credentials`)를 마이그레이션 `20261119003705_drop_retired_order_tables`로 삭제했다. 남은 테이블은 `profiles`, `connections`, `environments`, `local_sessions`이다. 아래 기록 중 주문·파일 관련 항목은 과거 상태다.
+
 > 2026-10-08: 공통 계정·공개 가입 구현과 최신 전환 상태는 [shared-auth.md](shared-auth.md)를 따른다. 아래 초대 전용 설정은 초기 구축 당시 기록이다.
 
 2026년 10월 7일 **Axpace 프로젝트 생성과 초기 마이그레이션 적용을 완료했습니다**. 기존 `terrarium` 프로젝트는 변경하지 않았습니다. 서버 호스팅과 배포 방식은 나머지 준비를 마친 뒤 사용자와 결정합니다.

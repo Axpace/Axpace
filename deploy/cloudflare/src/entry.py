@@ -1,23 +1,18 @@
 import asyncio
 import os
-from zoneinfo import ZoneInfo
-
-# Ensure the Seoul execution quota can be evaluated without a host timezone database.
-ZoneInfo('Asia/Seoul')
 
 # Configure public settings before FastAPI constructs its middleware.
 os.environ['AXPACE_MODE'] = 'supabase'
 os.environ['AXPACE_ORIGINS'] = 'https://axpace.app'
 os.environ['DATABASE_URL'] = ''
-os.environ['AXPACE_MANAGED_EXECUTION'] = 'false'
 from workers import WorkerEntrypoint, asgi
 from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 import pg8000
-from axpace import config, db, service
+from axpace import config, db
 from axpace.main import app
 from fastapi import HTTPException
-from connect_archive import ARCHIVE
+from connect_archive import ARCHIVES
 from httpx._transports import jsfetch
 from httpx_compat import fix_empty_responses
 
@@ -40,7 +35,7 @@ async def application(scope, receive, send):
         config.SUPABASE_KEY = env.SUPABASE_PUBLISHABLE_KEY
         config.SUPABASE_SECRET = env.SUPABASE_SECRET_KEY
         config.MAX_FILE = 10 * 1024 * 1024
-        config.SKILL_ARCHIVE = ARCHIVE
+        config.SKILL_ARCHIVES = ARCHIVES
         os.environ['AXPACE_ENCRYPTION_KEY'] = env.AXPACE_ENCRYPTION_KEY
         if scope['type'] == 'http':
             headers = dict(scope['headers'])
@@ -58,10 +53,6 @@ async def application(scope, receive, send):
 # asgi.entrypoint manages lifespan outside the request scope (which has bindings).
 # Our application has no startup work in Supabase mode.
 class Default(WorkerEntrypoint):
-    async def scheduled(self, controller, env, ctx):
-        async with lock:
-            service.expire_external_runs()
-
     async def fetch(self, request):
         async def scoped(scope, receive, send):
             if scope['type'] == 'lifespan':

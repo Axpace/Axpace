@@ -1,6 +1,8 @@
 # Axpace Workers 배포
 
-운영 주소는 https://axpace.app 이다. React 웹·기존 랜딩 페이지·Python API를 Cloudflare Worker `axpace-landing` 하나로 제공한다. Supabase Axpace 프로젝트의 Auth·PostgreSQL·비공개 Storage를 그대로 사용한다. Mac Docker와 Cloudflare Tunnel은 운영에 필요하지 않다.
+> **2026-11-19:** 웹을 Astryx 기반으로 교체하고, 상품·주문·파일·호스팅 실행·주문 connector API와 Worker Cron을 제거했다. 하네스 공유(계정·하네스·연결 토큰·스킬 다운로드)만 남았다. 경로(`/`, `/auth/*`, `/app/*`)와 Supabase 이메일 링크는 그대로다. 상품·주문 관련 빈 테이블 8개는 마이그레이션 `20261119003705_drop_retired_order_tables`로 삭제했다.
+
+운영 주소는 https://axpace.app 이다. React 웹·기존 랜딩 페이지·Python API를 Cloudflare Worker `axpace-landing` 하나로 제공한다. Supabase Axpace 프로젝트의 Auth·PostgreSQL을 사용한다. Mac Docker와 Cloudflare Tunnel은 운영에 필요하지 않다.
 
 ## 접속 흐름
 
@@ -10,15 +12,13 @@
 - `/api/v1/*`: 같은 Worker의 FastAPI. DB는 Hyperdrive를 통해 연결하며 쿼리 캐시는 꺼져 있다.
 - `/openapi.json`, `/docs`, `/redoc`: API 명세. 나머지 웹 경로는 SPA fallback.
 
-웹은 작업환경·상품 관리, 수동 주문·검수·납품, 파일과 연결 토큰 관리를 제공한다. 외부 에이전트는 기존 connector API로 작업을 가져온다. 데스크톱 앱 자체는 아직 구현되지 않았다. 상시 OpenAI 실행기와 해당 실행 설정 UI는 운영에서 비활성화하며 해당 모드의 상품·주문·재실행 요청은 409로 차단한다. 기존 저장 데이터는 삭제하지 않는다.
-
-외부 에이전트의 2분 heartbeat 만료와 1시간 실행 취소 요청은 Worker Cron이 매분 확인한다. 예약 실행은 실제 AI 작업을 수행하지 않는다.
+웹은 하네스 탐색·상세·공개 범위·삭제와 에이전트 연결 토큰 관리를 제공한다. 에이전트는 연결 토큰으로 `/api/v1/connector/harnesses`를 호출해 하네스를 올리고 받는다. 예약 작업(Cron)은 없다.
 
 ## 무료 플랜 범위와 제한
 
 유료 플랜 전환이나 Cloudflare Containers를 사용하지 않는다. Workers·Hyperdrive 무료 쿼터 내에서 동작하는 구성이다. 요청·CPU·메모리 및 DB 쿼터를 넘으면 실패할 수 있으며 무료라는 이유로 무제한 서비스를 보장하지 않는다. 큰 SDK 초기화가 실행 제한을 초과하는 것을 시험 배포에서 확인하여, 운영 웹에서 사용하지 않는 OpenAI SDK를 배포 의존성에서 제외했다.
 
-파일당 업로드 상한은 10 MiB, multipart 요청 전체 상한은 11 MiB이다. 파일은 Supabase에 보관하며 권한 검증 후 제공한다. 대용량 파일 지원과 부하 검증은 별도 작업이다. 비밀 키는 Worker Secrets와 Hyperdrive 연결 설정에만 저장하고 브라우저 빌드에 넣지 않는다.
+요청 본문 상한은 11 MiB, 하네스 묶음 상한은 2 MiB이다. 부하 검증은 별도 작업이다. 비밀 키는 Worker Secrets와 Hyperdrive 연결 설정에만 저장하고 브라우저 빌드에 넣지 않는다.
 
 ## 재배포
 
@@ -30,15 +30,15 @@
 (cd deploy/cloudflare && npm ci && uv tool run --from workers-py==1.17.7 pywrangler deploy -e "")
 ```
 
-정식 설정은 `deploy/cloudflare/wrangler.jsonc`, Python 패키지 고정 목록은 `pylock.toml`이다. `build.py`가 기존 `backend/axpace` 소스와 connector ZIP을 묶는다. `.env`, 운영 키, 로컬 데이터는 복사하지 않는다. 예전 Docker·Mac 배포와 별도 정적 랜딩 배포 설정은 제거했다. 랜딩은 통합 웹 빌드에 포함된다.
+정식 설정은 `deploy/cloudflare/wrangler.jsonc`, Python 패키지 고정 목록은 `pylock.toml`이다. `build.py`가 `backend/axpace` 소스와 `axpace-harness` 스킬 ZIP을 묶는다. `.env`, 운영 키, 로컬 데이터는 복사하지 않는다. 예전 Docker·Mac 배포와 별도 정적 랜딩 배포 설정은 제거했다. 랜딩은 통합 웹 빌드에 포함된다.
 
-시험 배포는 같은 위치에서 `pywrangler deploy -e preview`를 사용한다. 운영과 같은 Supabase를 연결하므로 시험 데이터만 만들고 반드시 정리한다. preview에는 Cron과 운영 도메인 route가 없다.
+시험 배포는 같은 위치에서 `pywrangler deploy -e preview`를 사용한다. 운영과 같은 Supabase를 연결하므로 시험 데이터만 만들고 반드시 정리한다. preview에는 운영 도메인 route가 없다.
 
 Worker Secrets는 `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `AXPACE_ENCRYPTION_KEY` 네 가지다. 암호화 키를 임의로 바꾸면 기존 구성 데이터를 읽을 수 없다. 최초 설정은 비밀을 명령행 인자로 넣지 않고 `wrangler secret bulk -e ""`의 표준입력으로 전달한다. DB 연결은 `HYPERDRIVE` binding이며 캐시를 활성화하지 않는다.
 
 ## 운영과 확인
 
-`curl -fsS https://axpace.app/api/v1/health`로 `configured:true`, `managed_execution:false`, `max_file_bytes:10485760`을 확인한다. 로그인·갱신·로그아웃·권한 확인은 임시 Supabase 계정으로 별도 검증하며 운영 계정의 비밀번호를 읽거나 변경하지 않는다.
+`curl -fsS https://axpace.app/api/v1/health`로 `configured:true`, `max_file_bytes:10485760`을 확인한다. 로그인·갱신·로그아웃·권한 확인은 임시 Supabase 계정으로 별도 검증하며 운영 계정의 비밀번호를 읽거나 변경하지 않는다.
 
 필요한 때 `npx wrangler tail axpace-landing`로 오류를 확인한다. 상시 요청 로깅은 꺼져 있다. 인증 링크·쿠키·키가 포함된 원문을 로그나 문서에 저장하지 않는다. Worker 버전과 롤백 기능은 코드 복구에만 사용하며 DB 백업을 대신하지 않는다. 이전 Mac 프록시 버전으로 롤백하면 종료한 서버가 필요해지므로 주의한다.
 
