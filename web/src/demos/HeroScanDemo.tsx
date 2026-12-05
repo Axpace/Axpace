@@ -28,8 +28,8 @@ const REST = { wide: { x: 460, y: 210 }, compact: { x: 250, y: 220 } };
 
 const STATUS_LABEL: Record<Phase, string> = {
   idle: "Ready to scan",
-  scanning: "Reading local configs",
-  redacted: "3 secrets stripped",
+  scanning: "Reading your setup",
+  redacted: "3 secrets removed",
   ready: "A2UI card ready",
   published: "Live on Axpace",
 };
@@ -65,12 +65,12 @@ async function script(a: Act<S>) {
   await a.wait(500);
 }
 
-const TX_EN = { idle: "Ready to scan", scanning: "Reading local configs", redacted: "3 secrets stripped", ready: "A2UI card ready", published: "Live on Axpace",
-  setup: "My Setup", explore: "Explore", cards: "My Cards", scanning2: "Scanning", scan: "Scan", scanRo: "Scan read-only", published2: "Published", publish: "Publish",
-  title: "Full-Stack Rust & React", agent: "Agent", skills: "Skills" };
-const TX_KO: typeof TX_EN = { idle: "스캔 준비됨", scanning: "로컬 설정 읽는 중", redacted: "비밀값 3개 제거", ready: "A2UI 카드 완성", published: "Axpace에 공개됨",
-  setup: "내 환경", explore: "탐색", cards: "내 카드", scanning2: "읽는 중", scan: "읽기", scanRo: "읽기 전용 스캔", published2: "올림", publish: "올리기",
-  title: "Rust·React 풀스택 환경", agent: "에이전트", skills: "스킬" };
+const TX_EN = { idle: "Ready to scan", scanning: "Reading your setup", redacted: "3 secrets removed", ready: "Card ready", published: "Live on Axpace",
+  setup: "My Setup", explore: "Explore", cards: "My Cards", scanning2: "Scanning", scan: "Scan", scanRo: "Read my setup", published2: "Published", publish: "Publish",
+  title: "Full-Stack Rust & React", agent: "Agent", skills: "Skills", readOnly: "read only", badge: "Card" };
+const TX_KO: typeof TX_EN = { idle: "스캔 준비됨", scanning: "로컬 설정 읽는 중", redacted: "비밀값 3개 제거", ready: "카드 완성", published: "Axpace에 공개됨",
+  setup: "내 환경", explore: "탐색", cards: "내 카드", scanning2: "읽는 중", scan: "읽기", scanRo: "내 환경 읽기", published2: "올림", publish: "올리기",
+  title: "Rust·React 풀스택 환경", agent: "에이전트", skills: "스킬", readOnly: "읽기만", badge: "카드" };
 
 export function HeroScanDemo({ theme }: { theme: Theme }) {
   const tx = useLocale().locale === "ko" ? TX_KO : TX_EN;
@@ -153,7 +153,7 @@ export function HeroScanDemo({ theme }: { theme: Theme }) {
                     <ShieldCheck size={12} strokeWidth={2} />
                     <Roll variant="fade">{tx[s.phase]}</Roll>
                   </span>
-                  <span className="hs-sandbox-note">sandbox: read-only</span>
+                  <span className="hs-sandbox-note">{tx.readOnly}</span>
                 </div>
 
                 <div className="hs-detected">
@@ -178,7 +178,7 @@ export function HeroScanDemo({ theme }: { theme: Theme }) {
                         <div className="hs-card-title">{tx.title}</div>
                         <div className="hs-card-sub">macOS 15 arm64 · zsh · Ghostty</div>
                       </div>
-                      <span className="hs-a2-badge">A2UI v1.0</span>
+                      <span className="hs-a2-badge">{tx.badge}</span>
                     </div>
 
                     <div className="hs-stats">

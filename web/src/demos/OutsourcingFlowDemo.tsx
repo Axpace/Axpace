@@ -38,20 +38,20 @@ const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 const krw = (n: number) => `₩${Math.round(n).toLocaleString("ko-KR")}`;
 
 const TX_EN = {
-  steps: ["Clone repo into ~/Axpace/jobs/408", "Run Claude Code in the sandboxed folder", "Run acceptance tests (vitest run)", "Scan patch for secrets before upload"],
-  details: ["1.2s", "11 files", "42/42", "0 found"],
+  steps: ["Get the code", "Claude Code works in a separate space", "Check the acceptance criteria", "Check for secrets before sending"],
+  details: ["1.2s", "11 files", "42 passed", "none"],
   status: ["Assigned", "Running", "Delivered", "Approved"],
-  brief: "Client brief", budget: "$320 budget", title: "Migrate Express routes to Zod v4", meta: "Repo task · acceptance: all tests pass",
+  brief: "Job", budget: "$320 budget", title: "Update the signup form validation", meta: "Code task · done when all tests pass",
   match: "Card match", fit: "98% capability fit", matching: "Matching cards", pending: "Pending",
-  approved: "Approved by client", waiting: "Waiting for client approval", running: "Running in the worker's sandbox",
+  approved: "Approved by client", waiting: "Waiting for client approval", running: "Working on the worker's computer",
 };
 const TX_KO: typeof TX_EN = {
-  steps: ["~/Axpace/jobs/408 에 저장소 받기", "샌드박스 폴더에서 Claude Code 실행", "완료 조건 테스트 (vitest run)", "올리기 전 patch 비밀값 검사"],
-  details: ["1.2초", "파일 11개", "42/42", "0건"],
+  steps: ["코드 받기", "분리된 공간에서 Claude Code가 작업", "완료 조건 확인", "보내기 전 민감 정보 검사"],
+  details: ["1.2초", "파일 11개", "42개 통과", "없음"],
   status: ["배정됨", "작업 중", "전달됨", "승인됨"],
-  brief: "의뢰", budget: "₩400,000", title: "Express 라우트를 Zod v4로 옮기기", meta: "저장소 작업 · 완료 조건: 테스트 전부 통과",
+  brief: "의뢰", budget: "₩400,000", title: "회원가입 입력 검사 고치기", meta: "코드 작업 · 테스트가 모두 통과하면 완료",
   match: "카드 매칭", fit: "역량 98% 일치", matching: "카드 비교 중", pending: "대기",
-  approved: "의뢰자가 승인함", waiting: "의뢰자 승인 대기", running: "작업자 샌드박스에서 실행 중",
+  approved: "의뢰자가 승인함", waiting: "의뢰자 승인 대기", running: "작업자 컴퓨터에서 진행 중",
 };
 
 export function OutsourcingFlowDemo({ theme, replayKey }: { theme: Theme; replayKey: number }) {
@@ -117,7 +117,7 @@ export function OutsourcingFlowDemo({ theme, replayKey }: { theme: Theme; replay
               className="of-sandbox"
               data-target="sandbox"
               data-in={s.step >= 2 || undefined}
-              title={ko ? "의뢰 #408 · 격리 작업 공간" : "Job #408 · Isolated Workspace"}
+              title={ko ? "의뢰 #408 · 작업 공간" : "Job #408 · Workspace"}
               toolbar={
                 <span className="of-status-pill" data-tone={statusTone}>
                   <Roll variant="fade">{statusText}</Roll>
@@ -128,10 +128,10 @@ export function OutsourcingFlowDemo({ theme, replayKey }: { theme: Theme; replay
                 <div className="of-guard-bar">
                   <span className="of-guard-chip">
                     <Shield size={11} strokeWidth={2.1} />
-                    workspace-write
+                    {ko ? "분리된 공간" : "Separate workspace"}
                   </span>
-                  <span className="of-guard-chip">net: github.com only</span>
-                  <span className="of-guard-chip">{ko ? "내 MCP: 꺼짐" : "personal MCP: off"}</span>
+                  <span className="of-guard-chip">{ko ? "필요한 연결만" : "Limited internet"}</span>
+                  <span className="of-guard-chip">{ko ? "내 설정 안 씀" : "Your settings off"}</span>
                 </div>
 
                 <div className="of-log">
@@ -160,7 +160,7 @@ export function OutsourcingFlowDemo({ theme, replayKey }: { theme: Theme; replay
                   <div className="of-settle-left">
                     <span className="of-settle-k">
                       <Terminal size={12} strokeWidth={2} />
-                      {ko ? "보고·기록·patch" : "Report, log & patch"}
+                      {ko ? "작업 보고와 결과" : "Report and result"}
                     </span>
                     <span className="of-settle-sub">
                       <Roll variant="fade">

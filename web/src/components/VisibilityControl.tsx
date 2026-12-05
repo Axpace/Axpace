@@ -53,7 +53,6 @@ export function VisibilityControl() {
       </div>
       <div className="ax-vis-detail">
         <span>{t(current.desc)}</span>
-        <code className="ax-vis-code">{current.rule}</code>
       </div>
     </div>
   );
