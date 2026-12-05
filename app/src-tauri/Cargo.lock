@@ -58,6 +58,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-opener",
  "tempfile",
+ "toml",
  "wait-timeout",
 ]
 

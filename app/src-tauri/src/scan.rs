@@ -97,7 +97,7 @@ pub struct AgentInfo {
     version: String,
 }
 
-fn home() -> PathBuf {
+pub(crate) fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
@@ -129,11 +129,11 @@ fn search_path() -> &'static Vec<PathBuf> {
     })
 }
 
-fn joined_path() -> std::ffi::OsString {
+pub(crate) fn joined_path() -> std::ffi::OsString {
     env::join_paths(search_path()).unwrap_or_default()
 }
 
-fn which(bin: &str) -> Option<PathBuf> {
+pub(crate) fn which(bin: &str) -> Option<PathBuf> {
     search_path().iter().map(|d| d.join(bin)).find(|p| is_executable(p))
 }
 
@@ -150,7 +150,7 @@ fn is_executable(p: &Path) -> bool {
 }
 
 /// 명령을 실행해 stdout 을 돌려준다. 시간 제한을 넘기면 종료시킨다.
-fn run_capture(cmd: &mut Command, timeout: Duration) -> Result<String, String> {
+pub(crate) fn run_capture(cmd: &mut Command, timeout: Duration) -> Result<String, String> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -326,7 +326,7 @@ fn codex_schema() -> Value {
 }
 
 /// 마지막 응답 텍스트에서 JSON 객체를 꺼낸다.
-fn extract_object(text: &str) -> Result<Value, String> {
+pub(crate) fn extract_object(text: &str) -> Result<Value, String> {
     let t = text.trim();
     if let Ok(v @ Value::Object(_)) = serde_json::from_str::<Value>(t) {
         return Ok(v);

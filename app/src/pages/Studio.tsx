@@ -1,15 +1,21 @@
-import { useEffect, useState } from "react";
-import { ChevronRight, ClipboardPaste, Eye, Globe, IdCard, Link2, Lock, Package, RotateCcw, ShieldCheck, TerminalSquare, Upload, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { ChevronRight, ClipboardPaste, Paperclip, SearchCheck, Eye, Globe, IdCard, Link2, Lock, Package, RotateCcw, ShieldCheck, TerminalSquare, Upload, X } from "lucide-react";
 import { EnvCardView } from "../a2ui/EnvCardView";
-import { publishCard, type Visibility } from "../lib/api";
-import { demoMode, detectAgents, inTauri, loadDemoDraft, loadDraft, runScan, saveDraft, skillInventory, type AgentInfo } from "../lib/local";
+import { publicApi, publishBundle, publishCard, sanitizeBundle, type Visibility } from "../lib/api";
+import { demoMode, detectAgents, inTauri, loadDemoDraft, loadDraft, runScan, saveDraft, skillInventory, resolveSkillSources, collectBundle, type AgentInfo, type LocalBundle } from "../lib/local";
 import { mergeInventory, sourceLabel } from "../lib/install";
 import { InstallPanel } from "../components/InstallPanel";
 import { parseProfile, SECTION_LABELS, type ListKey, type Profile } from "../lib/profile";
 import { countRedactions, redactProfile } from "../lib/redact";
 import { Button, PageHeader, Segmented, Spinner } from "../components/ui";
 
-export type Draft = { id?: string; profile: Profile; visibility: Visibility };
+export type Share = { files: string[]; ade: boolean; mcp: boolean; hooks: boolean };
+export type Draft = { id?: string; profile: Profile; visibility: Visibility; share?: Share };
+
+const isUnresolved = (s: Profile["skills"][number]) => s.source?.kind !== "skills" && s.source?.kind !== "plugin";
+/** 기본으로 파일을 넣을 스킬: 출처가 없고, 다른 도구가 넣은 것이 아닌 것. */
+const defaultFiles = (p: Profile) =>
+  p.skills.filter((s) => isUnresolved(s) && !(s.source?.kind === "unknown" && s.source.note.includes("설치"))).map((s) => s.name);
 
 const VIS_OPTIONS = [
   { value: "private" as const, label: "나만", icon: Lock },
@@ -24,10 +30,18 @@ function SkillGroups({
   skills,
   onRemove,
   onRemoveGroup,
+  onResolve,
+  resolving,
+  files,
+  onToggleFile,
 }: {
+  files: string[];
+  onToggleFile?: (name: string) => void;
   skills: Profile["skills"];
   onRemove: (index: number) => void;
   onRemoveGroup: (label: string) => void;
+  onResolve?: () => void;
+  resolving: boolean;
 }) {
   const groups = new Map<string, { idx: number; name: string }[]>();
   skills.forEach((s, idx) => {
@@ -48,6 +62,20 @@ function SkillGroups({
             {label !== "출처 없음" && <span className="src-ok" title="설치 명령으로 공유됩니다" />}
             <span className={label === "출처 없음" ? "src-name none" : "src-name"}>{label}</span>
             <span className="src-count">{items.length}</span>
+            {label === "출처 없음" && onResolve && (
+              <button
+                className="src-find"
+                disabled={resolving}
+                title="보내는 쪽 에이전트가 원본 저장소를 찾고, SKILL.md 내용이 같을 때만 출처로 기록합니다"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onResolve();
+                }}
+              >
+                {resolving ? <Spinner size={11} /> : <SearchCheck size={13} strokeWidth={2} aria-hidden />}
+                {resolving ? "찾는 중" : "출처 찾기"}
+              </button>
+            )}
             <button
               className="item-x"
               aria-label={`${label} 묶음 빼기`}
@@ -64,6 +92,17 @@ function SkillGroups({
             {items.map(({ idx, name }) => (
               <li key={`${name}-${idx}`} className="item">
                 <span className="item-name">{name}</span>
+                {label === "출처 없음" && onToggleFile && (
+                  <button
+                    className={files.includes(name) ? "file-tog on" : "file-tog"}
+                    aria-pressed={files.includes(name)}
+                    title={files.includes(name) ? "스킬 파일을 번들에 넣습니다" : "파일을 넣지 않습니다 (이름만 공유)"}
+                    onClick={() => onToggleFile(name)}
+                  >
+                    <Paperclip size={12} strokeWidth={2.1} aria-hidden />
+                    {files.includes(name) ? "파일 포함" : "이름만"}
+                  </button>
+                )}
                 <button className="item-x" aria-label={`${name} 빼기`} title="카드에서 빼기" onClick={() => onRemove(idx)}>
                   <X size={13} strokeWidth={2.2} aria-hidden />
                 </button>
@@ -140,7 +179,12 @@ export function Studio({
     const clean = redactProfile(parsed);
     const n = countRedactions(parsed, clean);
     setNotice(n ? `비밀값·개인정보로 보이는 ${n}곳을 지웠습니다.` : "");
-    setDraft({ id: draft?.id, profile: clean, visibility: draft?.visibility ?? "private" });
+    setDraft({
+      id: draft?.id,
+      profile: clean,
+      visibility: draft?.visibility ?? "private",
+      share: { files: defaultFiles(clean), ade: true, mcp: true, hooks: true },
+    });
   };
 
   const scan = async (id: AgentInfo["id"]) => {
@@ -183,9 +227,72 @@ export function Studio({
     update({ [key]: next } as Partial<Profile>);
   };
 
+  const [resolving, setResolving] = useState(false);
+  const resolveSources = async () => {
+    if (!draft) return;
+    const names = draft.profile.skills.filter((s) => s.source?.kind !== "skills" && s.source?.kind !== "plugin").map((s) => s.name);
+    if (!names.length) return;
+    setResolving(true);
+    setError("");
+    try {
+      const results = await resolveSkillSources(names);
+      const hit = new Map(results.filter((r) => r.repo).map((r) => [r.name, r]));
+      setDraft({
+        ...draft,
+        profile: {
+          ...draft.profile,
+          skills: draft.profile.skills.map((s) => {
+            const r = hit.get(s.name);
+            return r?.repo ? { ...s, source: { kind: "skills" as const, repo: r.repo, url: r.url, hash: "" } } : s;
+          }),
+        },
+      });
+      setNotice(`출처 없는 스킬 ${names.length}개 중 ${hit.size}개의 원본을 확인했습니다. 나머지는 파일로 포함하거나 뺄 수 있습니다.`);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setResolving(false);
+    }
+  };
+
   const removeSkillGroup = (label: string) => {
     if (!draft) return;
     update({ skills: draft.profile.skills.filter((s) => groupLabel(s.source) !== label) });
+  };
+
+  const share: Share = draft?.share ?? { files: draft ? defaultFiles(draft.profile) : [], ade: true, mcp: true, hooks: true };
+  const setShare = (patch: Partial<Share>) => draft && setDraft({ ...draft, share: { ...share, ...patch } });
+  const toggleFile = (name: string) =>
+    setShare({ files: share.files.includes(name) ? share.files.filter((n) => n !== name) : [...share.files, name] });
+
+  const [localBundle, setLocalBundle] = useState<LocalBundle | null>(null);
+  const fileKey = share.files.filter((n) => draft?.profile.skills.some((s) => s.name === n)).sort().join("|");
+  useEffect(() => {
+    if (!draft || !inTauri) return;
+    let live = true;
+    const t = setTimeout(() => {
+      collectBundle(fileKey ? fileKey.split("|") : []).then((b) => live && setLocalBundle(b), () => {});
+    }, 300);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileKey, !!draft]);
+
+  /** 공유 설정을 반영해 실제로 올릴 번들. */
+  const bundle = useMemo(() => {
+    if (!localBundle) return null;
+    const files = localBundle.files.filter(
+      (f) => (f.path.startsWith("skills/") && fileKey.split("|").includes(f.path.split("/")[1])) || (share.ade && f.path.startsWith("ade/")) || (share.hooks && f.path.startsWith("hooks/")),
+    );
+    return sanitizeBundle({ ...localBundle, files, mcp: share.mcp ? localBundle.mcp : [], hooks: share.hooks ? localBundle.hooks : [] });
+  }, [localBundle, fileKey, share.ade, share.hooks, share.mcp]);
+  const bundleSummary = bundle && {
+    mcp: bundle.mcp,
+    hooks: bundle.hooks,
+    size: bundle.size,
+    files: bundle.files.map((f) => ({ path: f.path, size: f.content.length })),
   };
 
   const publish = async () => {
@@ -195,6 +302,7 @@ export function Studio({
     setError("");
     try {
       const card = await publishCard(draft);
+      if (bundle) await publishBundle(card.id, bundle);
       setDraft({ ...draft, id: card.id });
       setNotice(draft.id ? "카드를 업데이트했습니다." : "카드를 올렸습니다. 내 카드에서 ID를 복사해 공유하세요.");
       onPublished();
@@ -320,12 +428,45 @@ export function Studio({
               />
             </label>
 
+            {inTauri && (
+              <>
+                <div className="inspector-label">함께 공유할 설정</div>
+                <div className="share-list">
+                  {(
+                    [
+                      ["ade", "ADE 설정 파일", localBundle?.files.filter((f) => f.path.startsWith("ade/")).length ?? 0],
+                      ["mcp", "MCP 서버 설정 (비밀값 제외)", localBundle?.mcp.length ?? 0],
+                      ["hooks", "훅과 스크립트", localBundle?.hooks.length ?? 0],
+                    ] as const
+                  ).map(([k, label, n]) => (
+                    <label key={k} className={n ? "share-row" : "share-row disabled"}>
+                      <input type="checkbox" checked={share[k] && n > 0} disabled={!n} onChange={(e) => setShare({ [k]: e.target.checked })} />
+                      <span>{label}</span>
+                      <span className="count">{n}</span>
+                    </label>
+                  ))}
+                  <div className="share-sum">
+                    {bundle ? `번들 ${bundle.files.length}개 파일 · ${(bundle.size / 1024).toFixed(0)}KB` : "번들 준비 중…"}
+                    {!!bundle?.skipped.length && <span title={bundle.skipped.slice(0, 20).map((x) => `${x.path}: ${x.reason}`).join("\n")}> · 제외 {bundle.skipped.length}개</span>}
+                  </div>
+                </div>
+              </>
+            )}
             <div className="inspector-label">카드에 담을 항목</div>
             {(Object.keys(SECTION_LABELS) as ListKey[]).map((key) => {
               const items = p[key] as unknown[];
               if (!items.length) return null;
               if (key === "skills")
-                return <SkillGroups key={key} skills={p.skills} onRemove={(i) => removeItem("skills", i)} onRemoveGroup={removeSkillGroup} />;
+                return <SkillGroups
+                    key={key}
+                    skills={p.skills}
+                    onRemove={(i) => removeItem("skills", i)}
+                    onRemoveGroup={removeSkillGroup}
+                    onResolve={inTauri ? resolveSources : undefined}
+                    resolving={resolving}
+                    files={share.files}
+                    onToggleFile={inTauri ? toggleFile : undefined}
+                  />;
               return (
                 <div key={key} className="group">
                   <div className="group-head">
@@ -367,13 +508,15 @@ export function Studio({
               value={view}
               options={[
                 { value: "card", label: "카드", icon: IdCard },
-                { value: "install", label: "받는 사람이 보는 설치", icon: Package },
+                { value: "install", label: "세팅 프롬프트", icon: Package },
               ]}
               onChange={setView}
             />
           </div>
           <div className="canvas-inner">
-            {view === "card" ? <EnvCardView profile={p} author={author} /> : <div className="install-surface"><InstallPanel profile={p} /></div>}
+            {view === "card" ? <EnvCardView profile={p} author={author} /> : <div className="install-surface">
+                <InstallPanel profile={p} author={author} cardId={draft.id} bundle={bundleSummary} api={publicApi} preview />
+              </div>}
           </div>
         </section>
       </div>

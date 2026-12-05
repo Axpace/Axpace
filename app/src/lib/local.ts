@@ -83,3 +83,24 @@ export async function demoCards() {
     },
   ];
 }
+
+export type Resolution = { name: string; repo: string | null; url: string; reason: string };
+
+/** 출처 없는 스킬의 원본 저장소를 찾고, SKILL.md 가 같을 때만 돌려준다. */
+export async function resolveSkillSources(names: string[]): Promise<Resolution[]> {
+  return invoke<Resolution[]>("resolve_skill_sources", { names });
+}
+
+export type LocalBundle = {
+  files: { path: string; content: string }[];
+  skipped: { path: string; reason: string }[];
+  mcp: import("./setupPrompt").McpServer[];
+  hooks: import("./setupPrompt").HookSet[];
+  size: number;
+};
+
+/** 공유 번들 수집: 고른 스킬 폴더, ADE 설정, 훅, MCP(비밀값 제외). */
+export async function collectBundle(skills: string[]): Promise<LocalBundle | null> {
+  if (!inTauri) return null;
+  return invoke<LocalBundle>("collect_bundle", { skills });
+}

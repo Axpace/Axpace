@@ -518,3 +518,32 @@ input, textarea, select { font: inherit; color: var(--text-strong); }
 .src-group .item-list { margin: 0 0 4px 14px; }
 .cmd pre .cmd-line { display: block; }
 .cmd pre .tok { white-space: nowrap; }
+.src-find { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-size: 11.5px; font-weight: 600; flex: none; }
+.src-find:disabled { opacity: 0.8; }
+.src-find + .item-x { margin-left: 0; }
+
+/* sharing options */
+.share-list { display: flex; flex-direction: column; gap: 2px; margin: 0 -8px; }
+.share-row { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border-radius: var(--radius-sm); cursor: pointer; }
+.share-row:hover { background: var(--hover); }
+.share-row .count { margin-left: auto; }
+.share-row.disabled { color: var(--text-faint); cursor: default; }
+.share-row input, .part input { accent-color: var(--text-strong); margin: 0; }
+.share-sum { padding: 4px 10px 0; font-size: 12px; color: var(--text-faint); }
+.file-tog { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 550; color: var(--text-faint); background: var(--well); flex: none; }
+.file-tog.on { background: var(--accent-soft); color: var(--accent-text); }
+.file-tog + .item-x { margin-left: 0; }
+
+/* setup prompt */
+.parts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.part { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 8px; row-gap: 2px; align-items: center; padding: 10px 12px; border-radius: var(--radius-lg); background: var(--well); cursor: pointer; }
+.part input { grid-row: 1 / span 2; }
+.part-label { font-weight: 600; font-size: 13px; }
+.part-detail { grid-column: 2; font-size: 12px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.part.disabled { opacity: 0.55; cursor: default; }
+.prompt-box { border-radius: var(--radius-lg); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+.prompt-bar { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; border-bottom: 1px solid var(--line); background: var(--surface); color: var(--text-faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.prompt-bar svg { color: var(--icon); flex: none; }
+.prompt-warn { color: var(--warning-text, #b45309); }
+.prompt-copy { margin-left: auto; }
+.prompt-text { margin: 0; max-height: 420px; overflow: auto; padding: 14px 16px; background: var(--well); font-family: var(--mono); font-size: 11.5px; line-height: 1.6; color: var(--text); white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; }

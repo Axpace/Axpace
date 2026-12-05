@@ -38,6 +38,11 @@ function walk<T>(v: T): T {
   return v;
 }
 
+/** 객체 안의 모든 문자열 값에서 비밀값을 지운다. */
+export function redactDeep<T>(v: T): T {
+  return walk(v);
+}
+
 export function redactProfile(p: Profile): Profile {
   return walk(p);
 }

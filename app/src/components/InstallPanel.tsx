@@ -1,135 +1,117 @@
-import { Fragment, useMemo, useState } from "react";
-import { Check, Copy, HelpCircle, Package, Puzzle } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Check, ClipboardCopy, FileText } from "lucide-react";
 import type { Profile } from "../lib/profile";
 import { buildInstallPlan, defaultTargets, SKILL_AGENTS, type SkillAgentId } from "../lib/install";
+import { buildSetupPrompt, DEFAULT_INCLUDE, isBundledMcp, type BundleSummary, type SetupOptions } from "../lib/setupPrompt";
+import { Button } from "./ui";
 
-/** 명령을 단어 단위로만 줄바꿈해 보여준다 (`--skill` 같은 토큰이 쪼개지지 않게). */
-function Cmd({ text }: { text: string }) {
-  return (
-    <pre>
-      {text.split("\n").map((line, li) => (
-        <span key={li} className="cmd-line">
-          {line.split(" ").map((tok, i) => (
-            <Fragment key={i}>
-              <span className="tok">{tok}</span>{" "}
-            </Fragment>
-          ))}
-        </span>
-      ))}
-    </pre>
-  );
-}
+type IncludeKey = keyof SetupOptions["include"];
 
-function CopyButton({ text, label = "복사" }: { text: string; label?: string }) {
-  const [done, setDone] = useState(false);
-  return (
-    <button
-      className="copy-btn"
-      onClick={async () => {
-        await navigator.clipboard.writeText(text);
-        setDone(true);
-        setTimeout(() => setDone(false), 1400);
-      }}
-    >
-      {done ? <Check size={13} strokeWidth={2.2} aria-hidden /> : <Copy size={13} strokeWidth={2} aria-hidden />}
-      {done ? "복사됨" : label}
-    </button>
-  );
-}
-
-/** 받는 사람이 보는 설치 안내: 대상 에이전트를 고르면 실행할 명령이 바뀐다. */
-export function InstallPanel({ profile, myAgents }: { profile: Profile; myAgents?: string[] }) {
+/**
+ * 받는 사람이 보는 "세팅 프롬프트".
+ * 자기 로컬 에이전트에 붙여넣으면, 에이전트가 계획을 보여주고 승인받은 뒤 환경을 맞춘다.
+ */
+export function InstallPanel({
+  profile,
+  author,
+  cardId,
+  bundle,
+  api,
+  myAgents,
+  preview,
+}: {
+  profile: Profile;
+  author?: string;
+  cardId?: string;
+  bundle?: BundleSummary | null;
+  api?: { url: string; key: string };
+  myAgents?: string[];
+  /** 보내는 사람이 올리기 전에 미리 보는 중 */
+  preview?: boolean;
+}) {
   const [targets, setTargets] = useState<SkillAgentId[]>(() => defaultTargets(myAgents ?? profile.agents.map((a) => a.name)));
-  const plan = useMemo(() => buildInstallPlan(profile, targets), [profile, targets]);
-  const all = plan.skillCommands.map((c) => c.command).join("\n");
+  const [include, setInclude] = useState(DEFAULT_INCLUDE);
+  const [copied, setCopied] = useState(false);
 
-  const toggle = (id: SkillAgentId) =>
+  const prompt = useMemo(
+    () => buildSetupPrompt({ profile, author, cardId, bundle, api }, { targets, include }),
+    [profile, author, cardId, bundle, api, targets, include],
+  );
+
+  const plan = useMemo(() => buildInstallPlan(profile, targets), [profile, targets]);
+  const fileSkills = new Set((bundle?.files ?? []).filter((f) => f.path.startsWith("skills/")).map((f) => f.path.split("/")[1])).size;
+  const mcp = (bundle?.mcp ?? []).filter((m) => !isBundledMcp(m)).length || profile.mcpServers.length;
+  const hooks = bundle?.hooks.length ?? 0;
+
+  const parts: { key: IncludeKey; label: string; detail: string; disabled?: boolean }[] = [
+    { key: "ade", label: "ADE", detail: profile.ade.map((a) => a.name).join(", ") || "없음", disabled: !profile.ade.length },
+    {
+      key: "skills",
+      label: "스킬",
+      detail: `저장소 ${plan.installable}${fileSkills ? ` · 파일 ${fileSkills}` : ""}`,
+      disabled: !profile.skills.length,
+    },
+    { key: "mcp", label: "MCP", detail: `${mcp}개`, disabled: !mcp },
+    { key: "hooks", label: "훅", detail: hooks ? `${hooks}개 에이전트 · 코드 실행` : "없음", disabled: !hooks },
+    { key: "workflow", label: "작업 방식", detail: `${profile.workflow.length}개`, disabled: !profile.workflow.length },
+  ];
+
+  const toggleTarget = (id: SkillAgentId) =>
     setTargets((t) => (t.includes(id) ? (t.length > 1 ? t.filter((x) => x !== id) : t) : [...t, id]));
+
+  const copy = async () => {
+    await navigator.clipboard.writeText(prompt);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
 
   return (
     <div className="install">
-      <div className="install-head">
-        <div>
-          <div className="install-title">스킬 설치</div>
-          <p className="install-lede">
-            {profile.skills.length}개 중 <b>{plan.installable}개</b>를 아래 명령으로 설치할 수 있습니다. 명령은 실행 전에 직접 확인하세요.
-          </p>
-        </div>
+      <div>
+        <div className="install-title">세팅 프롬프트</div>
+        <p className="install-lede">
+          복사해서 내 컴퓨터의 Claude Code나 Codex에 붙여넣으세요. 에이전트가 지금 환경을 확인하고 계획을 보여준 뒤, 승인한 것만 설치합니다.
+        </p>
       </div>
 
-      <div className="install-targets" role="group" aria-label="설치할 에이전트">
-        <span className="install-k">설치할 에이전트</span>
+      <div className="install-targets" role="group" aria-label="세팅할 에이전트">
+        <span className="install-k">세팅할 에이전트</span>
         {SKILL_AGENTS.map((a) => (
-          <button key={a.id} className={targets.includes(a.id) ? "pick on" : "pick"} onClick={() => toggle(a.id)} aria-pressed={targets.includes(a.id)}>
+          <button key={a.id} className={targets.includes(a.id) ? "pick on" : "pick"} onClick={() => toggleTarget(a.id)} aria-pressed={targets.includes(a.id)}>
             {targets.includes(a.id) && <Check size={12} strokeWidth={2.4} aria-hidden />}
             {a.name}
           </button>
         ))}
       </div>
 
-      {plan.skillCommands.length > 0 && (
-        <section className="install-block">
-          <header>
-            <Package size={15} strokeWidth={1.9} aria-hidden />
-            <span>npx skills</span>
-            <em>{plan.skillCommands.length}개 저장소</em>
-            <CopyButton text={all} label="전체 복사" />
-          </header>
-          <ul className="cmd-list">
-            {plan.skillCommands.map((c) => (
-              <li key={c.repo} className="cmd">
-                <div className="cmd-meta">
-                  <span className="cmd-repo">{c.repo}</span>
-                  <span className="cmd-count">{c.skills.length}개</span>
-                  <CopyButton text={c.command} />
-                </div>
-                <Cmd text={c.command} />
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      <div className="parts" role="group" aria-label="프롬프트에 넣을 항목">
+        {parts.map((pt) => (
+          <label key={pt.key} className={pt.disabled ? "part disabled" : "part"}>
+            <input
+              type="checkbox"
+              checked={include[pt.key] && !pt.disabled}
+              disabled={pt.disabled}
+              onChange={(e) => setInclude({ ...include, [pt.key]: e.target.checked })}
+            />
+            <span className="part-label">{pt.label}</span>
+            <span className="part-detail">{pt.detail}</span>
+          </label>
+        ))}
+      </div>
 
-      {plan.pluginCommands.length > 0 && (
-        <section className="install-block">
-          <header>
-            <Puzzle size={15} strokeWidth={1.9} aria-hidden />
-            <span>Claude Code 플러그인</span>
-            <em>Claude Code 안에서 입력</em>
-          </header>
-          <ul className="cmd-list">
-            {plan.pluginCommands.map((c) => (
-              <li key={c.id} className="cmd">
-                <div className="cmd-meta">
-                  <span className="cmd-repo">{c.id}</span>
-                  <CopyButton text={c.commands.join("\n")} />
-                </div>
-                <Cmd text={c.commands.join("\n")} />
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {plan.unresolved.length > 0 && (
-        <section className="install-block muted-block">
-          <header>
-            <HelpCircle size={15} strokeWidth={1.9} aria-hidden />
-            <span>출처가 확인되지 않은 스킬</span>
-            <em>{plan.unresolved.length}개</em>
-          </header>
-          <p className="install-note">직접 만들었거나 다른 도구가 넣은 스킬입니다. 자동으로 설치하지 않습니다.</p>
-          <div className="unresolved">
-            {plan.unresolved.map((u) => (
-              <span key={u.name} className="a2-chip" title={u.note}>
-                {u.name}
-              </span>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {profile.skills.length === 0 && <p className="install-note">이 카드에는 스킬이 없습니다.</p>}
+      <div className="prompt-box">
+        <div className="prompt-bar">
+          <FileText size={14} strokeWidth={1.9} aria-hidden />
+          <span>
+            {prompt.split("\n").length}줄 · {(new Blob([prompt]).size / 1024).toFixed(1)}KB
+          </span>
+          {preview && !cardId && !!bundle?.files.length && <span className="prompt-warn">카드를 올리면 파일 다운로드 명령이 채워집니다</span>}
+          <Button variant="primary" icon={copied ? Check : ClipboardCopy} onClick={copy} className="prompt-copy">
+            {copied ? "복사됨" : "프롬프트 복사"}
+          </Button>
+        </div>
+        <pre className="prompt-text">{prompt}</pre>
+      </div>
     </div>
   );
 }

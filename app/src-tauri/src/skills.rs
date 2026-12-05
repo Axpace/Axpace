@@ -17,6 +17,7 @@ pub enum SkillSource {
     /// `npx skills add <repo> --skill <name>` 으로 다시 설치할 수 있다.
     Skills { repo: String, url: String, hash: String },
     /// Claude Code 플러그인 `/plugin install <plugin>@<marketplace>`.
+    #[allow(dead_code)]
     Plugin { plugin: String, marketplace: String, repo: String },
     /// 출처 기록이 없다. 직접 만들었거나 다른 도구가 넣은 스킬.
     Unknown { note: String },

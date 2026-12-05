@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { Compass, IdCard, LayoutGrid, Package, ScanLine, X } from "lucide-react";
 import "./App.css";
-import { configured, supabase, type CardRow } from "./lib/api";
+import { configured, getBundle, publicApi, supabase, type CardRow } from "./lib/api";
+import type { BundleSummary } from "./lib/setupPrompt";
 import { EnvCardView } from "./a2ui/EnvCardView";
 import { Studio, type Draft } from "./pages/Studio";
 import { Explore } from "./pages/Explore";
@@ -38,7 +39,12 @@ export default function App() {
   useEffect(() => {
     detectAgents().then((a) => a.length && setMyAgents(a.map((x) => x.name)), () => {});
   }, []);
-  useEffect(() => setSheetView("card"), [open?.id]);
+  const [openBundle, setOpenBundle] = useState<BundleSummary | null>(null);
+  useEffect(() => {
+    setSheetView("card");
+    setOpenBundle(null);
+    if (open) getBundle(open.id).then(setOpenBundle, () => setOpenBundle(null));
+  }, [open?.id]);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -112,7 +118,7 @@ export default function App() {
                 value={sheetView}
                 options={[
                   { value: "card", label: "카드", icon: IdCard },
-                  { value: "install", label: "설치", icon: Package },
+                  { value: "install", label: "세팅 프롬프트", icon: Package },
                 ]}
                 onChange={setSheetView}
               />
@@ -123,7 +129,7 @@ export default function App() {
               {sheetView === "card" ? (
                 <EnvCardView profile={open.profile} author={open.author} />
               ) : (
-                <div className="install-surface"><InstallPanel profile={open.profile} myAgents={myAgents} /></div>
+                <div className="install-surface"><InstallPanel profile={open.profile} author={open.author} cardId={open.id} bundle={openBundle} api={publicApi} myAgents={myAgents} /></div>
               )}
             </div>
           </div>
