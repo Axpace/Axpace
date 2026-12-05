@@ -1,0 +1,291 @@
+{
+  "title": "Axpace environment profile v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "title",
+    "summary",
+    "os",
+    "shell",
+    "terminal",
+    "agents",
+    "ade",
+    "editors",
+    "languages",
+    "skills",
+    "mcpServers",
+    "tools",
+    "workflow",
+    "tags"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 80,
+      "description": "카드 제목. 이 환경을 한 줄로 (예: 'Claude Code 중심 풀스택 환경')."
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 280,
+      "description": "이 사람이 어떻게 일하는지 2~3문장."
+    },
+    "os": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "arch"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "arch": {
+          "type": "string"
+        }
+      }
+    },
+    "shell": {
+      "type": "string",
+      "description": "기본 셸과 프롬프트 도구 (예: 'zsh + starship'). 모르면 빈 문자열."
+    },
+    "terminal": {
+      "type": "string",
+      "description": "터미널 앱 (예: 'Ghostty'). ADE가 아닌 일반 터미널만. 모르면 빈 문자열."
+    },
+    "agents": {
+      "type": "array",
+      "maxItems": 12,
+      "description": "설치된 AI 코딩 에이전트.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "version",
+          "primary",
+          "notes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "primary": {
+            "type": "boolean",
+            "description": "주로 쓰는 에이전트인지."
+          },
+          "notes": {
+            "type": "string",
+            "description": "모델·모드·쓰임새 등 짧은 메모."
+          }
+        }
+      }
+    },
+    "ade": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "에이전트를 돌리고 관리하는 개발 환경(ADE)·멀티플렉서·오케스트레이터 (Herdr, Orca, Conductor, cmux, Claude Squad, tmux 등). 일반 터미널 앱은 넣지 않는다.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "version",
+          "primary",
+          "agents",
+          "features",
+          "notes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "primary": {
+            "type": "boolean",
+            "description": "에이전트를 주로 이 환경에서 돌리는지."
+          },
+          "agents": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string"
+            },
+            "description": "이 환경에서 돌리는 에이전트 이름."
+          },
+          "features": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "description": "실제로 쓰는 기능·연동 (예: '세션 훅으로 에이전트 상태 표시', '워크트리별 패널')."
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 160
+          }
+        }
+      }
+    },
+    "editors": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "primary"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "primary": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "languages": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "skills": {
+      "type": "array",
+      "maxItems": 80,
+      "description": "에이전트에 설치된 스킬·플러그인.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "agent",
+          "description"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string",
+            "description": "이 스킬을 쓰는 에이전트 이름."
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 160
+          }
+        }
+      }
+    },
+    "mcpServers": {
+      "type": "array",
+      "maxItems": 40,
+      "description": "MCP 서버. 이름과 용도만, 명령·URL·토큰은 넣지 않는다.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "agent",
+          "purpose"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string",
+            "maxLength": 120
+          }
+        }
+      }
+    },
+    "tools": {
+      "type": "array",
+      "maxItems": 40,
+      "description": "작업에 쓰는 CLI·런타임·인프라 도구.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "category"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "vcs",
+              "package",
+              "runtime",
+              "container",
+              "cloud",
+              "database",
+              "build",
+              "test",
+              "other"
+            ]
+          }
+        }
+      }
+    },
+    "workflow": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "설정에서 드러나는 작업 방식 (예: '작업마다 git worktree', '커밋 전 훅으로 테스트').",
+      "items": {
+        "type": "string",
+        "maxLength": 160
+      }
+    },
+    "tags": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "string",
+        "maxLength": 24
+      }
+    }
+  }
+}

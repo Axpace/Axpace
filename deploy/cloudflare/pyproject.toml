@@ -1,8 +1,0 @@
-[project]
-name = "axpace-web"
-version = "0.1.0"
-requires-python = ">=3.13"
-dependencies = ["fastapi", "sqlalchemy", "pg8000", "httpx", "cryptography", "python-multipart", "python-dotenv", "pyyaml", "tzdata"]
-
-[dependency-groups]
-dev = ["workers-py==1.17.7", "workers-runtime-sdk"]

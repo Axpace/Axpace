@@ -21,3 +21,6 @@ python_modules/
 deploy/cloudflare/src/axpace/
 deploy/cloudflare/src/connect_archive.py
 target/
+
+# 개발용 ?demo 미리보기 데이터 (개인 환경 정보)
+app/public/__scan_preview.json

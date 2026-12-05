@@ -1,92 +1,56 @@
 # Axpace
 
-AI 에이전트 하네스(작업방식·규칙·스킬·도구·설정)를 문서로 공유하고, 다른 사람의 에이전트가 받아서 세팅하는 비공개 시제품.
+AI에게 내 작업환경(쓰는 에이전트, 스킬, MCP, ADE, 에디터, 도구, 작업 방식)을 읽게 해서 **작업환경 카드**로 만들고 공유하는 데스크톱 앱.
+최종 목표는 각자의 컴퓨터와 AI로 남의 일을 해 주는 **AI 외주 작업 앱**입니다 ([설계](docs/outsourcing.md)).
 
-운영 주소는 https://axpace.app 입니다. 랜딩·웹·API를 Cloudflare Worker 하나에서 제공하고, 계정과 DB는 Supabase Axpace 프로젝트를 씁니다. 배포는 [배포 문서](docs/deployment.md)를 참고하세요.
+이전 버전(FastAPI + 웹, 하네스 묶음 공유)은 `archive/pre-reset` 브랜치에 있습니다.
 
-## 공유 방식
+## 흐름
 
-1. **내보내기:** 사용자의 에이전트가 `skills/axpace-harness` 스킬로 자신의 하네스를 `HARNESS.md` 중심의 문서 묶음으로 만듭니다.
-2. **올리기:** 사용자 확인을 거쳐 에이전트 연결 토큰으로 업로드합니다. 공개 범위는 작성자가 고릅니다.
-   - `public`: 탐색에 노출
-   - `unlisted`: ID·링크로만
-   - `private`: 본인만
-3. **세팅:** 다른 사용자의 에이전트가 같은 스킬로 받아서, 승인한 항목만 자기 환경에 적용합니다.
+1. **읽기:** 앱이 설치된 프로그램·버전을 직접 확인하고, 로컬 AI CLI(`claude` 또는 `codex`)에 `axpace-env-scan` 스킬을 넘겨 설정 파일을 **읽기 전용**으로 살펴보게 합니다.
+   - Claude Code: `Read/Glob/Grep`만 허용, `~/.ssh`, `.env`, 키체인 등은 읽기 금지, `--json-schema`로 출력 형식 고정.
+   - Codex: `--sandbox read-only`, `--output-schema`.
+2. **정리:** 결과는 정해진 스키마의 환경 프로필 JSON입니다. 앱이 비밀값·이메일·홈 경로를 한 번 더 지웁니다.
+3. **확인:** 사용자가 제목·소개·태그를 고치고 공개하기 싫은 항목을 뺍니다.
+4. **카드:** 앱이 프로필을 A2UI v1.0 메시지로 바꿔 전용 카탈로그로 그립니다. AI가 UI를 직접 만들지 않으므로 공유된 카드에 임의 UI나 링크가 끼어들 수 없습니다.
+5. **공유:** Supabase에 올리고 공개 범위를 고릅니다 (`공개` 탐색에 노출 / `링크로만` 카드 ID로만 / `나만`).
 
-묶음 형식과 API는 [format.md](skills/axpace-harness/references/format.md)를 참고하세요. 서버는 경로·크기·비밀 패턴을 검사하고, 묶음을 암호화해 저장하며, 다시 올리면 버전을 올립니다.
+같은 스킬을 에이전트에서 직접 실행하고 나온 JSON을 앱에 붙여넣어도 됩니다.
 
-## 웹
-
-[Astryx](https://astryx.atmeta.com/docs/getting-started) 디자인 시스템으로 만들었고, 문구는 최소화하고 아이콘과 툴팁 중심으로 구성했습니다.
-- **비로그인:** 랜딩, 로그인, 회원가입, 이메일 인증, 비밀번호 재설정
-- **로그인 후:**
-  - 탐색: 검색·카테고리·정렬
-  - 하네스 상세: 문서·파일·세팅 안내, ID 복사, 공개 범위, 삭제
-  - 내 하네스
-  - 에이전트 연결 토큰
-
-상품·주문 기능과 데스크톱(Tauri) 앱은 삭제했습니다. 마지막 상태는 커밋 `9e6cb03`에 남아 있습니다.
-
-## 폴더 구조
+## 폴더
 
 ```text
-frontend/                웹 (Vite + React 19 + Astryx). src/pages 화면, src/lib API·인증·라우터, AGENTS.md에 Astryx 작업 규칙
-backend/axpace/           FastAPI API (harness.py: 묶음 검증, main.py: 계정·하네스·토큰 API)
-backend/tests/           API·보안·스킬 CLI 회귀 테스트
-deploy/cloudflare/       Workers 어댑터·배포 설정·빌드 스크립트
-supabase/                계정 인증 설정과 이메일 템플릿
-skills/axpace-harness/   하네스 내보내기·게시·가져오기 스킬과 CLI
-docs/                    운영·검증 문서
-.local/                  로컬 데이터·키 (Git 제외)
+app/                       Tauri 2 데스크톱 앱
+  src/                     React 19 UI
+    a2ui/                  A2UI 카탈로그(catalog.tsx), 프로필→A2UI 변환(fromProfile.ts), 렌더러
+    lib/                   프로필 스키마(zod), 비밀값 제거, Supabase API, Tauri 호출
+    pages/                 내 환경(스캔·편집) · 탐색 · 내 카드 · 계정
+  src-tauri/src/scan.rs    로컬 사실 수집, claude/codex 실행
+skill/axpace-env-scan/     환경 읽기 스킬과 프로필 JSON 스키마 (앱이 빌드 시 포함)
+supabase/migrations/       profiles, env_cards 테이블과 RLS
+docs/outsourcing.md        2단계 AI 외주 작업 설계
 ```
 
-## 하네스 공유 스킬
+## 실행
+
+Node.js 22+, Rust(stable), 그리고 `claude` 또는 `codex` CLI가 필요합니다.
 
 ```sh
-npx skills add Axpace/axpace-harness
+cd app
+cp .env.example .env.local   # Supabase URL과 publishable 키
+npm install
+npm run tauri dev
 ```
 
-이 명령은 배포 저장소에 `skills/axpace-harness` 폴더를 올린 뒤에 동작합니다. 그 전에는 웹의 에이전트 연결 화면에서 ZIP으로 받을 수 있습니다.
-
-설치한 다음에는:
-1. 같은 화면에서 토큰을 만듭니다.
-2. 에이전트 실행 환경에 `AXPACE_TOKEN`을 비공개로 설정합니다. 운영 서버가 아니라면 `AXPACE_URL`도 설정합니다.
-3. 에이전트에게 "내 하네스를 Axpace에 올려줘" 또는 "Axpace 하네스 <ID>를 여기에 세팅해줘"라고 요청합니다.
-
-## 로컬 실행
-
-Python 3.13+, uv, Node.js 22+가 필요합니다.
+테스트:
 
 ```sh
-cp .env.example .env
-cd backend
-uv sync --locked
-uv run python -m axpace.seed
-uv run uvicorn axpace.main:app --host 127.0.0.1 --port 8000
+cd app && npm test                         # 프로필 정규화, 비밀값 제거, A2UI 카드 생성
+cd app/src-tauri && cargo test             # 스키마·JSON 추출
+cargo test live_claude_scan -- --ignored --nocapture   # 실제 claude로 스캔 (1분 내외, 사용량 소모)
 ```
 
-웹은 별도 터미널에서 시작합니다.
+## 데이터
 
-```sh
-cd frontend
-npm ci
-npm run dev
-```
-
-- **주소:** 웹 http://localhost:5173, API 문서 http://127.0.0.1:8000/docs
-- **테스트 계정:** seed가 계정 3개와 예시 하네스를 만들고, 비밀번호는 `.local/demo-accounts.json`에 생성됩니다.
-- **로컬 모드 제한:** loopback 접속만 허용합니다. 공개 배포나 공용 데모 계정으로 쓰지 마세요.
-- **로그인 방식:** 짧은 수명의 메모리 access token과 HttpOnly refresh cookie를 씁니다.
-
-## 검증
-
-```sh
-cd backend
-uv run pytest -q
-cd ../frontend
-npm test
-npm run build
-npx astryx doctor --built .
-```
-
-브라우저 검증 순서는 [docs/local-verification.md](docs/local-verification.md)를 참고하세요. 사용자 자료와 키는 로그나 공개 페이지에 출력하지 않습니다.
+- `env_cards`: 카드 한 장 = 프로필 JSON + 제목·소개·태그 + 공개 범위. 목록 조회는 `public`이거나 본인 것만, `unlisted`는 `get_env_card(id)` RPC로만 열립니다.
+- `profiles`: 가입 시 트리거로 생성되는 표시 이름.
