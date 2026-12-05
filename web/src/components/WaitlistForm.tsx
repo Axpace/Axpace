@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { CheckCircle2, Loader2 } from "lucide-react";
+import { useT } from "../i18n";
 
 type Role = "both" | "worker" | "client";
 
@@ -22,6 +23,7 @@ async function joinWaitlist(email: string, role: Role) {
 }
 
 export function WaitlistForm() {
+  const t = useT();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("both");
   const [status, setStatus] = useState<"idle" | "submitting" | "done">("idle");
@@ -31,7 +33,7 @@ export function WaitlistForm() {
     e.preventDefault();
     const trimmed = email.trim();
     if (!trimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      setError("Enter a valid email address so we can send your invite.");
+      setError(t("wl.invalid"));
       return;
     }
     setError("");
@@ -40,7 +42,7 @@ export function WaitlistForm() {
       () => setStatus("done"),
       () => {
         setStatus("idle");
-        setError("Something went wrong. Please try again in a moment.");
+        setError(t("wl.failed"));
       },
     );
   };
@@ -50,10 +52,10 @@ export function WaitlistForm() {
       <div className="ax-success-box" role="status">
         <div className="ax-success-title">
           <CheckCircle2 size={17} strokeWidth={2.1} />
-          You are on the list
+          {t("wl.done.title")}
         </div>
         <p className="ax-success-body">
-          We saved <strong>{email.trim()}</strong>. We will email you when your beta access to the Axpace desktop app is ready.
+          {t("wl.done.body", { email: email.trim() })}
         </p>
       </div>
     );
@@ -63,7 +65,7 @@ export function WaitlistForm() {
     <form className="ax-form" onSubmit={handleSubmit} noValidate>
       <div className="ax-field">
         <label className="ax-label" htmlFor="waitlist-email">
-          Work or personal email
+          {t("wl.email")}
         </label>
         <input
           id="waitlist-email"
@@ -86,14 +88,14 @@ export function WaitlistForm() {
           </span>
         ) : (
           <span id="waitlist-helper" className="ax-helper">
-            One email when your beta access is ready. No newsletters.
+            {t("wl.helper")}
           </span>
         )}
       </div>
 
       <div className="ax-field">
         <label className="ax-label" htmlFor="waitlist-role">
-          How you plan to use Axpace
+          {t("wl.role")}
         </label>
         <select
           id="waitlist-role"
@@ -102,9 +104,9 @@ export function WaitlistForm() {
           value={role}
           onChange={(e) => setRole(e.target.value as Role)}
         >
-          <option value="both">Both run tasks and post briefs</option>
-          <option value="worker">Run AI tasks on my machine</option>
-          <option value="client">Post briefs for other setups</option>
+          <option value="both">{t("wl.role.both")}</option>
+          <option value="worker">{t("wl.role.worker")}</option>
+          <option value="client">{t("wl.role.client")}</option>
         </select>
       </div>
 
@@ -112,10 +114,10 @@ export function WaitlistForm() {
         {status === "submitting" ? (
           <>
             <Loader2 size={15} className="ax-spin" />
-            Saving...
+            {t("wl.saving")}
           </>
         ) : (
-          "Request beta access"
+          t("wl.submit")
         )}
       </button>
     </form>

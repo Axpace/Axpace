@@ -1,3 +1,4 @@
+import { useLocale } from "../i18n";
 import { Shield, Terminal } from "lucide-react";
 import { Bar, Check, Connector, Count, Roll, Stage, Window, type Act, type Theme } from "../kit";
 import "./outsourcing-flow.css";
@@ -34,8 +35,28 @@ async function script(a: Act<S>) {
 }
 
 const usd = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
+const krw = (n: number) => `₩${Math.round(n).toLocaleString("ko-KR")}`;
+
+const TX_EN = {
+  steps: ["Clone repo into ~/Axpace/jobs/408", "Run Claude Code in the sandboxed folder", "Run acceptance tests (vitest run)", "Scan patch for secrets before upload"],
+  details: ["1.2s", "11 files", "42/42", "0 found"],
+  status: ["Assigned", "Running", "Delivered", "Approved"],
+  brief: "Client brief", budget: "$320 budget", title: "Migrate Express routes to Zod v4", meta: "Repo task · acceptance: all tests pass",
+  match: "Card match", fit: "98% capability fit", matching: "Matching cards", pending: "Pending",
+  approved: "Approved by client", waiting: "Waiting for client approval", running: "Running in the worker's sandbox",
+};
+const TX_KO: typeof TX_EN = {
+  steps: ["~/Axpace/jobs/408 에 저장소 받기", "샌드박스 폴더에서 Claude Code 실행", "완료 조건 테스트 (vitest run)", "올리기 전 patch 비밀값 검사"],
+  details: ["1.2초", "파일 11개", "42/42", "0건"],
+  status: ["배정됨", "작업 중", "전달됨", "승인됨"],
+  brief: "의뢰", budget: "₩400,000", title: "Express 라우트를 Zod v4로 옮기기", meta: "저장소 작업 · 완료 조건: 테스트 전부 통과",
+  match: "카드 매칭", fit: "역량 98% 일치", matching: "카드 비교 중", pending: "대기",
+  approved: "의뢰자가 승인함", waiting: "의뢰자 승인 대기", running: "작업자 샌드박스에서 실행 중",
+};
 
 export function OutsourcingFlowDemo({ theme, replayKey }: { theme: Theme; replayKey: number }) {
+  const ko = useLocale().locale === "ko";
+  const tx = ko ? TX_KO : TX_EN;
   return (
     <Stage<S>
       key={replayKey}
@@ -53,7 +74,7 @@ export function OutsourcingFlowDemo({ theme, replayKey }: { theme: Theme; replay
         const compact = layout === "compact";
 
         const statusText =
-          s.step >= 7 ? "Approved" : s.step >= 6 ? "Delivered" : s.step >= 4 ? "Running" : "Assigned";
+          s.step >= 7 ? tx.status[3] : s.step >= 6 ? tx.status[2] : s.step >= 4 ? tx.status[1] : tx.status[0];
         const statusTone = s.step >= 7 ? "ok" : s.step >= 4 ? "run" : "idle";
 
         return (
@@ -66,11 +87,11 @@ export function OutsourcingFlowDemo({ theme, replayKey }: { theme: Theme; replay
               data-aside={s.step >= 2 || undefined}
             >
               <div className="of-brief-top">
-                <span className="of-brief-kind">Client Brief</span>
-                <span className="of-brief-budget">$320 budget</span>
+                <span className="of-brief-kind">{tx.brief}</span>
+                <span className="of-brief-budget">{tx.budget}</span>
               </div>
-              <div className="of-brief-title">Migrate Express routes to Zod v4</div>
-              <div className="of-brief-meta">Repo task · acceptance: all tests pass</div>
+              <div className="of-brief-title">{tx.title}</div>
+              <div className="of-brief-meta">{tx.meta}</div>
 
               <div className="of-brief-reqs">
                 <span className="of-req-chip of-req-chip--match">Claude Code</span>
@@ -79,9 +100,9 @@ export function OutsourcingFlowDemo({ theme, replayKey }: { theme: Theme; replay
               </div>
 
               <div className="of-brief-footer">
-                <span className="of-brief-k">Card match</span>
+                <span className="of-brief-k">{tx.match}</span>
                 <span className="of-brief-match">
-                  <Roll variant="fade">{s.step >= 2 ? "98% capability fit" : "Matching cards"}</Roll>
+                  <Roll variant="fade">{s.step >= 2 ? tx.fit : tx.matching}</Roll>
                 </span>
               </div>
 
@@ -96,7 +117,7 @@ export function OutsourcingFlowDemo({ theme, replayKey }: { theme: Theme; replay
               className="of-sandbox"
               data-target="sandbox"
               data-in={s.step >= 2 || undefined}
-              title="Job #408 · Isolated Workspace"
+              title={ko ? "의뢰 #408 · 격리 작업 공간" : "Job #408 · Isolated Workspace"}
               toolbar={
                 <span className="of-status-pill" data-tone={statusTone}>
                   <Roll variant="fade">{statusText}</Roll>
@@ -110,7 +131,7 @@ export function OutsourcingFlowDemo({ theme, replayKey }: { theme: Theme; replay
                     workspace-write
                   </span>
                   <span className="of-guard-chip">net: github.com only</span>
-                  <span className="of-guard-chip">personal MCP: off</span>
+                  <span className="of-guard-chip">{ko ? "내 MCP: 꺼짐" : "personal MCP: off"}</span>
                 </div>
 
                 <div className="of-log">
@@ -127,9 +148,9 @@ export function OutsourcingFlowDemo({ theme, replayKey }: { theme: Theme; replay
                       >
                         <span className="of-log-left">
                           <Check on={done} pending={active} size={13} />
-                          <span className="of-log-label">{item.label}</span>
+                          <span className="of-log-label">{tx.steps[RUN_STEPS.indexOf(item)]}</span>
                         </span>
-                        <span className="of-log-detail">{done ? item.detail : "Pending"}</span>
+                        <span className="of-log-detail">{done ? tx.details[RUN_STEPS.indexOf(item)] : tx.pending}</span>
                       </div>
                     );
                   })}
@@ -139,20 +160,20 @@ export function OutsourcingFlowDemo({ theme, replayKey }: { theme: Theme; replay
                   <div className="of-settle-left">
                     <span className="of-settle-k">
                       <Terminal size={12} strokeWidth={2} />
-                      Report, log &amp; patch
+                      {ko ? "보고·기록·patch" : "Report, log & patch"}
                     </span>
                     <span className="of-settle-sub">
                       <Roll variant="fade">
                         {s.step >= 7
-                          ? "Approved by client"
+                          ? tx.approved
                           : s.step >= 6
-                            ? "Waiting for client approval"
-                            : "Running in the worker's sandbox"}
+                            ? tx.waiting
+                            : tx.running}
                       </Roll>
                     </span>
                   </div>
                   <div className="of-settle-amount" data-paid={undefined}>
-                    <Count value={320} duration={950} format={usd} />
+                    <Count value={ko ? 400000 : 320} duration={950} format={ko ? krw : usd} />
                   </div>
                 </div>
               </div>

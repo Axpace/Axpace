@@ -1,0 +1,63 @@
+import { useEffect, useState, type AnchorHTMLAttributes, type MouseEvent } from "react";
+
+// 작은 경로 라우터. 서버(worker/index.js)는 아래 경로들을 모두 index.html 로 보낸다.
+
+export type Route =
+  | { page: "home" }
+  | { page: "explore" }
+  | { page: "jobs"; tab: "open" | "mine" }
+  | { page: "job-new" }
+  | { page: "job"; id: string }
+  | { page: "login" }
+  | { page: "signup" }
+  | { page: "card"; id: string }
+  | { page: "missing" };
+
+const UUID = "([0-9a-f-]{36})";
+
+export function parse(path: string, search = ""): Route {
+  const p = path.replace(/\/+$/, "") || "/";
+  if (p === "/") return { page: "home" };
+  if (p === "/explore") return { page: "explore" };
+  if (p === "/jobs") return { page: "jobs", tab: new URLSearchParams(search).get("tab") === "mine" ? "mine" : "open" };
+  if (p === "/jobs/new") return { page: "job-new" };
+  let m = p.match(new RegExp(`^/jobs/${UUID}$`, "i"));
+  if (m) return { page: "job", id: m[1] };
+  if (p === "/login") return { page: "login" };
+  if (p === "/signup") return { page: "signup" };
+  m = p.match(new RegExp(`^/c/${UUID}$`, "i"));
+  if (m) return { page: "card", id: m[1] };
+  return { page: "missing" };
+}
+
+export function navigate(to: string) {
+  history.pushState(null, "", to);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  window.scrollTo(0, 0);
+}
+
+export function useRoute(): Route {
+  const [route, setRoute] = useState(() => parse(location.pathname, location.search));
+  useEffect(() => {
+    const on = () => setRoute(parse(location.pathname, location.search));
+    window.addEventListener("popstate", on);
+    return () => window.removeEventListener("popstate", on);
+  }, []);
+  return route;
+}
+
+/** 같은 사이트 안 링크: 새로고침 없이 이동. #앵커는 그대로 둔다. */
+export function Link({ href = "/", onClick, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) {
+  const go = (e: MouseEvent<HTMLAnchorElement>) => {
+    onClick?.(e);
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    const [path, hash] = href.split("#");
+    if (!path || path === location.pathname) {
+      if (hash) return; // 같은 페이지 앵커
+    }
+    e.preventDefault();
+    navigate(href.startsWith("/#") ? "/" : href);
+    if (hash) requestAnimationFrame(() => document.getElementById(hash)?.scrollIntoView({ behavior: "smooth" }));
+  };
+  return <a href={href} onClick={go} {...rest} />;
+}

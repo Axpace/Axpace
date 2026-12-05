@@ -34,7 +34,7 @@ web/                       axpace.app 랜딩 페이지 (Vite + React, stageshow 
 
 ## 랜딩 페이지 (axpace.app)
 
-Cloudflare Worker `axpace-landing`이 `web/dist`를 정적 파일로 제공합니다. 카드 공유 링크 `https://axpace.app/c/<카드 ID>`는 같은 페이지에서 카드와 세팅 프롬프트를 보여줍니다. 카드 화면은 앱 코드(`app/src/a2ui`, `InstallPanel`)를 그대로 가져다 쓰고, 스타일은 `web/scripts/sync-card-css.mjs`가 빌드 전에 앱 CSS에서 뽑아옵니다(그래서 `app/`에도 `npm install`이 되어 있어야 합니다). 대기 명단은 Supabase `waitlist` 테이블에 저장됩니다(넣기만 가능, 조회는 대시보드에서).
+Cloudflare Worker `axpace-landing`이 `web/dist`를 정적 파일로 제공합니다(axpace.app, www.axpace.app). 브라우저 주 언어가 한국어면 한국어, 아니면 영어로 보이고 헤더에서 바꿀 수 있습니다(`web/src/messages.ts`). 헤더의 **작업환경**(`/explore`)과 **외주**(`/jobs`) 탭, **로그인·회원가입**(`/login`, `/signup`)은 앱과 같은 Supabase 계정·데이터를 씁니다. 인증 메일 링크(`?token_hash=`)는 어느 페이지로 들어와도 웹이 확인합니다. 카드 공유 링크 `https://axpace.app/c/<카드 ID>`는 같은 페이지에서 카드와 세팅 프롬프트를 보여줍니다. 카드 화면은 앱 코드(`app/src/a2ui`, `InstallPanel`)를 그대로 가져다 쓰고, 스타일은 `web/scripts/sync-card-css.mjs`가 빌드 전에 앱 CSS에서 뽑아옵니다(그래서 `app/`에도 `npm install`이 되어 있어야 합니다). 대기 명단은 Supabase `waitlist` 테이블에 저장됩니다(넣기만 가능, 조회는 대시보드에서).
 
 ```sh
 cd web

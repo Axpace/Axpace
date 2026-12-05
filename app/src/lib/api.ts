@@ -1,4 +1,5 @@
 import { createClient, type Session } from "@supabase/supabase-js";
+export type { Session };
 import { parseProfile, type Profile } from "./profile";
 import { redactProfile } from "./redact";
 

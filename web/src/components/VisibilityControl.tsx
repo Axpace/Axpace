@@ -1,39 +1,41 @@
 import { useState } from "react";
 import { Globe, Link2, Lock } from "lucide-react";
+import { useT } from "../i18n";
 
 type Vis = "private" | "unlisted" | "public";
 
-const OPTIONS: { id: Vis; label: string; icon: typeof Lock; desc: string; rule: string }[] = [
+const OPTIONS: { id: Vis; label: "vis.private" | "vis.unlisted" | "vis.public"; icon: typeof Lock; desc: "vis.private.desc" | "vis.unlisted.desc" | "vis.public.desc"; rule: string }[] = [
   {
     id: "private",
-    label: "Private",
+    label: "vis.private",
     icon: Lock,
-    desc: "Visible only to your signed-in account. Useful while auditing your scanned stack.",
+    desc: "vis.private.desc",
     rule: "RLS: auth.uid() = owner_id",
   },
   {
     id: "unlisted",
-    label: "Unlisted",
+    label: "vis.unlisted",
     icon: Link2,
-    desc: "Hidden from discovery lists. Opens strictly when someone has the exact card ID.",
+    desc: "vis.unlisted.desc",
     rule: "RPC: get_env_card(card_id)",
   },
   {
     id: "public",
-    label: "Public",
+    label: "vis.public",
     icon: Globe,
-    desc: "Listed in Explore and eligible for capability matching once Phase 2 launches.",
+    desc: "vis.public.desc",
     rule: "Explore index + A2UI v1.0",
   },
 ];
 
 export function VisibilityControl() {
+  const t = useT();
   const [vis, setVis] = useState<Vis>("unlisted");
   const current = OPTIONS.find((o) => o.id === vis) ?? OPTIONS[1];
 
   return (
     <div className="ax-vis-demo">
-      <div className="ax-vis-seg" role="radiogroup" aria-label="Card visibility scope">
+      <div className="ax-vis-seg" role="radiogroup" aria-label={t("vis.aria")}>
         {OPTIONS.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
@@ -45,12 +47,12 @@ export function VisibilityControl() {
             onClick={() => setVis(id)}
           >
             <Icon size={16} strokeWidth={1.9} />
-            <span>{label}</span>
+            <span>{t(label)}</span>
           </button>
         ))}
       </div>
       <div className="ax-vis-detail">
-        <span>{current.desc}</span>
+        <span>{t(current.desc)}</span>
         <code className="ax-vis-code">{current.rule}</code>
       </div>
     </div>

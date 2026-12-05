@@ -5,7 +5,7 @@
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Pretendard", system-ui, sans-serif;
   --shadow-lift: 0 0 0 1px rgba(0, 0, 0, 0.05), 0 12px 28px -6px rgba(50, 50, 93, 0.22), 0 6px 12px -6px rgba(0, 0, 0, 0.12);
   --warning-text: #b45309;
-  min-height: 100vh;
+  min-height: 70vh;
   background: var(--canvas);
   color: var(--text-strong);
   font-family: var(--font);
@@ -18,20 +18,8 @@
 .cv button:disabled { cursor: default; }
 .cv pre, .cv code { font-family: var(--mono); }
 
-.cv-nav {
-  position: sticky; top: 0; z-index: 5;
-  display: flex; align-items: center; gap: 16px;
-  height: 56px; padding: 0 24px;
-  background: color-mix(in srgb, var(--canvas) 86%, transparent);
-  backdrop-filter: blur(10px);
-  border-bottom: 1px solid var(--line);
-}
-.cv-wordmark { font-weight: 680; font-size: 15px; letter-spacing: -0.015em; color: var(--text-strong); text-decoration: none; }
-.cv-tabs { margin: 0 auto; width: 260px; }
-.cv-cta {
-  display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: var(--radius-md);
-  background: var(--accent); color: var(--on-accent, #fff); font-weight: 600; text-decoration: none;
-}
+.cv-bar { display: flex; justify-content: center; padding: 20px 24px 0; }
+.cv-tabs { width: 280px; }
 .cv-main { max-width: 780px; margin: 0 auto; padding: 36px 24px 64px; display: flex; flex-direction: column; gap: 16px; }
 .cv-note, .cv-foot { color: var(--text-faint); text-align: center; }
 .cv-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 80px 0; }
@@ -39,8 +27,6 @@
 .cv-empty a { color: var(--accent-text); }
 
 @media (max-width: 640px) {
-  .cv-nav { padding: 0 14px; gap: 10px; }
-  .cv-tabs { width: auto; flex: 1; }
-  .cv-cta { display: none; }
+  .cv-tabs { width: 100%; }
   .cv-main { padding: 20px 12px 48px; }
 }

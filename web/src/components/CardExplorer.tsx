@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Check, Copy, IdCard, Package } from "lucide-react";
+import { useT } from "../i18n";
 
 type SampleProfile = {
   id: string;
@@ -81,6 +82,7 @@ const PROFILES: SampleProfile[] = [
 ];
 
 export function CardExplorer() {
+  const t = useT();
   const [selectedId, setSelectedId] = useState<string>(PROFILES[0].id);
   const [view, setView] = useState<"card" | "install">("card");
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
@@ -98,7 +100,7 @@ export function CardExplorer() {
   return (
     <div>
       <div className="ax-explorer-bar">
-        <div className="ax-pill-group" role="tablist" aria-label="Sample environments">
+        <div className="ax-pill-group" role="tablist" aria-label={t("ex.envs")}>
           {PROFILES.map((item) => (
             <button
               key={item.id}
@@ -114,7 +116,7 @@ export function CardExplorer() {
           ))}
         </div>
 
-        <div className="ax-pill-group" role="tablist" aria-label="Card view mode">
+        <div className="ax-pill-group" role="tablist" aria-label={t("ex.mode")}>
           <button
             type="button"
             role="tab"
@@ -124,7 +126,7 @@ export function CardExplorer() {
             onClick={() => setView("card")}
           >
             <IdCard size={13} strokeWidth={1.9} />
-            Card
+            {t("ex.card")}
           </button>
           <button
             type="button"
@@ -135,7 +137,7 @@ export function CardExplorer() {
             onClick={() => setView("install")}
           >
             <Package size={13} strokeWidth={1.9} />
-            Setup
+            {t("ex.setup")}
           </button>
         </div>
       </div>
@@ -151,7 +153,7 @@ export function CardExplorer() {
             <div className="ax-a2-stats">
               <div>
                 <span className="ax-a2-stat-val">{profile.agent}</span>
-                <span className="ax-a2-stat-key">Primary agent</span>
+                <span className="ax-a2-stat-key">{t("ex.primary")}</span>
               </div>
               <div>
                 <span className="ax-a2-stat-val">{profile.ade}</span>
@@ -159,11 +161,11 @@ export function CardExplorer() {
               </div>
               <div>
                 <span className="ax-a2-stat-val">{profile.skillsCount}</span>
-                <span className="ax-a2-stat-key">Skills</span>
+                <span className="ax-a2-stat-key">{t("ex.skills")}</span>
               </div>
               <div>
                 <span className="ax-a2-stat-val">{profile.mcpCount}</span>
-                <span className="ax-a2-stat-key">MCP servers</span>
+                <span className="ax-a2-stat-key">{t("ex.mcp")}</span>
               </div>
             </div>
 
@@ -185,7 +187,7 @@ export function CardExplorer() {
                   <span className="ax-cmd-text">{cmd}</span>
                   <button type="button" className="ax-copy-btn" onClick={() => handleCopy(cmd)}>
                     {isCopied ? <Check size={12} strokeWidth={2.2} /> : <Copy size={12} strokeWidth={1.9} />}
-                    {isCopied ? "Copied" : "Copy"}
+                    {isCopied ? t("ex.copied") : t("ex.copy")}
                   </button>
                 </div>
               );

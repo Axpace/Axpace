@@ -12,7 +12,27 @@ const stripName = (version: string, name: string) =>
 
 type Component = { id: string; component: string; [k: string]: unknown };
 
-export function profileToA2ui(p: Profile, surfaceId: string, opts: { author?: string } = {}) {
+/** 카드 안 고정 문구. 앱은 한국어, 웹은 방문자 언어를 쓴다. */
+export const CARD_LABELS = {
+  ko: {
+    untitled: "이름 없는 작업환경", primaryAgent: "주 에이전트", ade: "ADE", skills: "스킬", mcp: "MCP", plugins: "플러그인",
+    noSource: "출처 없음", installable: "설치 가능", primaryAde: "주 환경", runs: "실행",
+    sections: SECTION_LABELS,
+  },
+  en: {
+    untitled: "Untitled environment", primaryAgent: "Primary agent", ade: "ADE", skills: "Skills", mcp: "MCP", plugins: "Plugins",
+    noSource: "No source", installable: "Installable", primaryAde: "Main", runs: "Runs",
+    sections: {
+      ade: "ADE", agents: "AI agents", editors: "Editors", languages: "Languages & runtimes", skills: "Skills",
+      mcpServers: "MCP servers", tools: "Tools", workflow: "How they work",
+    } as typeof SECTION_LABELS,
+  },
+};
+export type CardLang = keyof typeof CARD_LABELS;
+
+export function profileToA2ui(p: Profile, surfaceId: string, opts: { author?: string; lang?: CardLang } = {}) {
+  const L = CARD_LABELS[opts.lang ?? "ko"];
+  const SECTION_LABELS = L.sections;
   const comps: Component[] = [];
   const add = (c: Component) => {
     comps.push(c);
@@ -48,7 +68,7 @@ export function profileToA2ui(p: Profile, surfaceId: string, opts: { author?: st
     component: "Stack",
     gap: "sm",
     children: [
-      add({ id: "title", component: "Heading", level: "1", text: p.title || "이름 없는 작업환경" }),
+      add({ id: "title", component: "Heading", level: "1", text: p.title || L.untitled }),
       ...(p.summary ? [add({ id: "summary", component: "Body", text: p.summary })] : []),
       ...(env.length || opts.author
         ? [add({ id: "meta", component: "Body", tone: "muted", text: [opts.author, ...env].filter(Boolean).join(" · ") })]
@@ -60,10 +80,10 @@ export function profileToA2ui(p: Profile, surfaceId: string, opts: { author?: st
   const primary = p.agents.find((a) => a.primary) ?? p.agents[0];
   const primaryAde = p.ade.find((a) => a.primary) ?? p.ade[0];
   const stats: [string, string][] = [
-    ...(primary ? [["주 에이전트", primary.name] as [string, string]] : []),
-    ...(primaryAde ? [["ADE", primaryAde.name] as [string, string]] : []),
-    ["스킬", String(p.skills.length)],
-    ["MCP", String(p.mcpServers.length)],
+    ...(primary ? [[L.primaryAgent, primary.name] as [string, string]] : []),
+    ...(primaryAde ? [[L.ade, primaryAde.name] as [string, string]] : []),
+    [L.skills, String(p.skills.length)],
+    [L.mcp, String(p.mcpServers.length)],
   ];
   body.push(
     add({
@@ -85,6 +105,8 @@ export function profileToA2ui(p: Profile, surfaceId: string, opts: { author?: st
           id: `ade_${i}`,
           component: "AdeItem",
           name: a.name,
+          primaryLabel: L.primaryAde,
+          runsLabel: L.runs,
           ...(a.version ? { version: stripName(a.version, a.name) } : {}),
           ...(a.primary ? { primary: true } : {}),
           ...(a.agents.length ? { agents: a.agents } : {}),
@@ -112,7 +134,7 @@ export function profileToA2ui(p: Profile, surfaceId: string, opts: { author?: st
     const groups = new Map<string, { installable: boolean; names: string[] }>();
     for (const s of p.skills) {
       const installable = s.source?.kind === "skills" || s.source?.kind === "plugin";
-      const key = installable ? sourceLabel(s.source) : "출처 없음";
+      const key = installable ? sourceLabel(s.source) : L.noSource;
       const g = groups.get(key) ?? { installable, names: [] };
       g.names.push(s.name);
       groups.set(key, g);
@@ -122,7 +144,7 @@ export function profileToA2ui(p: Profile, surfaceId: string, opts: { author?: st
       id: "skill_groups",
       component: "Stack",
       gap: "md",
-      children: ordered.map(([title, g], i) => add({ id: `sg_${i}`, component: "SkillGroup", title, installable: g.installable, skills: g.names })),
+      children: ordered.map(([title, g], i) => add({ id: `sg_${i}`, component: "SkillGroup", title, installable: g.installable, skills: g.names, badge: L.installable })),
     });
     body.push(
       add({
@@ -136,7 +158,7 @@ export function profileToA2ui(p: Profile, surfaceId: string, opts: { author?: st
   }
 
   if (p.plugins.length) {
-    body.push(section("plugins", "플러그인", p.plugins.length, chips("plugins", p.plugins.map((x) => ({ label: x.plugin, detail: x.agent, hint: x.repo || x.note })))));
+    body.push(section("plugins", L.plugins, p.plugins.length, chips("plugins", p.plugins.map((x) => ({ label: x.plugin, detail: x.agent, hint: x.repo || x.note })))));
   }
 
   if (p.workflow.length) {

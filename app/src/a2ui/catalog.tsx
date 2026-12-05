@@ -114,6 +114,8 @@ const AdeApi = {
     agents: CommonSchemas.DynamicStringList.optional(),
     features: CommonSchemas.DynamicStringList.optional(),
     note: CommonSchemas.DynamicString.optional(),
+    primaryLabel: CommonSchemas.DynamicString.optional(),
+    runsLabel: CommonSchemas.DynamicString.optional(),
   }),
 };
 const AdeItem = createComponentImplementation(AdeApi, ({ props }) => {
@@ -124,11 +126,11 @@ const AdeItem = createComponentImplementation(AdeApi, ({ props }) => {
       <div className="a2-ade-head">
         <span className="a2-ade-name">{props.name}</span>
         {props.version ? <span className="a2-ade-ver">{props.version}</span> : null}
-        {props.primary ? <span className="a2-ade-badge">주 환경</span> : null}
+        {props.primary ? <span className="a2-ade-badge">{props.primaryLabel || "주 환경"}</span> : null}
       </div>
       {agents.length ? (
         <div className="a2-ade-agents">
-          <span className="a2-ade-k">실행</span>
+          <span className="a2-ade-k">{props.runsLabel || "실행"}</span>
           <span>{agents.join(", ")}</span>
         </div>
       ) : null}
@@ -150,6 +152,7 @@ const SkillGroupApi = {
     title: CommonSchemas.DynamicString,
     installable: z.boolean().optional(),
     skills: CommonSchemas.DynamicStringList,
+    badge: CommonSchemas.DynamicString.optional(),
   }),
 };
 const SkillGroup = createComponentImplementation(SkillGroupApi, ({ props }) => {
@@ -159,7 +162,7 @@ const SkillGroup = createComponentImplementation(SkillGroupApi, ({ props }) => {
       <div className="a2-sg-head">
         <span className={props.installable ? "a2-sg-src" : "a2-sg-src a2-sg-src-none"}>{props.title}</span>
         <span className="a2-sg-count">{skills.length}</span>
-        {props.installable ? <span className="a2-sg-badge">설치 가능</span> : null}
+        {props.installable ? <span className="a2-sg-badge">{props.badge || "설치 가능"}</span> : null}
       </div>
       <div className="a2-sg-chips">
         {skills.map((n) => (

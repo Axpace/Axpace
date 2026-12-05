@@ -6,6 +6,8 @@ import { parseProfile, type Profile } from "../../../app/src/lib/profile";
 import type { BundleSummary } from "../../../app/src/lib/setupPrompt";
 import "./card-shared.css";
 import "./card-page.css";
+import { useLocale, useT } from "../i18n";
+import { Link } from "../router";
 
 const API = {
   url: import.meta.env.VITE_SUPABASE_URL ?? "https://riaskzxshhhaedqdeejy.supabase.co",
@@ -31,6 +33,8 @@ type State =
   | { kind: "ok"; card: Row; profile: Profile; author?: string; bundle: BundleSummary | null };
 
 export function CardPage({ id }: { id: string }) {
+  const t = useT();
+  const { locale } = useLocale();
   const [state, setState] = useState<State>({ kind: "loading" });
   const [view, setView] = useState<"card" | "setup">(() => (location.hash === "#setup" ? "setup" : "card"));
 
@@ -58,42 +62,40 @@ export function CardPage({ id }: { id: string }) {
 
   return (
     <div className="cv">
-      <header className="cv-nav">
-        <a href="/" className="cv-wordmark">Axpace</a>
-        {state.kind === "ok" && (
+      {state.kind === "ok" && (
+        <div className="cv-bar">
           <div className="segmented cv-tabs" role="tablist">
             <button role="tab" aria-selected={view === "card"} className={view === "card" ? "seg on" : "seg"} onClick={() => pick("card")}>
-              Card
+              {t("card.tab.card")}
             </button>
             <button role="tab" aria-selected={view === "setup"} className={view === "setup" ? "seg on" : "seg"} onClick={() => pick("setup")}>
-              Setup prompt
+              {t("card.tab.setup")}
             </button>
           </div>
-        )}
-        <a href="/#waitlist" className="cv-cta">Get beta access</a>
-      </header>
+        </div>
+      )}
 
       <main className="cv-main">
-        {state.kind === "loading" && <p className="cv-note">Loading card…</p>}
+        {state.kind === "loading" && <p className="cv-note">{t("card.loading")}</p>}
         {state.kind === "missing" && (
           <div className="cv-empty">
-            <div className="cv-empty-title">This card is private or no longer exists.</div>
-            <a href="/">Back to Axpace</a>
+            <div className="cv-empty-title">{t("card.missing")}</div>
+            <Link href="/">{t("card.back")}</Link>
           </div>
         )}
-        {state.kind === "error" && <p className="cv-note">Could not load the card. {state.message}</p>}
+        {state.kind === "error" && <p className="cv-note">{t("card.error")} {state.message}</p>}
         {state.kind === "ok" &&
           (view === "card" ? (
-            <EnvCardView profile={state.profile} author={state.author} />
+            <EnvCardView profile={state.profile} author={state.author} lang={locale} />
           ) : (
             <div className="install-surface">
-              <InstallPanel profile={state.profile} author={state.author} cardId={state.card.id} bundle={state.bundle} api={API} />
+              <InstallPanel profile={state.profile} author={state.author} cardId={state.card.id} bundle={state.bundle} api={API} lang={locale} />
             </div>
           ))}
         {state.kind === "ok" && (
           <p className="cv-foot">
-            Shared from the Axpace desktop app ·{" "}
-            {state.card.visibility === "public" ? "public card" : "link-only card"} · updated {new Date(state.card.updated_at).toLocaleDateString()}
+            {t("card.foot.from")} · {state.card.visibility === "public" ? t("card.foot.public") : t("card.foot.unlisted")} ·{" "}
+            {t("card.foot.updated", { date: new Date(state.card.updated_at).toLocaleDateString(locale === "ko" ? "ko-KR" : "en-US") })}
           </p>
         )}
       </main>

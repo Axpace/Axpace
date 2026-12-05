@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 import {
   siClaude,
   siDocker,
@@ -21,10 +22,11 @@ const STACK = [
 ];
 
 export function StackLogos() {
+  const t = useT();
   return (
     <section className="ax-logos-section" aria-label="Compatible local tools and runtimes">
       <div className="ax-container">
-        <p className="ax-logos-lead">Built for the agents, editors, and runtimes already on your machine.</p>
+        <p className="ax-logos-lead">{t("logos.lead")}</p>
         <div className="ax-logos-row">
           {STACK.map(({ icon, label }) => (
             <div key={label} className="ax-logo-item" title={label}>

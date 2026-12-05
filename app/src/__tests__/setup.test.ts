@@ -52,6 +52,16 @@ describe("setup prompt", () => {
     expect(prompt).toContain("get_bundle_files?card_id=11111111-1111-1111-1111-111111111111");
   });
 
+  it("has an English version with the same rules and commands", () => {
+    const en = buildSetupPrompt({ profile, author: "Minjun", cardId: "x", bundle, api }, { targets: ["claude-code"], include: DEFAULT_INCLUDE }, "en");
+    expect(en).toContain("Do not install or change anything before I approve.");
+    expect(en).toContain("Minjun's AI environment card");
+    expect(en).toContain("npx skills add cloudflare/skills -g -y -a claude-code --skill basin");
+    expect(en).toContain("needs: env SUPABASE_KEY");
+    // 카드 내용(제목 등)을 뺀 고정 문구는 영어여야 한다.
+    for (const ko of ["진행 규칙", "이 환경 요약", "공개 저장소에서 설치", "파일 내려받기", "작업 방식"]) expect(en).not.toContain(ko);
+  });
+
   it("leaves hooks out unless asked", () => {
     expect(prompt).not.toContain("## 훅");
     const withHooks = buildSetupPrompt({ profile, bundle, cardId: "x", api }, { targets: ["codex"], include: { ...DEFAULT_INCLUDE, hooks: true } });

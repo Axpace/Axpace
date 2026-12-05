@@ -1,3 +1,4 @@
+import { useLocale } from "../i18n";
 import { Lock, ShieldCheck } from "lucide-react";
 import { Check, Connector, Roll, Stage, type Act, type Theme } from "../kit";
 import "./redaction-pipeline.css";
@@ -32,7 +33,11 @@ async function script(a: Act<S>) {
   a.put({ step: 4 });
 }
 
+const TX_EN = { results: ["Parsed", "Blocked", "Stripped"], notes: ["Plain text root", "Installable sources", "No HTML or links"], title: "Local read-only scan", scanning: "Scanning" };
+const TX_KO: typeof TX_EN = { results: ["읽음", "차단", "제거"], notes: ["일반 텍스트만", "설치 가능한 출처", "HTML·링크 없음"], title: "로컬 읽기 전용 스캔", scanning: "읽는 중" };
+
 export function RedactionPipelineDemo({ theme }: { theme: Theme }) {
+  const tx = useLocale().locale === "ko" ? TX_KO : TX_EN;
   return (
     <Stage<S>
       width={720}
@@ -52,7 +57,7 @@ export function RedactionPipelineDemo({ theme }: { theme: Theme }) {
           <>
             <div className="rp-card rp-card--src" data-target="src-card" data-in={s.step >= 1 || undefined}>
               <div className="rp-head">
-                <span className="rp-title">Local read-only scan</span>
+                <span className="rp-title">{tx.title}</span>
                 <span className="rp-mono-tag">Read / Glob / Grep</span>
               </div>
               <div className="rp-list">
@@ -68,7 +73,7 @@ export function RedactionPipelineDemo({ theme }: { theme: Theme }) {
                       <span className="rp-path">{item.path}</span>
                       <span className="rp-badge" data-kind={done ? item.kind : "pending"}>
                         <Roll variant="fade" delay={i * 60}>
-                          {done ? item.result : "Scanning"}
+                          {done ? tx.results[SCAN_ITEMS.indexOf(item)] : tx.scanning}
                         </Roll>
                       </span>
                     </div>
@@ -95,7 +100,7 @@ export function RedactionPipelineDemo({ theme }: { theme: Theme }) {
                       <Check on={s.step >= 4} pending={s.step === 3} size={12} />
                       <span className="rp-node-tag">{node.tag}</span>
                     </span>
-                    <span className="rp-node-note">{node.note}</span>
+                    <span className="rp-node-note">{tx.notes[CATALOG_NODES.indexOf(node)]}</span>
                   </div>
                 ))}
               </div>

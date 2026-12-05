@@ -10,7 +10,7 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "none",
-    "run_worker_first": ["/c/*"]
+    "run_worker_first": ["/c/*", "/explore", "/jobs", "/jobs/*", "/login", "/signup"]
   },
   "routes": [
     { "pattern": "axpace.app/*", "zone_name": "axpace.app" },

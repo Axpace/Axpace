@@ -1,3 +1,4 @@
+import { useLocale } from "../i18n";
 import { Check, Compass, Globe, LayoutGrid, ScanLine, ShieldCheck } from "lucide-react";
 import { Bar, Button, Collapse, Roll, Spinner, Stage, Window, type Act, type Theme } from "../kit";
 import "./hero-scan.css";
@@ -63,7 +64,15 @@ async function script(a: Act<S>) {
   await a.wait(500);
 }
 
+const TX_EN = { idle: "Ready to scan", scanning: "Reading local configs", redacted: "3 secrets stripped", ready: "A2UI card ready", published: "Live on Axpace",
+  setup: "My Setup", explore: "Explore", cards: "My Cards", scanning2: "Scanning", scan: "Scan", scanRo: "Scan read-only", published2: "Published", publish: "Publish",
+  title: "Full-Stack Rust & React", agent: "Agent", skills: "Skills" };
+const TX_KO: typeof TX_EN = { idle: "스캔 준비됨", scanning: "로컬 설정 읽는 중", redacted: "비밀값 3개 제거", ready: "A2UI 카드 완성", published: "Axpace에 공개됨",
+  setup: "내 환경", explore: "탐색", cards: "내 카드", scanning2: "읽는 중", scan: "읽기", scanRo: "읽기 전용 스캔", published2: "올림", publish: "올리기",
+  title: "Rust·React 풀스택 환경", agent: "에이전트", skills: "스킬" };
+
 export function HeroScanDemo({ theme }: { theme: Theme }) {
+  const tx = useLocale().locale === "ko" ? TX_KO : TX_EN;
   return (
     <Stage<S>
       width={720}
@@ -87,15 +96,15 @@ export function HeroScanDemo({ theme }: { theme: Theme }) {
             <div className="hs-nav">
               <div className="hs-nav-row" data-on="">
                 <ScanLine size={13} strokeWidth={1.9} />
-                <span>My Setup</span>
+                <span>{tx.setup}</span>
               </div>
               <div className="hs-nav-row">
                 <Compass size={13} strokeWidth={1.9} />
-                <span>Explore</span>
+                <span>{tx.explore}</span>
               </div>
               <div className="hs-nav-row">
                 <LayoutGrid size={13} strokeWidth={1.9} />
-                <span>My Cards</span>
+                <span>{tx.cards}</span>
               </div>
             </div>
             <div className="hs-side-fill">
@@ -109,7 +118,7 @@ export function HeroScanDemo({ theme }: { theme: Theme }) {
           <>
             <Window
               className="hs-win"
-              title="My Setup"
+              title={tx.setup}
               sidebar={sidebar}
               sidebarWidth={154}
               toolbar={
@@ -120,7 +129,7 @@ export function HeroScanDemo({ theme }: { theme: Theme }) {
                     size="small"
                     icon={isScanning ? <Spinner size={11} /> : <ScanLine size={11} strokeWidth={2} />}
                   >
-                    {isScanning ? "Scanning" : compact ? "Scan" : "Scan read-only"}
+                    {isScanning ? tx.scanning2 : compact ? tx.scan : tx.scanRo}
                   </Button>
                   <Button
                     data-target="pub-btn"
@@ -129,7 +138,7 @@ export function HeroScanDemo({ theme }: { theme: Theme }) {
                     className={canPublish ? "hs-pub" : "hs-pub hs-pub--muted"}
                     icon={s.published ? <Check size={11} strokeWidth={2.4} /> : undefined}
                   >
-                    {s.published ? "Published" : "Publish"}
+                    {s.published ? tx.published2 : tx.publish}
                   </Button>
                 </div>
               }
@@ -138,7 +147,7 @@ export function HeroScanDemo({ theme }: { theme: Theme }) {
                 <div className="hs-status-row">
                   <span className="hs-status-pill" data-tone={s.phase}>
                     <ShieldCheck size={12} strokeWidth={2} />
-                    <Roll variant="fade">{STATUS_LABEL[s.phase]}</Roll>
+                    <Roll variant="fade">{tx[s.phase]}</Roll>
                   </span>
                   <span className="hs-sandbox-note">sandbox: read-only</span>
                 </div>
@@ -162,7 +171,7 @@ export function HeroScanDemo({ theme }: { theme: Theme }) {
                   <div className="hs-card">
                     <div className="hs-card-head">
                       <div>
-                        <div className="hs-card-title">Full-Stack Rust &amp; React</div>
+                        <div className="hs-card-title">{tx.title}</div>
                         <div className="hs-card-sub">macOS 15 arm64 · zsh · Ghostty</div>
                       </div>
                       <span className="hs-a2-badge">A2UI v1.0</span>
@@ -171,7 +180,7 @@ export function HeroScanDemo({ theme }: { theme: Theme }) {
                     <div className="hs-stats">
                       <div>
                         <div className="hs-stat-v">Claude Code</div>
-                        <div className="hs-stat-k">Agent</div>
+                        <div className="hs-stat-k">{tx.agent}</div>
                       </div>
                       <div>
                         <div className="hs-stat-v">Herdr</div>
@@ -179,7 +188,7 @@ export function HeroScanDemo({ theme }: { theme: Theme }) {
                       </div>
                       <div>
                         <div className="hs-stat-v">14</div>
-                        <div className="hs-stat-k">Skills</div>
+                        <div className="hs-stat-k">{tx.skills}</div>
                       </div>
                       <div>
                         <div className="hs-stat-v">6</div>
@@ -222,7 +231,7 @@ export function HeroScanDemo({ theme }: { theme: Theme }) {
                 </span>
                 <span className="hs-sat-id">axpace.app/c/k9f2x</span>
               </div>
-              <div className="hs-sat-title">Full-Stack Rust &amp; React</div>
+              <div className="hs-sat-title">{tx.title}</div>
               <div className="hs-sat-row">
                 <span>14 installable skills</span>
                 <span className="hs-sat-ok">0 secrets</span>
