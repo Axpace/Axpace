@@ -1,6 +1,7 @@
 import { useLocale } from "../i18n";
 import { Check, Compass, Globe, LayoutGrid, ScanLine, ShieldCheck } from "lucide-react";
 import { Bar, Button, Collapse, Roll, Spinner, Stage, Window, type Act, type Theme } from "../kit";
+import { AxpaceMark } from "../components/AxpaceMark";
 import "./hero-scan.css";
 
 type Phase = "idle" | "scanning" | "redacted" | "ready" | "published";
@@ -92,7 +93,10 @@ export function HeroScanDemo({ theme }: { theme: Theme }) {
 
         const sidebar = compact ? undefined : (
           <div className="hs-side">
-            <div className="hs-brand">Axpace</div>
+            <div className="hs-brand">
+              <AxpaceMark size={15} variant="line" theme={theme} />
+              <span>Axpace</span>
+            </div>
             <div className="hs-nav">
               <div className="hs-nav-row" data-on="">
                 <ScanLine size={13} strokeWidth={1.9} />

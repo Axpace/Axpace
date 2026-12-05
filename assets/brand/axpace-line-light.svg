@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="1191" viewBox="0 0 1320 1191" role="img" aria-labelledby="axpace-title">
+  <title id="axpace-title">Axpace</title>
+  <path fill="#FFFFFF" d="M0 0H1320V1191H0Z"/>
+  <g fill="none" stroke="#000000">
+    <path stroke-width="21" d="M660 188 1120.148 985H199.852Z"/>
+    <path stroke-width="21" d="M660 188V519M199.852 985 488 822M1120.148 985 832 822"/>
+    <path stroke-width="18" stroke-linejoin="round" d="M660 519 832 620V822L660 923 488 822V620Z M488 620 832 822 M832 620 488 822"/>
+  </g>
+</svg>

@@ -101,7 +101,24 @@ input, textarea, select { font: inherit; color: var(--text-strong); }
   user-select: none;
 }
 .traffic-space { height: 38px; flex: none; }
-.wordmark { font-size: 15px; font-weight: 650; letter-spacing: -0.015em; padding: 6px 10px 14px; }
+.wordmark {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  padding: 6px 10px 14px;
+}
+.ax-mark { display: block; flex: none; color: var(--text-strong); }
+.ax-mark-top { fill: #a3a3a3; }
+.ax-mark-right { fill: #5b5b5b; }
+.ax-mark-lu { fill: #eaeaea; }
+.ax-mark-ll { fill: #fafafa; }
+@media (prefers-color-scheme: dark) {
+  .ax-mark-lu { fill: #151515; }
+  .ax-mark-ll { fill: #080808; }
+}
 .nav { display: flex; flex-direction: column; gap: 1px; }
 .nav-row, .account-row {
   display: flex; align-items: center; gap: 10px;
@@ -439,7 +456,8 @@ input, textarea, select { font: inherit; color: var(--text-strong); }
 }
 @media (max-width: 760px) {
   .shell { grid-template-columns: 64px 1fr; }
-  .wordmark, .nav-row span, .account-text { display: none; }
+  .wordmark { justify-content: center; padding: 6px 0 14px; }
+  .wordmark span, .nav-row span, .account-text { display: none; }
   .nav-row { justify-content: center; padding: 0; }
   .account-row { justify-content: center; padding: 8px 0; }
 }

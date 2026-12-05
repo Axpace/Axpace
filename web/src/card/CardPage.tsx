@@ -50,7 +50,6 @@ export function CardPage({ id }: { id: string }) {
           .catch(() => []),
       ]);
       const profile = parseProfile(card.profile);
-      document.title = `${card.title} · Axpace`;
       setState({ kind: "ok", card, profile, author: people[0]?.display_name, bundle });
     })().catch((e) => setState({ kind: "error", message: String(e) }));
   }, [id]);

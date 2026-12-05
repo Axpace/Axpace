@@ -3,6 +3,7 @@ import type { Theme } from "../kit";
 import { useLocale, useT } from "../i18n";
 import { Link, type Route } from "../router";
 import { displayName, logOut, useSession } from "../lib/session";
+import { AxpaceMark } from "./AxpaceMark";
 
 export function Header({ route, theme, onToggleTheme }: { route: Route; theme: Theme; onToggleTheme: () => void }) {
   const t = useT();
@@ -14,7 +15,10 @@ export function Header({ route, theme, onToggleTheme }: { route: Route; theme: T
   return (
     <header className="ax-nav-wrap">
       <div className="ax-container ax-nav">
-        <Link href="/" className="ax-wordmark">Axpace</Link>
+        <Link href="/" className="ax-wordmark">
+          <AxpaceMark size={22} theme={theme} />
+          <span>Axpace</span>
+        </Link>
 
         <nav className="ax-nav-links ax-nav-tabs" aria-label="Primary navigation">
           <Link href="/explore" className="ax-nav-link" aria-current={tab === "explore" ? "page" : undefined}>

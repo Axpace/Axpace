@@ -253,6 +253,8 @@ fn agent_command(agent: &str, isolation: &str, work: &Path, prompt: &str, job_id
                 let mut c = Command::new(bin);
                 c.current_dir(work)
                     .env("PATH", joined_path())
+                    // 샌드박스가 ~/.gitconfig 읽기를 막으므로 전역 git 설정 없이 돌린다.
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
                     .arg("-p")
                     .arg(prompt)
                     .args(["--output-format", "stream-json", "--verbose", "--no-session-persistence"])
@@ -270,6 +272,7 @@ fn agent_command(agent: &str, isolation: &str, work: &Path, prompt: &str, job_id
                 c.current_dir(work)
                     .env("PATH", joined_path())
                     .env("CODEX_HOME", clean_codex_home(job_id)?)
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
                     .args(["exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", "--ephemeral"])
                     .arg("--cd")
                     .arg(work)
@@ -718,6 +721,11 @@ mod live_e2e {
         let ch = changes_blocking(id.into()).unwrap();
         println!("changed: {:?}", ch.files);
         let d = deliver_blocking(id.into(), "repo".into(), "Axpace: test".into(), false).unwrap();
+        if let Ok(out) = std::env::var("AXPACE_E2E_OUT") {
+            // E2E 테스트용: patch(base64)와 바뀐 파일, 에이전트 보고를 파일로 남긴다.
+            let v = json!({ "files": d.files, "changed": ch.files, "summary": last });
+            fs::write(out, v.to_string()).unwrap();
+        }
         println!("delivery files: {:?} (base64 {} chars)", d.files.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), d.files[0].1.len());
         let _ = fs::remove_dir_all(job_dir(id).unwrap());
     }

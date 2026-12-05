@@ -12,6 +12,7 @@ import { Account } from "./pages/Account";
 import { Requests } from "./pages/Requests";
 import { Work } from "./pages/Work";
 import { Avatar, IconButton, Segmented } from "./components/ui";
+import { AxpaceMark } from "./components/AxpaceMark";
 import { InstallPanel } from "./components/InstallPanel";
 import { detectAgents } from "./lib/local";
 
@@ -70,7 +71,10 @@ export default function App() {
     <div className="shell">
       <aside className="sidebar" data-tauri-drag-region>
         <div className="traffic-space" data-tauri-drag-region />
-        <div className="wordmark" data-tauri-drag-region>Axpace</div>
+        <div className="wordmark" data-tauri-drag-region>
+          <AxpaceMark size={18} />
+          <span>Axpace</span>
+        </div>
         <nav className="nav">
           {NAV.map(({ id, label, icon: Icon }) => (
             <button key={id} className={tab === id ? "nav-row on" : "nav-row"} onClick={() => setTab(id)}>

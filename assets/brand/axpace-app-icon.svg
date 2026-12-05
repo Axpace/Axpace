@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="axpace-app-icon-title">
+  <title id="axpace-app-icon-title">Axpace App Icon</title>
+  <defs>
+    <filter id="dock-shadow" x="-10%" y="-8%" width="120%" height="122%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+  <!-- macOS Sequoia HIG-proportioned squircle canvas -->
+  <rect x="96" y="96" width="832" height="832" rx="188" fill="#0E0E10" filter="url(#dock-shadow)"/>
+  <rect x="97.5" y="97.5" width="829" height="829" rx="186.5" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="3"/>
+  <!-- Shaded Axpace mark optically centered inside squircle -->
+  <g transform="translate(512 528) scale(0.64) translate(-660 -604)">
+    <path fill="#A3A3A3" d="M660 519 832 620 660 721 488 620Z"/>
+    <path fill="#5B5B5B" d="M832 620V822L660 923V721Z"/>
+    <path fill="#18181B" d="M488 620 660 721 488 822Z"/>
+    <path fill="#0C0C0E" d="M488 822 660 721V923Z"/>
+    <g fill="none" stroke="#FFFFFF">
+      <path stroke-width="24" d="M660 188 1120.148 985H199.852Z"/>
+      <path stroke-width="24" d="M660 188V519M199.852 985 488 822M1120.148 985 832 822"/>
+      <path stroke-width="20" stroke-linejoin="round" d="M660 519 832 620V822L660 923 488 822V620Z M488 620 832 822 M832 620 488 822"/>
+    </g>
+  </g>
+</svg>

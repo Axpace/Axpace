@@ -10,6 +10,7 @@ import { CardExplorer } from "./components/CardExplorer";
 import { VisibilityControl } from "./components/VisibilityControl";
 import { WaitlistForm } from "./components/WaitlistForm";
 import { Header } from "./components/Header";
+import { AxpaceMark } from "./components/AxpaceMark";
 import { useT } from "./i18n";
 import { Link, navigate, useRoute } from "./router";
 import { consumeEmailLink } from "./lib/session";
@@ -98,7 +99,10 @@ export default function App() {
       <main>{body}</main>
       <footer className="ax-footer">
         <div className="ax-container ax-footer-inner">
-          <span className="ax-wordmark">Axpace</span>
+          <span className="ax-wordmark">
+            <AxpaceMark size={18} theme={theme} />
+            <span>Axpace</span>
+          </span>
           <div className="ax-footer-links">
             <Link href="/explore">{t("nav.explore")}</Link>
             <Link href="/jobs">{t("nav.jobs")}</Link>

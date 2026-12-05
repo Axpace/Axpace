@@ -45,12 +45,47 @@
 }
 
 .ax-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-family: var(--font-display);
   font-size: 17px;
   font-weight: 680;
   letter-spacing: -0.03em;
   color: var(--text-strong);
   white-space: nowrap;
+}
+
+.ax-mark {
+  display: block;
+  flex: none;
+  color: var(--text-strong);
+}
+
+.ax-mark-top {
+  fill: #a3a3a3;
+}
+
+.ax-mark-right {
+  fill: #5b5b5b;
+}
+
+.ax-mark-lu {
+  fill: #eaeaea;
+}
+
+.ax-mark-ll {
+  fill: #fafafa;
+}
+
+:root[data-theme="dark"] .ax-mark-lu,
+.ax-mark[data-mark-theme="dark"] .ax-mark-lu {
+  fill: #151515;
+}
+
+:root[data-theme="dark"] .ax-mark-ll,
+.ax-mark[data-mark-theme="dark"] .ax-mark-ll {
+  fill: #080808;
 }
 
 .ax-nav-links {

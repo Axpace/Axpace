@@ -26,8 +26,11 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState(() => (new URLSearchParams(location.search).has("verified") ? t("auth.verified") : ""));
-  const [linkFailed] = useState(() => new URLSearchParams(location.search).get("verify") === "failed");
+  const [notice, setNotice] = useState("");
+  // 주소의 ?verified / ?verify=failed 는 같은 페이지 안에서 바뀔 수 있어 매번 읽는다.
+  const q = new URLSearchParams(location.search);
+  const verified = q.has("verified");
+  const linkFailed = q.get("verify") === "failed";
 
   useEffect(() => {
     if (session) navigate(nextPath());
@@ -88,7 +91,7 @@ export function AuthPage({ mode }: { mode: "login" | "signup" }) {
             />
             {mode === "signup" && <span className="ax-helper">{t("auth.password.hint")}</span>}
           </div>
-          {notice && <p className="ax-success-inline" role="status">{notice}</p>}
+          {(notice || (verified && !error)) && <p className="ax-success-inline" role="status">{notice || t("auth.verified")}</p>}
           {error && <p className="ax-error" role="alert">{error}</p>}
           {linkFailed && !error && <p className="ax-error" role="alert">{t("auth.linkFailed")}</p>}
           <button className="ax-btn ax-btn-primary" disabled={busy}>

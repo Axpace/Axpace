@@ -6,7 +6,10 @@ export type Locale = "en" | "ko";
 
 function detect(): Locale {
   const q = new URLSearchParams(location.search).get("lang");
-  if (q === "ko" || q === "en") return q;
+  if (q === "ko" || q === "en") {
+    localStorage.setItem("axpace-locale", q); // 링크로 고른 언어도 기억한다
+    return q;
+  }
   const saved = localStorage.getItem("axpace-locale");
   if (saved === "ko" || saved === "en") return saved;
   // 브라우저의 첫 번째(주) 언어만 본다.
