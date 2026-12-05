@@ -10,43 +10,53 @@ import { CardExplorer } from "./components/CardExplorer";
 import { VisibilityControl } from "./components/VisibilityControl";
 import { WaitlistForm } from "./components/WaitlistForm";
 import { Header } from "./components/Header";
+import { Landing } from "./landing/Landing";
 import { AxpaceMark } from "./components/AxpaceMark";
 import { useT } from "./i18n";
 import { Link, navigate, useRoute } from "./router";
 import { consumeEmailLink } from "./lib/session";
 import { CardPage } from "./card/CardPage";
 import { ExplorePage } from "./pages/ExplorePage";
-import { JobsPage, JobDetailPage, NewJobPage } from "./pages/JobsPages";
+import { PublicJobsPage, JobDetailPage, NewJobPage } from "./pages/JobsPages";
+import { WorkerPage } from "./pages/WorkerPage";
 import { AuthPage } from "./pages/AuthPage";
+import { Shell } from "./dashboard/Shell";
+import { DashboardHome, MyCardsPage, MyRequestsPage, MyWorkPage, WorkerProfilePage } from "./dashboard/DashboardPages";
 import type { MessageKey } from "./messages";
 
 const STEPS = ["1", "2", "3", "4", "5"] as const;
 const WORKER_ITEMS = ["w1", "w2", "w3", "w4"] as const;
 const CLIENT_ITEMS = ["c1", "c2", "c3", "c4"] as const;
 
-function getInitialTheme(): Theme {
-  if (typeof window === "undefined") return "light";
+/** 기기의 라이트/다크 설정. ?theme= 는 확인용으로만 쓴다. */
+function systemTheme(): Theme {
   const q = new URLSearchParams(window.location.search).get("theme");
   if (q === "light" || q === "dark") return q;
-  const saved = window.localStorage.getItem("axpace-theme");
-  if (saved === "light" || saved === "dark") return saved;
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
 export default function App() {
-  const [theme, setTheme] = useState<Theme>(getInitialTheme);
+  const [theme, setTheme] = useState<Theme>(systemTheme);
   const route = useRoute();
   const t = useT();
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    window.localStorage.setItem("axpace-theme", theme);
   }, [theme]);
+
+  // 기기 설정이 바뀌면 바로 따라간다.
+  useEffect(() => {
+    localStorage.removeItem("axpace-theme"); // 예전 버전이 저장한 선택을 지운다
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const on = () => setTheme(systemTheme());
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
 
   // 이메일 인증 링크 처리
   useEffect(() => {
     consumeEmailLink().then((r) => {
-      if (r === "verified") navigate("/explore?verified=1");
+      if (r === "verified") navigate("/dashboard");
       if (r === "failed") navigate("/login?verify=failed");
     });
   }, []);
@@ -58,6 +68,30 @@ export default function App() {
     }
   }, [route.page]);
 
+  const inShell = (title: string, children: React.ReactNode) => (
+    <Shell route={route} theme={theme} title={title}>
+      {children}
+    </Shell>
+  );
+
+  // 로그인 후 쓰는 화면은 대시보드 틀 안에서 보여준다.
+  switch (route.page) {
+    case "dashboard":
+      return inShell(t("dash.home"), <DashboardHome />);
+    case "my-cards":
+      return inShell(t("dash.cards"), <MyCardsPage />);
+    case "my-profile":
+      return inShell(t("dash.profile"), <WorkerProfilePage />);
+    case "my-requests":
+      return inShell(t("dash.requests"), <MyRequestsPage />);
+    case "my-work":
+      return inShell(t("dash.work"), <MyWorkPage />);
+    case "my-job":
+      return inShell(t("dash.requests"), <JobDetailPage id={route.id} inShell />);
+    case "job-new":
+      return inShell(t("jobs.new"), <NewJobPage />);
+  }
+
   let body;
   switch (route.page) {
     case "home":
@@ -67,20 +101,20 @@ export default function App() {
       body = <ExplorePage />;
       break;
     case "jobs":
-      body = <JobsPage tab={route.tab} />;
-      break;
-    case "job-new":
-      body = <NewJobPage />;
+      body = <PublicJobsPage tab={route.tab} />;
       break;
     case "job":
       body = <JobDetailPage id={route.id} />;
       break;
-    case "login":
-    case "signup":
-      body = <AuthPage mode={route.page} />;
+    case "worker":
+      body = <WorkerPage id={route.id} />;
       break;
     case "card":
       body = <CardPage id={route.id} />;
+      break;
+    case "login":
+    case "signup":
+      body = <AuthPage mode={route.page} />;
       break;
     default:
       body = (
@@ -95,7 +129,7 @@ export default function App() {
 
   return (
     <div className="ax-page">
-      <Header route={route} theme={theme} onToggleTheme={() => setTheme((x) => (x === "light" ? "dark" : "light"))} />
+      <Header route={route} theme={theme} />
       <main>{body}</main>
       <footer className="ax-footer">
         <div className="ax-container ax-footer-inner">
@@ -113,188 +147,5 @@ export default function App() {
         </div>
       </footer>
     </div>
-  );
-}
-
-function Landing({ theme }: { theme: Theme }) {
-  const t = useT();
-  const [replayKey, setReplayKey] = useState(0);
-  const reduceMotion = useReducedMotion();
-
-  const reveal = reduceMotion
-    ? {}
-    : {
-        initial: { opacity: 0, y: 18 },
-        whileInView: { opacity: 1, y: 0 },
-        viewport: { once: true, amount: 0.2 as const },
-        transition: { duration: 0.45, ease: [0.25, 0.8, 0.25, 1] as const },
-      };
-
-  return (
-    <>
-      <section className="ax-hero">
-        <div className="ax-container ax-hero-grid">
-          <motion.div
-            className="ax-hero-copy"
-            initial={reduceMotion ? false : { opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.48, ease: [0.25, 0.8, 0.25, 1] }}
-          >
-            <h1 className="ax-hero-title">{t("hero.title")}</h1>
-            <p className="ax-hero-sub">{t("hero.sub")}</p>
-            <div className="ax-hero-ctas">
-              <a href="#waitlist" className="ax-btn ax-btn-primary">
-                {t("hero.cta")}
-                <ArrowRight size={15} strokeWidth={2} />
-              </a>
-              <Link href="/explore" className="ax-btn ax-btn-secondary">
-                {t("hero.cta2")}
-              </Link>
-            </div>
-          </motion.div>
-
-          <motion.div
-            className="ax-hero-stage-col"
-            initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.54, delay: 0.08, ease: [0.25, 0.8, 0.25, 1] }}
-          >
-            <div className="ax-stage-shell">
-              <HeroScanDemo theme={theme} />
-            </div>
-          </motion.div>
-        </div>
-      </section>
-
-      <StackLogos />
-
-      <section id="cards" className="ax-section">
-        <div className="ax-container">
-          <motion.div className="ax-section-head" {...reveal}>
-            <h2 className="ax-h2">{t("cards.title")}</h2>
-            <p className="ax-lead">{t("cards.lead")}</p>
-          </motion.div>
-
-          <div className="ax-bento">
-            <motion.article className="ax-tile ax-tile--span2" {...reveal}>
-              <div className="ax-tile-head">
-                <h3 className="ax-tile-title">{t("cards.t1.title")}</h3>
-                <p className="ax-tile-desc">{t("cards.t1.desc")}</p>
-              </div>
-              <CardExplorer />
-            </motion.article>
-
-            <motion.article className="ax-tile ax-tile--tinted" {...reveal}>
-              <div className="ax-stat-tile">
-                <div>
-                  <div className="ax-stat-lead">{t("cards.t2.lead")}</div>
-                  <div className="ax-stat-big">0</div>
-                </div>
-                <div>
-                  <h3 className="ax-tile-title">{t("cards.t2.title")}</h3>
-                  <p className="ax-tile-desc">{t("cards.t2.desc")}</p>
-                </div>
-              </div>
-            </motion.article>
-
-            <motion.article className="ax-tile" {...reveal}>
-              <div className="ax-tile-head">
-                <h3 className="ax-tile-title">{t("cards.t3.title")}</h3>
-                <p className="ax-tile-desc">{t("cards.t3.desc")}</p>
-              </div>
-              <VisibilityControl />
-            </motion.article>
-
-            <motion.article className="ax-tile ax-tile--span2 ax-tile--well" {...reveal}>
-              <div className="ax-tile-head">
-                <h3 className="ax-tile-title">{t("cards.t4.title")}</h3>
-                <p className="ax-tile-desc">{t("cards.t4.desc")}</p>
-              </div>
-              <div className="ax-tile-body ax-tile-body--flush">
-                <RedactionPipelineDemo theme={theme} />
-              </div>
-            </motion.article>
-          </div>
-        </div>
-      </section>
-
-      <section id="outsourcing" className="ax-phase2-section">
-        <div className="ax-container">
-          <motion.div className="ax-section-head" {...reveal}>
-            <span className="ax-eyebrow">{t("jobs.eyebrow")}</span>
-            <h2 className="ax-h2">{t("jobs.title")}</h2>
-            <p className="ax-lead">{t("jobs.lead")}</p>
-          </motion.div>
-
-          <motion.div {...reveal}>
-            <div className="ax-stage-shell">
-              <OutsourcingFlowDemo theme={theme} replayKey={replayKey} />
-            </div>
-            <div className="ax-stage-toolbar">
-              <span className="ax-stage-caption">{t("jobs.caption")}</span>
-              <button type="button" className="ax-btn ax-btn-ghost" onClick={() => setReplayKey((k) => k + 1)}>
-                <RotateCcw size={13} strokeWidth={2} />
-                {t("jobs.replay")}
-              </button>
-            </div>
-          </motion.div>
-
-          <div className="ax-steps-strip">
-            {STEPS.map((n) => (
-              <div key={n} className="ax-step-item">
-                <span className="ax-step-num">0{n}</span>
-                <h3 className="ax-step-title">{t(`step${n}.title` as MessageKey)}</h3>
-                <p className="ax-step-desc">{t(`step${n}.desc` as MessageKey)}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section id="security" className="ax-security-section">
-        <div className="ax-container">
-          <motion.div className="ax-section-head" {...reveal}>
-            <h2 className="ax-h2">{t("sec.title")}</h2>
-            <p className="ax-lead">{t("sec.lead")}</p>
-          </motion.div>
-
-          <div className="ax-arch-grid">
-            {(
-              [
-                ["worker", ShieldCheck, WORKER_ITEMS, ""],
-                ["client", Lock, CLIENT_ITEMS, " ax-arch-col--right"],
-              ] as const
-            ).map(([side, Icon, items, extra]) => (
-              <motion.div key={side} className={`ax-arch-col${extra}`} {...reveal}>
-                <div className="ax-arch-head">
-                  <Icon size={20} strokeWidth={2} />
-                  <h3 className="ax-arch-title">{t(`sec.${side}` as MessageKey)}</h3>
-                </div>
-                <ul className="ax-arch-list">
-                  {items.map((k) => (
-                    <li key={k} className="ax-arch-item">
-                      <span className="ax-arch-item-title">{t(`sec.${k}.t` as MessageKey)}</span>
-                      <p className="ax-arch-item-desc">{t(`sec.${k}.d` as MessageKey)}</p>
-                    </li>
-                  ))}
-                </ul>
-              </motion.div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section id="waitlist" className="ax-cta-section">
-        <div className="ax-container">
-          <motion.div className="ax-cta-band" {...reveal}>
-            <div className="ax-cta-copy">
-              <h2 className="ax-h2">{t("cta.title")}</h2>
-              <p className="ax-lead">{t("cta.lead")}</p>
-            </div>
-            <WaitlistForm />
-          </motion.div>
-        </div>
-      </section>
-    </>
   );
 }

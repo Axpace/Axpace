@@ -1,34 +1,30 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { en, ko, type MessageKey } from "./messages";
 
-// 언어: 저장된 선택 → ?lang= → 브라우저 언어(ko 면 한국어) 순서로 정한다.
+// 언어: 기기(브라우저) 언어를 따른다. 선택 버튼이나 저장은 없다. ?lang= 는 확인용으로만 쓴다.
 export type Locale = "en" | "ko";
 
 function detect(): Locale {
   const q = new URLSearchParams(location.search).get("lang");
-  if (q === "ko" || q === "en") {
-    localStorage.setItem("axpace-locale", q); // 링크로 고른 언어도 기억한다
-    return q;
-  }
-  const saved = localStorage.getItem("axpace-locale");
-  if (saved === "ko" || saved === "en") return saved;
-  // 브라우저의 첫 번째(주) 언어만 본다.
+  if (q === "ko" || q === "en") return q;
   const primary = (navigator.languages?.[0] ?? navigator.language ?? "en").toLowerCase();
   return primary.startsWith("ko") ? "ko" : "en";
 }
 
-const Ctx = createContext<{ locale: Locale; setLocale: (l: Locale) => void }>({ locale: "en", setLocale: () => {} });
+const Ctx = createContext<{ locale: Locale }>({ locale: "en" });
 
 export function LocaleProvider({ children }: { children: ReactNode }) {
-  const [locale, setLocaleState] = useState<Locale>(detect);
+  const [locale, setLocale] = useState<Locale>(detect);
+  useEffect(() => {
+    localStorage.removeItem("axpace-locale"); // 예전 버전이 저장한 선택을 지운다
+    const on = () => setLocale(detect());
+    window.addEventListener("languagechange", on);
+    return () => window.removeEventListener("languagechange", on);
+  }, []);
   useEffect(() => {
     document.documentElement.lang = locale;
   }, [locale]);
-  const setLocale = (l: Locale) => {
-    localStorage.setItem("axpace-locale", l);
-    setLocaleState(l);
-  };
-  return <Ctx.Provider value={{ locale, setLocale }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ locale }}>{children}</Ctx.Provider>;
 }
 
 export const useLocale = () => useContext(Ctx);

@@ -24,3 +24,6 @@ target/
 
 # 개발용 ?demo 미리보기 데이터 (개인 환경 정보)
 app/public/__scan_preview.json
+
+# 개인 Claude Code 설정
+.claude/

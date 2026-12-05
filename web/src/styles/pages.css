@@ -124,3 +124,16 @@
 .ax-auth .ax-muted { margin: -8px 0 4px; font-size: 13.5px; }
 .ax-auth-switch { align-self: center; color: var(--text); font-size: 13.5px; text-decoration: none; }
 .ax-auth-switch:hover { color: var(--text-strong); text-decoration: underline; }
+
+/* workers */
+.ax-search--inline { margin-bottom: 16px; width: 320px; }
+.ax-worker-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--text-faint); font-size: 12.5px; }
+.ax-worker { display: flex; flex-direction: column; gap: 14px; }
+.ax-worker-head { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.ax-worker-id { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 6px; }
+.ax-worker-id .ax-page-title { font-size: 26px; }
+.ax-user-dot--lg { width: 52px; height: 52px; font-size: 20px; }
+.ax-avail { padding: 1px 9px; border-radius: 999px; background: var(--fill); color: var(--text); font-weight: 600; }
+.ax-avail.on { background: var(--success-soft); color: var(--success-text); }
+.ax-invite-banner { display: flex; align-items: center; gap: 10px; margin: 0; padding: 10px 14px; border-radius: var(--radius-md); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; font-size: 13.5px; }
+.ax-worker .cv { background: none; min-height: 0; }

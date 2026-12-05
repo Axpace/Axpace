@@ -19,12 +19,15 @@ export type Job = {
   tags: string[];
   status: JobStatus;
   worker_id: string | null;
+  /** 지명 의뢰: 이 작업자에게만 보인다 */
+  invited_worker_id: string | null;
   revision_note: string;
   revisions: number;
   created_at: string;
   updated_at: string;
   requester?: string;
   worker?: string;
+  invited?: string;
 };
 
 export type Offer = {
@@ -76,8 +79,13 @@ async function names(ids: (string | null | undefined)[]): Promise<Map<string, st
 }
 
 async function withNames(rows: Job[]): Promise<Job[]> {
-  const n = await names(rows.flatMap((j) => [j.requester_id, j.worker_id]));
-  return rows.map((j) => ({ ...j, requester: n.get(j.requester_id), worker: j.worker_id ? n.get(j.worker_id) : undefined }));
+  const n = await names(rows.flatMap((j) => [j.requester_id, j.worker_id, j.invited_worker_id]));
+  return rows.map((j) => ({
+    ...j,
+    requester: n.get(j.requester_id),
+    worker: j.worker_id ? n.get(j.worker_id) : undefined,
+    invited: j.invited_worker_id ? n.get(j.invited_worker_id) : undefined,
+  }));
 }
 
 export type NewJob = {
@@ -90,6 +98,8 @@ export type NewJob = {
   budget_krw: number | null;
   deadline: string | null;
   tags: string[];
+  /** 특정 작업자에게만 보내는 지명 의뢰 */
+  invited_worker_id?: string | null;
 };
 
 export async function createJob(input: NewJob, files: File[]): Promise<Job> {
@@ -116,9 +126,20 @@ export async function listMyRequests(): Promise<Job[]> {
   return withNames(data as Job[]);
 }
 
+/** 공개 모집 중인 의뢰. 로그인하지 않아도 볼 수 있고, 로그인했으면 내 의뢰는 뺀다. */
 export async function listOpenJobs(): Promise<Job[]> {
+  const s = await getSession();
+  let q = supabase.from("jobs").select("*").eq("status", "open").is("invited_worker_id", null).order("created_at", { ascending: false }).limit(100);
+  if (s) q = q.neq("requester_id", s.user.id);
+  const { data, error } = await q;
+  if (error) throw error;
+  return withNames(data as Job[]);
+}
+
+/** 나를 지명한 모집 중 의뢰. */
+export async function listInvitations(): Promise<Job[]> {
   const uid = await me();
-  const { data, error } = await supabase.from("jobs").select("*").eq("status", "open").neq("requester_id", uid).order("created_at", { ascending: false }).limit(100);
+  const { data, error } = await supabase.from("jobs").select("*").eq("invited_worker_id", uid).eq("status", "open").order("created_at", { ascending: false });
   if (error) throw error;
   return withNames(data as Job[]);
 }
@@ -245,4 +266,58 @@ export async function signedOutput(path: string): Promise<string> {
 
 export function won(n: number | null) {
   return n == null ? "협의" : `${n.toLocaleString("ko-KR")}원`;
+}
+
+/* ---------------- 작업자 프로필 ---------------- */
+
+export type WorkerProfile = {
+  user_id: string;
+  headline: string;
+  bio: string;
+  tags: string[];
+  card_id: string | null;
+  rate: string;
+  available: boolean;
+  updated_at: string;
+  name?: string;
+  card?: CardRow | null;
+};
+
+export async function listWorkers(search = ""): Promise<WorkerProfile[]> {
+  let q = supabase.from("worker_profiles").select("*").eq("available", true).order("updated_at", { ascending: false }).limit(60);
+  const s = search.trim();
+  if (s.startsWith("#")) q = q.contains("tags", [s.slice(1).toLowerCase()]);
+  else if (s) q = q.or(`headline.ilike.%${s.replace(/[%,()]/g, " ")}%,bio.ilike.%${s.replace(/[%,()]/g, " ")}%`);
+  const { data, error } = await q;
+  if (error) throw error;
+  const rows = data as WorkerProfile[];
+  const n = await names(rows.map((r) => r.user_id));
+  return rows.map((r) => ({ ...r, name: n.get(r.user_id) }));
+}
+
+export async function getWorker(userId: string): Promise<WorkerProfile | null> {
+  const { data, error } = await supabase.from("worker_profiles").select("*").eq("user_id", userId).maybeSingle();
+  if (error) throw error;
+  if (!data) return null;
+  const w = data as WorkerProfile;
+  const n = await names([w.user_id]);
+  return { ...w, name: n.get(w.user_id), card: w.card_id ? await getCard(w.card_id).catch(() => null) : null };
+}
+
+export async function getMyWorkerProfile(): Promise<WorkerProfile | null> {
+  const uid = await me();
+  const { data } = await supabase.from("worker_profiles").select("*").eq("user_id", uid).maybeSingle();
+  return (data as WorkerProfile | null) ?? null;
+}
+
+export async function saveWorkerProfile(p: Pick<WorkerProfile, "headline" | "bio" | "tags" | "card_id" | "rate" | "available">) {
+  const user_id = await me();
+  const { error } = await supabase.from("worker_profiles").upsert({ user_id, ...p });
+  if (error) throw error;
+}
+
+export async function deleteWorkerProfile() {
+  const uid = await me();
+  const { error } = await supabase.from("worker_profiles").delete().eq("user_id", uid);
+  if (error) throw error;
 }

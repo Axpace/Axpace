@@ -4,6 +4,8 @@ import "./kit/stageshow.css";
 import "./styles/tokens.css";
 import "./styles/landing.css";
 import "./styles/pages.css";
+import "./styles/dashboard.css";
+import "./styles/landing2.css";
 import App from "./App";
 import { LocaleProvider } from "./i18n";
 

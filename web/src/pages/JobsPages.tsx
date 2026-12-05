@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Check, Download, ExternalLink, FileUp, FolderGit2, Plus, RotateCcw, Send, X } from "lucide-react";
+import { ArrowLeft, Check, Download, ExternalLink, FileUp, FolderGit2, Plus, RotateCcw, Search, Send, X } from "lucide-react";
 import { cardLink, listMine, type CardRow } from "../../../app/src/lib/api";
 import {
   acceptDelivery,
@@ -9,6 +9,11 @@ import {
   getJob,
   listDeliveries,
   listMyRequests,
+  listMyWork,
+  listInvitations,
+  listWorkers,
+  getWorker,
+  type WorkerProfile,
   listOffers,
   listOpenJobs,
   makeOffer,
@@ -52,7 +57,7 @@ function Meta({ job }: { job: Job }) {
 }
 
 /** 로그인해야 볼 수 있는 페이지. */
-function RequireLogin({ children, next }: { children: React.ReactNode; next: string }) {
+export function RequireLogin({ children, next }: { children: React.ReactNode; next: string }) {
   const t = useT();
   const { session, ready } = useSession();
   if (!ready) return null;
@@ -77,8 +82,11 @@ function matchScore(job: Job, cards: CardRow[]) {
 
 /* ---------- 목록 ---------- */
 
-export function JobsPage({ tab }: { tab: "open" | "mine" }) {
+/** 공개 외주 페이지: 로그인 없이 열린 의뢰와 작업자 프로필을 본다. 의뢰·지원은 로그인 후. */
+export function PublicJobsPage({ tab }: { tab: "jobs" | "workers" }) {
   const t = useT();
+  const { session } = useSession();
+  const post = session ? "/jobs/new" : `/login?next=${encodeURIComponent("/jobs/new")}`;
   return (
     <section className="ax-page-section">
       <div className="ax-container">
@@ -87,24 +95,67 @@ export function JobsPage({ tab }: { tab: "open" | "mine" }) {
             <h1 className="ax-page-title">{t("jobs.page.title")}</h1>
             <p className="ax-lead">{t("jobs.page.lead")}</p>
           </div>
-          <Link href="/jobs/new" className="ax-btn ax-btn-primary">
-            <Plus size={15} strokeWidth={2} /> {t("jobs.new")}
-          </Link>
+          <div className="ax-row">
+            <Link href={session ? "/dashboard/profile" : `/login?next=${encodeURIComponent("/dashboard/profile")}`} className="ax-btn ax-btn-secondary">
+              {t("workers.become")}
+            </Link>
+            <Link href={post} className="ax-btn ax-btn-primary">
+              <Plus size={15} strokeWidth={2} /> {t("jobs.new")}
+            </Link>
+          </div>
         </div>
         <div className="ax-tabs" role="tablist">
-          <Link href="/jobs" role="tab" aria-selected={tab === "open"} className={tab === "open" ? "on" : ""}>{t("jobs.tab.open")}</Link>
-          <Link href="/jobs?tab=mine" role="tab" aria-selected={tab === "mine"} className={tab === "mine" ? "on" : ""}>{t("jobs.tab.mine")}</Link>
+          <Link href="/jobs" role="tab" aria-selected={tab === "jobs"} className={tab === "jobs" ? "on" : ""}>{t("jobs.tab.open")}</Link>
+          <Link href="/jobs?tab=workers" role="tab" aria-selected={tab === "workers"} className={tab === "workers" ? "on" : ""}>{t("workers.tab")}</Link>
         </div>
-        <RequireLogin next={tab === "mine" ? "/jobs?tab=mine" : "/jobs"}>
-          <JobList tab={tab} />
-        </RequireLogin>
+        {tab === "jobs" ? <JobList tab="open" /> : <WorkerList />}
       </div>
     </section>
   );
 }
 
-function JobList({ tab }: { tab: "open" | "mine" }) {
+function WorkerList() {
   const t = useT();
+  const [q, setQ] = useState("");
+  const [workers, setWorkers] = useState<WorkerProfile[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => listWorkers(q).then(setWorkers, (e) => setError(String(e))), 250);
+    return () => clearTimeout(timer);
+  }, [q]);
+  return (
+    <>
+      <label className="ax-search ax-search--inline">
+        <Search size={15} strokeWidth={1.9} aria-hidden />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("workers.search")} />
+      </label>
+      {error && <p className="ax-error">{error}</p>}
+      {workers === null && !error && <p className="ax-muted">{t("explore.loading")}</p>}
+      {workers?.length === 0 && <div className="ax-empty"><p>{q ? t("explore.noResult") : t("workers.empty")}</p></div>}
+      <div className="ax-card-grid">
+        {workers?.map((w) => (
+          <Link key={w.user_id} href={`/workers/${w.user_id}`} className="ax-env-tile ax-worker-tile">
+            <span className="ax-env-author">
+              <span className="ax-user-dot" aria-hidden>{[...(w.name || "?")][0].toUpperCase()}</span>
+              {w.name}
+            </span>
+            <span className="ax-env-title">{w.headline}</span>
+            {w.bio && <span className="ax-env-summary">{w.bio}</span>}
+            <span className="ax-worker-meta">
+              {w.rate && <span>{w.rate}</span>}
+              {w.card_id && <span>{t("workers.hasCard")}</span>}
+            </span>
+            {w.tags.length > 0 && <span className="ax-env-tags">{w.tags.slice(0, 5).map((x) => <span key={x}>#{x}</span>)}</span>}
+          </Link>
+        ))}
+      </div>
+    </>
+  );
+}
+
+export function JobList({ tab }: { tab: "open" | "mine" | "work" | "invited" }) {
+  const t = useT();
+  const { session } = useSession();
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [cards, setCards] = useState<CardRow[]>([]);
   const [offers, setOffers] = useState<Map<string, Offer>>(new Map());
@@ -112,18 +163,23 @@ function JobList({ tab }: { tab: "open" | "mine" }) {
 
   useEffect(() => {
     setJobs(null);
-    (tab === "open" ? listOpenJobs() : listMyRequests()).then(setJobs, (e) => setError(String(e)));
-    if (tab === "open") {
+    (tab === "open" ? listOpenJobs() : tab === "mine" ? listMyRequests() : tab === "work" ? listMyWork() : listInvitations()).then(setJobs, (e) => setError(String(e)));
+    if (tab === "open" && session) {
       listMine().then(setCards, () => {});
       myOffers().then(setOffers, () => {});
     }
-  }, [tab]);
+  }, [tab, session?.user.id]);
 
   const sorted = useMemo(() => (tab === "open" ? [...(jobs ?? [])].sort((a, b) => matchScore(b, cards) - matchScore(a, cards)) : jobs ?? []), [jobs, cards, tab]);
 
   if (error) return <p className="ax-error">{error}</p>;
   if (jobs === null) return <p className="ax-muted">{t("explore.loading")}</p>;
-  if (!jobs.length) return <div className="ax-empty"><p>{tab === "open" ? t("jobs.empty.open") : t("jobs.empty.mine")}</p></div>;
+  if (!jobs.length)
+    return (
+      <div className="ax-empty">
+        <p>{tab === "open" ? t("jobs.empty.open") : tab === "mine" ? t("jobs.empty.mine") : tab === "work" ? t("jobs.empty.work") : t("jobs.empty.invited")}</p>
+      </div>
+    );
 
   return (
     <ul className="ax-job-list">
@@ -132,7 +188,7 @@ function JobList({ tab }: { tab: "open" | "mine" }) {
         const o = offers.get(j.id);
         return (
           <li key={j.id}>
-            <Link href={`/jobs/${j.id}`} className="ax-job-row">
+            <Link href={tab === "open" ? `/jobs/${j.id}` : `/dashboard/jobs/${j.id}`} className="ax-job-row">
               <span className="ax-job-main">
                 <span className="ax-job-title">{j.title}</span>
                 <Meta job={j} />
@@ -155,9 +211,9 @@ export function NewJobPage() {
   return (
     <section className="ax-page-section">
       <div className="ax-container ax-narrow">
-        <Link href="/jobs?tab=mine" className="ax-back"><ArrowLeft size={14} /> {t("jobs.back")}</Link>
+        <Link href="/dashboard/requests" className="ax-back"><ArrowLeft size={14} /> {t("dash.requests")}</Link>
         <h1 className="ax-page-title">{t("jobs.new")}</h1>
-        <RequireLogin next="/jobs/new">
+        <RequireLogin next={`/jobs/new${location.search}`}>
           <NewJobForm />
         </RequireLogin>
       </div>
@@ -167,6 +223,12 @@ export function NewJobPage() {
 
 function NewJobForm() {
   const t = useT();
+  // ?worker=<id> 로 들어오면 그 작업자에게만 보내는 지명 의뢰가 된다.
+  const workerId = new URLSearchParams(location.search).get("worker");
+  const [worker, setWorker] = useState<WorkerProfile | null>(null);
+  useEffect(() => {
+    if (workerId && /^[0-9a-f-]{36}$/i.test(workerId)) getWorker(workerId).then(setWorker, () => setWorker(null));
+  }, [workerId]);
   const [kind, setKind] = useState<JobKind>("repo");
   const [f, setF] = useState({ title: "", description: "", acceptance: "", repo: "", branch: "", budget: "", deadline: "", tags: "" });
   const [files, setFiles] = useState<File[]>([]);
@@ -191,10 +253,11 @@ function NewJobForm() {
           budget_krw: f.budget ? Math.max(0, Math.round(Number(f.budget.replace(/[^\d]/g, "")))) : null,
           deadline: f.deadline || null,
           tags: f.tags.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean).slice(0, 10),
+          invited_worker_id: worker?.user_id ?? null,
         },
         kind === "files" ? files : [],
       );
-      navigate(`/jobs/${job.id}`);
+      navigate(`/dashboard/jobs/${job.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -204,6 +267,12 @@ function NewJobForm() {
 
   return (
     <form className="ax-form ax-job-form" onSubmit={submit}>
+      {worker && (
+        <div className="ax-invite-banner">
+          <span className="ax-user-dot" aria-hidden>{[...(worker.name || "?")][0].toUpperCase()}</span>
+          <span>{t("jobs.invite.to", { name: worker.name ?? "" })}</span>
+        </div>
+      )}
       <div className="ax-seg" role="radiogroup">
         {(["repo", "files"] as const).map((k) => (
           <button key={k} type="button" role="radio" aria-checked={kind === k} className={kind === k ? "on" : ""} onClick={() => setKind(k)}>
@@ -269,7 +338,7 @@ function NewJobForm() {
       <p className="ax-helper">{t("jobs.form.payNote")}</p>
       {error && <p className="ax-error">{error}</p>}
       <div className="ax-row ax-row-end">
-        <Link href="/jobs?tab=mine" className="ax-btn ax-btn-ghost">{t("jobs.form.cancel")}</Link>
+        <Link href="/dashboard/requests" className="ax-btn ax-btn-ghost">{t("jobs.form.cancel")}</Link>
         <button className="ax-btn ax-btn-primary" disabled={busy || (kind === "files" && (!files.length || total > 50 * 1024 * 1024))}>
           {busy ? t("jobs.form.submitting") : t("jobs.form.submit")}
         </button>
@@ -280,15 +349,15 @@ function NewJobForm() {
 
 /* ---------- 상세 ---------- */
 
-export function JobDetailPage({ id }: { id: string }) {
+export function JobDetailPage({ id, inShell = false }: { id: string; inShell?: boolean }) {
   const t = useT();
   return (
     <section className="ax-page-section">
       <div className="ax-container ax-narrow">
-        <Link href="/jobs" className="ax-back"><ArrowLeft size={14} /> {t("jobs.back")}</Link>
-        <RequireLogin next={`/jobs/${id}`}>
-          <JobDetail id={id} />
-        </RequireLogin>
+        <Link href={inShell ? "/dashboard/requests" : "/jobs"} className="ax-back">
+          <ArrowLeft size={14} /> {inShell ? t("dash.requests") : t("jobs.back")}
+        </Link>
+        <JobDetail id={id} />
       </div>
     </section>
   );
@@ -313,7 +382,7 @@ function JobDetail({ id }: { id: string }) {
     }
   };
   useEffect(() => {
-    if (session) load().catch((e) => setError(String(e)));
+    load().catch((e) => setError(String(e)));
   }, [id, session?.user.id]);
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -341,6 +410,7 @@ function JobDetail({ id }: { id: string }) {
         <Status s={job.status} />
       </div>
       <Meta job={job} />
+      {job.invited_worker_id && <p className="ax-invite-banner">{t("jobs.invite.badge", { name: job.invited ?? "" })}</p>}
       {job.kind === "repo" && (
         <p className="ax-job-repo"><FolderGit2 size={14} /> <code>{job.repo_url}</code>{job.base_branch && <> · {job.base_branch}</>}</p>
       )}
@@ -411,10 +481,21 @@ function JobDetail({ id }: { id: string }) {
             </div>
           )}
         </>
-      ) : (
-        job.status === "open" && <OfferForm job={job} />
-      )}
-      {!mine && job.status !== "open" && <p className="ax-muted">{t("jobs.offer.desktop")}</p>}
+      ) : job.status === "open" ? (
+        session ? (
+          <OfferForm job={job} />
+        ) : (
+          <div className="ax-job-section">
+            <h2 className="ax-job-section-title">{t("jobs.offer.title")}</h2>
+            <p className="ax-muted">{t("jobs.offer.loginFirst")}</p>
+            <div className="ax-row">
+              <Link className="ax-btn ax-btn-primary" href={`/login?next=${encodeURIComponent(`/jobs/${job.id}`)}`}>{t("nav.login")}</Link>
+              <Link className="ax-btn ax-btn-secondary" href={`/signup?next=${encodeURIComponent(`/jobs/${job.id}`)}`}>{t("nav.signup")}</Link>
+            </div>
+          </div>
+        )
+      ) : null}
+      {!mine && session && job.worker_id === session.user.id && job.status !== "open" && <p className="ax-muted">{t("jobs.offer.desktop")}</p>}
       {error && <p className="ax-error">{error}</p>}
     </article>
   );

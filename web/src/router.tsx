@@ -4,8 +4,15 @@ import { useEffect, useState, type AnchorHTMLAttributes, type MouseEvent } from 
 
 export type Route =
   | { page: "home" }
+  | { page: "dashboard" }
+  | { page: "my-cards" }
+  | { page: "my-profile" }
+  | { page: "my-requests" }
+  | { page: "my-work" }
+  | { page: "my-job"; id: string }
+  | { page: "worker"; id: string }
   | { page: "explore" }
-  | { page: "jobs"; tab: "open" | "mine" }
+  | { page: "jobs"; tab: "jobs" | "workers" }
   | { page: "job-new" }
   | { page: "job"; id: string }
   | { page: "login" }
@@ -19,7 +26,22 @@ export function parse(path: string, search = ""): Route {
   const p = path.replace(/\/+$/, "") || "/";
   if (p === "/") return { page: "home" };
   if (p === "/explore") return { page: "explore" };
-  if (p === "/jobs") return { page: "jobs", tab: new URLSearchParams(search).get("tab") === "mine" ? "mine" : "open" };
+  if (p === "/dashboard") return { page: "dashboard" };
+  if (p === "/dashboard/cards") return { page: "my-cards" };
+  if (p === "/dashboard/profile") return { page: "my-profile" };
+  if (p === "/dashboard/requests") return { page: "my-requests" };
+  if (p === "/dashboard/work") return { page: "my-work" };
+  let d = p.match(new RegExp(`^/dashboard/jobs/${UUID}$`, "i"));
+  if (d) return { page: "my-job", id: d[1] };
+  d = p.match(new RegExp(`^/workers/${UUID}$`, "i"));
+  if (d) return { page: "worker", id: d[1] };
+  if (p === "/jobs") {
+    // 예전 주소(?tab=mine/work)는 대시보드로 보낸다
+    const tab = new URLSearchParams(search).get("tab");
+    if (tab === "mine") return { page: "my-requests" };
+    if (tab === "work") return { page: "my-work" };
+    return { page: "jobs", tab: tab === "workers" ? "workers" : "jobs" };
+  }
   if (p === "/jobs/new") return { page: "job-new" };
   let m = p.match(new RegExp(`^/jobs/${UUID}$`, "i"));
   if (m) return { page: "job", id: m[1] };

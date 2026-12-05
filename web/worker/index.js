@@ -1,6 +1,6 @@
 // axpace.app: 정적 랜딩 + 앱 경로(카드 공유, 작업환경, 외주, 로그인)를 같은 index.html 로 보낸다.
 // 나머지 경로는 정적 파일(없으면 404).
-const APP_ROUTE = /^\/(c\/[0-9a-f-]{36}|explore|jobs|jobs\/new|jobs\/[0-9a-f-]{36}|login|signup)\/?$/i;
+const APP_ROUTE = /^\/(c\/[0-9a-f-]{36}|explore|dashboard(\/(cards|profile|requests|work|jobs\/[0-9a-f-]{36}))?|jobs|jobs\/new|jobs\/[0-9a-f-]{36}|workers\/[0-9a-f-]{36}|login|signup)\/?$/i;
 
 export default {
   async fetch(request, env) {

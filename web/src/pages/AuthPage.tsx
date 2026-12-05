@@ -15,7 +15,7 @@ const ERR: Record<AuthError, MessageKey> = {
 /** 로그인한 뒤 돌아갈 곳: ?next=/jobs 처럼 같은 사이트 경로만. */
 function nextPath() {
   const n = new URLSearchParams(location.search).get("next") ?? "";
-  return n.startsWith("/") && !n.startsWith("//") ? n : "/explore";
+  return n.startsWith("/") && !n.startsWith("//") ? n : "/dashboard";
 }
 
 export function AuthPage({ mode }: { mode: "login" | "signup" }) {

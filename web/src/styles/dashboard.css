@@ -1,0 +1,123 @@
+/* 대시보드 틀 (Supabase 대시보드처럼 왼쪽 사이드바 + 위쪽 바). 랜딩 토큰을 그대로 쓴다. */
+
+.dx { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; background: var(--canvas); color: var(--text-strong); }
+
+.dx-side {
+  position: sticky; top: 0; height: 100vh;
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 14px 10px; border-right: 1px solid var(--line); background: var(--surface);
+}
+.dx-brand { display: flex; align-items: center; gap: 9px; padding: 6px 10px 16px; font-weight: 700; font-size: 15px; letter-spacing: -0.015em; color: var(--text-strong); text-decoration: none; }
+.dx-nav { display: flex; flex-direction: column; gap: 2px; }
+.dx-item {
+  display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px;
+  border: 0; border-radius: var(--radius-md); background: none; cursor: pointer;
+  color: var(--text); font: inherit; font-size: 13.5px; font-weight: 500; text-decoration: none; text-align: left;
+}
+.dx-item svg { color: var(--icon); flex: none; }
+.dx-item:hover { background: var(--hover); color: var(--text-strong); }
+.dx-item.on { background: var(--fill); color: var(--text-strong); font-weight: 600; }
+.dx-item.on svg { color: var(--accent); }
+.dx-side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 2px; padding-top: 10px; border-top: 1px solid var(--line-faint); }
+.dx-login { color: var(--accent-text); font-weight: 600; }
+.dx-user { display: flex; align-items: center; gap: 10px; padding: 8px 6px 2px 10px; }
+.dx-user-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.dx-user-text strong { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dx-user-text small { font-size: 11.5px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dx-icon {
+  display: inline-grid; place-items: center; width: 30px; height: 30px; flex: none;
+  border: 0; border-radius: var(--radius-sm); background: none; color: var(--icon); cursor: pointer;
+}
+.dx-icon:hover { background: var(--hover); color: var(--text-strong); }
+.dx-icon-danger:hover { color: var(--danger-text); background: var(--danger-soft); }
+
+.dx-main { min-width: 0; display: flex; flex-direction: column; }
+.dx-top {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  height: 52px; padding: 0 28px;
+  background: color-mix(in srgb, var(--canvas) 88%, transparent); backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--line);
+}
+.dx-crumb { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--text-faint); }
+.dx-crumb a { color: var(--text); text-decoration: none; }
+.dx-crumb a:hover { color: var(--text-strong); }
+.dx-crumb strong { color: var(--text-strong); font-weight: 600; }
+.dx-content { flex: 1; }
+
+/* 기존 페이지(작업환경·외주·카드)를 틀 안에 맞춘다 */
+.dx .ax-page-section { padding: 28px 0 64px; min-height: 0; }
+.dx .ax-container { max-width: 1120px; padding: 0 28px; margin: 0; }
+.dx .ax-narrow { max-width: 820px; }
+.dx .ax-page-title { font-size: 26px; }
+.dx .cv { min-height: 0; background: none; }
+.dx .cv-main { margin: 0; }
+
+.dx-page { max-width: 1120px; padding: 28px 28px 64px; display: flex; flex-direction: column; gap: 10px; }
+.dx-h1 { margin: 0; font-family: var(--font-display); font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
+
+.dx-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 14px 0 6px; }
+.dx-stat {
+  display: flex; flex-direction: column; gap: 4px; padding: 16px 18px;
+  border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-card);
+  color: inherit; text-decoration: none;
+}
+.dx-stat svg { color: var(--icon); }
+.dx-stat:hover { box-shadow: var(--shadow-hero); }
+.dx-stat-v { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.dx-stat-k { font-size: 12.5px; color: var(--text-faint); }
+
+.dx-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+.dx-panel { border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-card); overflow: hidden; }
+.dx-panel header { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--line-faint); }
+.dx-panel h2 { margin: 0; font-size: 14px; font-weight: 650; }
+.dx-panel header a { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--accent-text); text-decoration: none; font-weight: 550; }
+.dx-mini { list-style: none; margin: 0; padding: 6px 8px; }
+.dx-mini li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 10px; border-radius: var(--radius-sm); }
+.dx-mini li:hover { background: var(--hover); }
+.dx-mini a { color: var(--text-strong); text-decoration: none; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dx-pad { padding: 18px; margin: 0; }
+
+.dx-vis { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border: 0; border-radius: 999px; font: inherit; font-size: 12px; font-weight: 550; flex: none; cursor: default; }
+button.dx-vis { cursor: pointer; }
+.dx-vis-private { background: var(--fill); color: var(--text); }
+.dx-vis-unlisted { background: var(--accent-soft); color: var(--accent-text); }
+.dx-vis-public { background: var(--success-soft); color: var(--success-text); }
+
+.dx-table { margin-top: 14px; border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-card); overflow: hidden; }
+.dx-tr { display: grid; grid-template-columns: minmax(0, 1fr) 120px 120px 128px; align-items: center; gap: 12px; padding: 12px 18px; border-top: 1px solid var(--line-faint); font-size: 13.5px; }
+.dx-th { border-top: 0; background: var(--well); font-size: 12px; font-weight: 600; color: var(--text-faint); padding: 9px 18px; }
+.dx-td-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dx-td-title a { color: var(--text-strong); font-weight: 600; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dx-td-title a:hover { text-decoration: underline; }
+.dx-td-title small { color: var(--text-faint); font-size: 12px; }
+.dx-td-actions { display: flex; justify-content: flex-end; gap: 2px; }
+.dx-danger { background: var(--danger-text); color: #fff; border: 0; }
+.dx-note { margin-top: 10px; }
+
+/* 랜딩 헤더의 대시보드 버튼 */
+.ax-dash-btn { gap: 6px; }
+
+@media (max-width: 900px) {
+  .dx { grid-template-columns: minmax(0, 1fr); }
+  .dx-side { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .dx-brand { padding: 4px 8px; }
+  .dx-nav { flex-direction: row; overflow-x: auto; flex: 1; }
+  .dx-item span { white-space: nowrap; }
+  .dx-side-foot { flex-direction: row; margin: 0; padding: 0; border: 0; }
+  .dx-side-foot .dx-item span, .dx-user-text { display: none; }
+  .dx-top { padding: 0 16px; }
+  .dx .ax-container, .dx-page { padding-left: 16px; padding-right: 16px; }
+  .dx-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dx-grid2 { grid-template-columns: minmax(0, 1fr); }
+  .dx-tr { grid-template-columns: minmax(0, 1fr) auto; }
+  .dx-tr > :nth-child(3) { display: none; }
+  .dx-th { display: none; }
+}
+
+.dx-nav-label { padding: 16px 10px 4px; font-size: 11.5px; font-weight: 600; color: var(--text-faint); }
+.dx-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
+.dx-h2 { margin: 18px 0 4px; font-size: 15px; font-weight: 650; }
+.dx-form { margin-top: 12px; max-width: 720px; }
+.dx-check { display: flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
+.dx-check input { accent-color: var(--accent); width: 16px; height: 16px; }
