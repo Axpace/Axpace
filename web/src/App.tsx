@@ -78,6 +78,14 @@ export default function App() {
   switch (route.page) {
     case "dashboard":
       return inShell(t("dash.home"), <DashboardHome />);
+    case "dash-explore":
+      return inShell(t("nav.explore"), <ExplorePage inShell />);
+    case "dash-card":
+      return inShell(t("nav.explore"), <CardPage id={route.id} inShell />);
+    case "dash-jobs":
+      return inShell(t("nav.jobs"), <PublicJobsPage tab={route.tab} inShell />);
+    case "dash-worker":
+      return inShell(t("nav.jobs"), <WorkerPage id={route.id} inShell />);
     case "my-cards":
       return inShell(t("dash.cards"), <MyCardsPage />);
     case "my-profile":
@@ -86,8 +94,10 @@ export default function App() {
       return inShell(t("dash.requests"), <MyRequestsPage />);
     case "my-work":
       return inShell(t("dash.work"), <MyWorkPage />);
-    case "my-job":
-      return inShell(t("dash.requests"), <JobDetailPage id={route.id} inShell />);
+    case "my-job": {
+      const fromBrowse = new URLSearchParams(location.search).get("from") === "browse";
+      return inShell(fromBrowse ? t("nav.jobs") : t("dash.requests"), <JobDetailPage id={route.id} inShell />);
+    }
     case "job-new":
       return inShell(t("jobs.new"), <NewJobPage />);
   }

@@ -47,7 +47,7 @@ export function DashboardHome() {
     { label: "dash.stat.cards", value: cards?.length ?? null, href: "/dashboard/cards", icon: IdCard },
     { label: "dash.stat.requests", value: requests ? active(requests) : null, href: "/dashboard/requests", icon: FolderGit2 },
     { label: "dash.stat.work", value: work ? active(work) : null, href: "/dashboard/work", icon: Check },
-    { label: "dash.stat.open", value: open?.length ?? null, href: "/jobs", icon: Compass },
+    { label: "dash.stat.open", value: open?.length ?? null, href: "/dashboard/jobs", icon: Compass },
   ];
 
   return (
@@ -75,7 +75,7 @@ export function DashboardHome() {
             <ul className="dx-mini">
               {cards.slice(0, 4).map((c) => (
                 <li key={c.id}>
-                  <Link href={`/c/${c.id}`}>{c.title}</Link>
+                  <Link href={`/dashboard/cards/${c.id}`}>{c.title}</Link>
                   <VisPill v={c.visibility} />
                 </li>
               ))}
@@ -178,7 +178,7 @@ export function MyCardsPage() {
           {cards.map((c) => (
             <div key={c.id} className="dx-tr">
               <span className="dx-td-title">
-                <Link href={`/c/${c.id}`}>{c.title}</Link>
+                <Link href={`/dashboard/cards/${c.id}`}>{c.title}</Link>
                 <small>{c.profile.agents.find((a) => a.primary)?.name ?? ""}{c.profile.skills.length ? ` · ${t("explore.skills")} ${c.profile.skills.length}` : ""}</small>
               </span>
               <span>
@@ -306,7 +306,7 @@ export function WorkerProfilePage() {
           <input type="checkbox" checked={f.available} onChange={(e) => setF({ ...f, available: e.target.checked })} />
           <span>{t("workers.f.available")}</span>
         </label>
-        {msg && <p className="ax-success-inline">{msg} {session && <Link href={`/workers/${session.user.id}`}>{t("workers.viewPublic")}</Link>}</p>}
+        {msg && <p className="ax-success-inline">{msg} {session && <Link href={`/dashboard/workers/${session.user.id}`}>{t("workers.viewPublic")}</Link>}</p>}
         {error && <p className="ax-error">{error}</p>}
         <div className="ax-row ax-row-end">
           {exists && (
@@ -350,7 +350,7 @@ export function MyWorkPage() {
           <h1 className="dx-h1">{t("dash.work")}</h1>
           <p className="ax-muted">{t("dash.work.lede")}</p>
         </div>
-        <Link href="/jobs" className="ax-btn ax-btn-secondary">{t("dash.findJobs")}</Link>
+        <Link href="/dashboard/jobs" className="ax-btn ax-btn-secondary">{t("dash.findJobs")}</Link>
       </div>
       <RequireLogin next="/dashboard/work">
         <h2 className="dx-h2">{t("dash.invited")}</h2>

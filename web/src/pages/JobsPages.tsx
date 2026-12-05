@@ -83,10 +83,11 @@ function matchScore(job: Job, cards: CardRow[]) {
 /* ---------- 목록 ---------- */
 
 /** 공개 외주 페이지: 로그인 없이 열린 의뢰와 작업자 프로필을 본다. 의뢰·지원은 로그인 후. */
-export function PublicJobsPage({ tab }: { tab: "jobs" | "workers" }) {
+export function PublicJobsPage({ tab, inShell = false }: { tab: "jobs" | "workers"; inShell?: boolean }) {
   const t = useT();
   const { session } = useSession();
   const post = session ? "/jobs/new" : `/login?next=${encodeURIComponent("/jobs/new")}`;
+  const base = inShell ? "/dashboard/jobs" : "/jobs";
   return (
     <section className="ax-page-section">
       <div className="ax-container">
@@ -105,16 +106,16 @@ export function PublicJobsPage({ tab }: { tab: "jobs" | "workers" }) {
           </div>
         </div>
         <div className="ax-tabs" role="tablist">
-          <Link href="/jobs" role="tab" aria-selected={tab === "jobs"} className={tab === "jobs" ? "on" : ""}>{t("jobs.tab.open")}</Link>
-          <Link href="/jobs?tab=workers" role="tab" aria-selected={tab === "workers"} className={tab === "workers" ? "on" : ""}>{t("workers.tab")}</Link>
+          <Link href={base} role="tab" aria-selected={tab === "jobs"} className={tab === "jobs" ? "on" : ""}>{t("jobs.tab.open")}</Link>
+          <Link href={`${base}?tab=workers`} role="tab" aria-selected={tab === "workers"} className={tab === "workers" ? "on" : ""}>{t("workers.tab")}</Link>
         </div>
-        {tab === "jobs" ? <JobList tab="open" /> : <WorkerList />}
+        {tab === "jobs" ? <JobList tab="open" inShell={inShell} /> : <WorkerList inShell={inShell} />}
       </div>
     </section>
   );
 }
 
-function WorkerList() {
+function WorkerList({ inShell = false }: { inShell?: boolean }) {
   const t = useT();
   const [q, setQ] = useState("");
   const [workers, setWorkers] = useState<WorkerProfile[] | null>(null);
@@ -134,7 +135,7 @@ function WorkerList() {
       {workers?.length === 0 && <div className="ax-empty"><p>{q ? t("explore.noResult") : t("workers.empty")}</p></div>}
       <div className="ax-card-grid">
         {workers?.map((w) => (
-          <Link key={w.user_id} href={`/workers/${w.user_id}`} className="ax-env-tile ax-worker-tile">
+          <Link key={w.user_id} href={inShell ? `/dashboard/workers/${w.user_id}` : `/workers/${w.user_id}`} className="ax-env-tile ax-worker-tile">
             <span className="ax-env-author">
               <span className="ax-user-dot" aria-hidden>{[...(w.name || "?")][0].toUpperCase()}</span>
               {w.name}
@@ -153,7 +154,7 @@ function WorkerList() {
   );
 }
 
-export function JobList({ tab }: { tab: "open" | "mine" | "work" | "invited" }) {
+export function JobList({ tab, inShell = false }: { tab: "open" | "mine" | "work" | "invited"; inShell?: boolean }) {
   const t = useT();
   const { session } = useSession();
   const [jobs, setJobs] = useState<Job[] | null>(null);
@@ -188,7 +189,10 @@ export function JobList({ tab }: { tab: "open" | "mine" | "work" | "invited" }) 
         const o = offers.get(j.id);
         return (
           <li key={j.id}>
-            <Link href={tab === "open" ? `/jobs/${j.id}` : `/dashboard/jobs/${j.id}`} className="ax-job-row">
+            <Link
+              href={tab === "open" ? (inShell ? `/dashboard/jobs/${j.id}?from=browse` : `/jobs/${j.id}`) : `/dashboard/jobs/${j.id}`}
+              className="ax-job-row"
+            >
               <span className="ax-job-main">
                 <span className="ax-job-title">{j.title}</span>
                 <Meta job={j} />
@@ -351,19 +355,20 @@ function NewJobForm() {
 
 export function JobDetailPage({ id, inShell = false }: { id: string; inShell?: boolean }) {
   const t = useT();
+  const fromBrowse = inShell && new URLSearchParams(location.search).get("from") === "browse";
   return (
     <section className="ax-page-section">
       <div className="ax-container ax-narrow">
-        <Link href={inShell ? "/dashboard/requests" : "/jobs"} className="ax-back">
-          <ArrowLeft size={14} /> {inShell ? t("dash.requests") : t("jobs.back")}
+        <Link href={fromBrowse ? "/dashboard/jobs" : inShell ? "/dashboard/requests" : "/jobs"} className="ax-back">
+          <ArrowLeft size={14} /> {fromBrowse ? t("jobs.back") : inShell ? t("dash.requests") : t("jobs.back")}
         </Link>
-        <JobDetail id={id} />
+        <JobDetail id={id} inShell={inShell} />
       </div>
     </section>
   );
 }
 
-function JobDetail({ id }: { id: string }) {
+function JobDetail({ id, inShell = false }: { id: string; inShell?: boolean }) {
   const t = useT();
   const { session } = useSession();
   const [job, setJob] = useState<Job | null | undefined>(undefined);
@@ -437,9 +442,15 @@ function JobDetail({ id }: { id: string }) {
                       <strong>{o.worker}</strong>
                       {o.message && <p>{o.message}</p>}
                       {o.card && (
-                        <a href={cardLink(o.card.id)} target="_blank" rel="noreferrer" className="ax-offer-card">
-                          {t("jobs.viewCard", { title: o.card.title })}
-                        </a>
+                        inShell ? (
+                          <Link href={`/dashboard/cards/${o.card.id}`} className="ax-offer-card">
+                            {t("jobs.viewCard", { title: o.card.title })}
+                          </Link>
+                        ) : (
+                          <a href={cardLink(o.card.id)} target="_blank" rel="noreferrer" className="ax-offer-card">
+                            {t("jobs.viewCard", { title: o.card.title })}
+                          </a>
+                        )
                       )}
                     </div>
                     <button className="ax-btn ax-btn-primary ax-btn-sm" disabled={busy} onClick={() => act(() => assignWorker(job.id, o.worker_id))}>
@@ -489,8 +500,8 @@ function JobDetail({ id }: { id: string }) {
             <h2 className="ax-job-section-title">{t("jobs.offer.title")}</h2>
             <p className="ax-muted">{t("jobs.offer.loginFirst")}</p>
             <div className="ax-row">
-              <Link className="ax-btn ax-btn-primary" href={`/login?next=${encodeURIComponent(`/jobs/${job.id}`)}`}>{t("nav.login")}</Link>
-              <Link className="ax-btn ax-btn-secondary" href={`/signup?next=${encodeURIComponent(`/jobs/${job.id}`)}`}>{t("nav.signup")}</Link>
+              <Link className="ax-btn ax-btn-primary" href={`/login?next=${encodeURIComponent(inShell ? `/dashboard/jobs/${job.id}?from=browse` : `/jobs/${job.id}`)}`}>{t("nav.login")}</Link>
+              <Link className="ax-btn ax-btn-secondary" href={`/signup?next=${encodeURIComponent(inShell ? `/dashboard/jobs/${job.id}?from=browse` : `/jobs/${job.id}`)}`}>{t("nav.signup")}</Link>
             </div>
           </div>
         )

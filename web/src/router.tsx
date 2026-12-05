@@ -5,6 +5,10 @@ import { useEffect, useState, type AnchorHTMLAttributes, type MouseEvent } from 
 export type Route =
   | { page: "home" }
   | { page: "dashboard" }
+  | { page: "dash-explore" }
+  | { page: "dash-card"; id: string }
+  | { page: "dash-jobs"; tab: "jobs" | "workers" }
+  | { page: "dash-worker"; id: string }
   | { page: "my-cards" }
   | { page: "my-profile" }
   | { page: "my-requests" }
@@ -27,12 +31,21 @@ export function parse(path: string, search = ""): Route {
   if (p === "/") return { page: "home" };
   if (p === "/explore") return { page: "explore" };
   if (p === "/dashboard") return { page: "dashboard" };
+  if (p === "/dashboard/explore") return { page: "dash-explore" };
   if (p === "/dashboard/cards") return { page: "my-cards" };
+  let d = p.match(new RegExp(`^/dashboard/cards/${UUID}$`, "i"));
+  if (d) return { page: "dash-card", id: d[1] };
   if (p === "/dashboard/profile") return { page: "my-profile" };
   if (p === "/dashboard/requests") return { page: "my-requests" };
   if (p === "/dashboard/work") return { page: "my-work" };
-  let d = p.match(new RegExp(`^/dashboard/jobs/${UUID}$`, "i"));
+  if (p === "/dashboard/jobs") {
+    const tab = new URLSearchParams(search).get("tab");
+    return { page: "dash-jobs", tab: tab === "workers" ? "workers" : "jobs" };
+  }
+  d = p.match(new RegExp(`^/dashboard/jobs/${UUID}$`, "i"));
   if (d) return { page: "my-job", id: d[1] };
+  d = p.match(new RegExp(`^/dashboard/workers/${UUID}$`, "i"));
+  if (d) return { page: "dash-worker", id: d[1] };
   d = p.match(new RegExp(`^/workers/${UUID}$`, "i"));
   if (d) return { page: "worker", id: d[1] };
   if (p === "/jobs") {

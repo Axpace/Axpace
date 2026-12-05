@@ -30,3 +30,10 @@
   .cv-tabs { width: 100%; }
   .cv-main { padding: 20px 12px 48px; }
 }
+
+/* 좁은 화면: 카드 요약 칸을 2×2로 */
+@media (max-width: 520px) {
+  .cv .a2-row.a2-gap-lg:has(.a2-stat) { row-gap: 12px; }
+  .cv .a2-row:has(.a2-stat) > .a2-slot { flex: 1 1 40%; }
+  .cv .a2-row:has(.a2-stat) > .a2-slot:nth-child(odd) { box-shadow: none; }
+}
