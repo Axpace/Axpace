@@ -623,3 +623,8 @@ input, textarea, select { font: inherit; color: var(--text-strong); }
 .leak { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: var(--radius-lg); background: var(--danger-soft); }
 .leak-title { font-weight: 650; color: var(--danger-text); }
 .leak ul { margin: 0; padding-left: 18px; font-size: 12.5px; }
+
+/* 지명 의뢰 */
+.invite-note { margin: 0; padding: 9px 12px; border-radius: var(--radius-md, 8px); background: var(--accent-soft); color: var(--accent-text); font-size: 12.5px; font-weight: 550; }
+.list-heading { margin: 4px 0 8px; font-size: 12px; font-weight: 600; color: var(--text-faint); }
+.list-invited { margin-bottom: 20px; }
