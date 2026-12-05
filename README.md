@@ -28,7 +28,19 @@ app/                       Tauri 2 데스크톱 앱
   src-tauri/src/scan.rs    로컬 사실 수집, claude/codex 실행
 skill/axpace-env-scan/     환경 읽기 스킬과 프로필 JSON 스키마 (앱이 빌드 시 포함)
 supabase/migrations/       profiles, env_cards 테이블과 RLS
-docs/outsourcing.md        2단계 AI 외주 작업 설계
+docs/outsourcing.md        AI 외주 작업 설계와 1차 구현 내용
+web/                       axpace.app 랜딩 페이지 (Vite + React, stageshow 데모)
+```
+
+## 랜딩 페이지 (axpace.app)
+
+Cloudflare Worker `axpace-landing`이 `web/dist`를 정적 파일로 제공합니다. 대기 명단은 Supabase `waitlist` 테이블에 저장됩니다(넣기만 가능, 조회는 대시보드에서).
+
+```sh
+cd web
+npm install
+npm run build
+npx wrangler deploy
 ```
 
 ## 실행

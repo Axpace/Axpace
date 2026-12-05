@@ -1,0 +1,1123 @@
+/* Axpace landing page layout and components.
+   All prose/page styles strictly exclude Stageshow internals via scoped classes. */
+
+.ax-page {
+  min-height: 100dvh;
+  background: var(--canvas);
+  color: var(--text-strong);
+  overflow-x: clip;
+}
+
+.ax-container {
+  width: 100%;
+  max-width: var(--container);
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+/* ─────────────────────────── Navigation ─────────────────────────── */
+
+.ax-nav-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  height: var(--nav-h);
+  background: color-mix(in srgb, var(--canvas) 86%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--line);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .ax-nav-wrap {
+    background: var(--canvas);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+.ax-nav {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.ax-wordmark {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 680;
+  letter-spacing: -0.03em;
+  color: var(--text-strong);
+  white-space: nowrap;
+}
+
+.ax-nav-links {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+}
+
+.ax-nav-link {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  transition: color 140ms ease;
+}
+
+.ax-nav-link:hover {
+  color: var(--text-strong);
+}
+
+.ax-nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ax-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  flex: none;
+  transition: background 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.ax-icon-btn:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.ax-icon-btn:active {
+  transform: scale(0.97);
+}
+
+/* ─────────────────────────── Buttons ─────────────────────────── */
+
+.ax-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 18px;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 150ms ease, border-color 150ms ease, transform 120ms ease, color 150ms ease;
+}
+
+.ax-btn:active {
+  transform: translateY(1px) scale(0.985);
+}
+
+.ax-btn-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+
+.ax-btn-primary:hover {
+  background: var(--accent-hover);
+}
+
+.ax-btn-secondary {
+  background: var(--surface);
+  color: var(--text-strong);
+  border-color: var(--line-strong);
+}
+
+.ax-btn-secondary:hover {
+  background: var(--fill);
+}
+
+.ax-btn-sm {
+  height: 36px;
+  padding: 0 14px;
+  font-size: 13.5px;
+}
+
+.ax-btn-ghost {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--line);
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  border-radius: var(--radius-sm);
+}
+
+.ax-btn-ghost:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+.ax-spin {
+  animation: ax-spin 900ms linear infinite;
+}
+
+@keyframes ax-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ─────────────────────────── Hero (Asymmetric Split) ─────────────────────────── */
+
+.ax-hero {
+  padding: 64px 0 56px;
+}
+
+.ax-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 440px) minmax(0, 1fr);
+  align-items: center;
+  gap: 48px;
+}
+
+.ax-hero-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.ax-hero-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(38px, 4.4vw, 54px);
+  font-weight: 680;
+  line-height: 1.06;
+  letter-spacing: -0.038em;
+  color: var(--text-strong);
+  text-wrap: balance;
+}
+
+.ax-hero-sub {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.55;
+  color: var(--text);
+  max-width: 42ch;
+}
+
+.ax-hero-ctas {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding-top: 6px;
+}
+
+.ax-hero-stage-col {
+  width: 100%;
+  min-width: 0;
+}
+
+.ax-stage-shell {
+  position: relative;
+  width: 100%;
+  border-radius: var(--radius-xl);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--well);
+}
+
+.ax-stage-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ax-stage-caption {
+  font-size: 12.5px;
+  color: var(--text-faint);
+  margin-right: auto;
+}
+
+/* ─────────────────────────── Logo Strip (Under Hero) ─────────────────────────── */
+
+.ax-logos-section {
+  padding: 28px 0 44px;
+  border-top: 1px solid var(--line-faint);
+  border-bottom: 1px solid var(--line);
+}
+
+.ax-logos-lead {
+  margin: 0 0 20px;
+  font-size: 13.5px;
+  color: var(--text-faint);
+}
+
+.ax-logos-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px 36px;
+}
+
+.ax-logo-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--text);
+  opacity: 0.72;
+  transition: opacity 160ms ease, color 160ms ease;
+}
+
+.ax-logo-item:hover {
+  opacity: 1;
+  color: var(--text-strong);
+}
+
+.ax-logo-item svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+  flex: none;
+}
+
+.ax-logo-name {
+  font-size: 14px;
+  font-weight: 560;
+  letter-spacing: -0.015em;
+}
+
+/* ─────────────────────────── Shared Section Rhythm ─────────────────────────── */
+
+.ax-section {
+  padding: 96px 0;
+}
+
+.ax-section-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  max-width: 600px;
+  margin-bottom: 44px;
+}
+
+.ax-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 560;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--accent-text);
+}
+
+.ax-h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(28px, 3.2vw, 40px);
+  font-weight: 660;
+  line-height: 1.12;
+  letter-spacing: -0.032em;
+  color: var(--text-strong);
+  text-wrap: balance;
+}
+
+.ax-lead {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--text);
+  max-width: 56ch;
+}
+
+/* ─────────────────────────── Phase 1 Bento Grid (4 cells, exact count) ─────────────────────────── */
+
+.ax-bento {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.ax-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.ax-tile--span2 {
+  grid-column: span 2;
+}
+
+.ax-tile--well {
+  background: var(--well);
+}
+
+.ax-tile--tinted {
+  background: linear-gradient(155deg, var(--surface) 0%, color-mix(in srgb, var(--accent) 6%, var(--surface)) 100%);
+}
+
+.ax-tile-head {
+  padding: 24px 24px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ax-tile-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 620;
+  letter-spacing: -0.02em;
+  color: var(--text-strong);
+}
+
+.ax-tile-desc {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text);
+  max-width: 48ch;
+}
+
+.ax-tile-body {
+  padding: 20px 24px 24px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.ax-tile-body--flush {
+  padding: 20px 0 0;
+}
+
+/* Tile 1: Real Interactive A2UI Card Explorer inside Bento */
+
+.ax-explorer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px 24px 12px;
+}
+
+.ax-pill-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--well);
+  border: 1px solid var(--line);
+  gap: 2px;
+}
+
+.ax-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 520;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.ax-pill-btn:hover {
+  color: var(--text-strong);
+}
+
+.ax-pill-btn[data-active="true"] {
+  background: var(--surface);
+  color: var(--text-strong);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.ax-card-preview-wrap {
+  margin: 0 24px 0;
+  padding: 20px 22px 24px;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-bottom: 0;
+}
+
+.ax-a2-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.ax-a2-name {
+  font-size: 16px;
+  font-weight: 640;
+  letter-spacing: -0.02em;
+  color: var(--text-strong);
+}
+
+.ax-a2-meta {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+.ax-a2-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 14px;
+}
+
+.ax-a2-stat-val {
+  display: block;
+  font-size: 14px;
+  font-weight: 620;
+  color: var(--text-strong);
+  letter-spacing: -0.015em;
+}
+
+.ax-a2-stat-key {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+.ax-a2-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ax-a2-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--text-strong);
+}
+
+.ax-a2-chip--accent {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent-text);
+  font-weight: 560;
+}
+
+.ax-a2-chip small {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.ax-install-code {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ax-cmd-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-strong);
+}
+
+.ax-cmd-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ax-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 540;
+  cursor: pointer;
+  flex: none;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.ax-copy-btn:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+
+/* Tile 2: Stat tile */
+
+.ax-stat-tile {
+  padding: 28px 24px 26px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+  gap: 24px;
+}
+
+.ax-stat-big {
+  font-family: var(--font-display);
+  font-size: 72px;
+  font-weight: 700;
+  line-height: 0.95;
+  letter-spacing: -0.045em;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ax-stat-lead {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--accent-text);
+  margin-bottom: 6px;
+}
+
+/* Tile 3: Visibility Component Crop */
+
+.ax-vis-demo {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 24px 24px;
+}
+
+.ax-vis-seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 4px;
+  border-radius: var(--radius-lg);
+  background: var(--well);
+  border: 1px solid var(--line);
+  gap: 4px;
+}
+
+.ax-vis-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 12px 6px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.ax-vis-opt[data-active="true"] {
+  background: var(--surface);
+  color: var(--text-strong);
+  box-shadow: var(--shadow-card);
+}
+
+.ax-vis-opt[data-active="true"] svg {
+  color: var(--accent);
+}
+
+.ax-vis-detail {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.ax-vis-code {
+  display: block;
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--accent-text);
+}
+
+/* ─────────────────────────── Phase 2: Outsourcing Flow ─────────────────────────── */
+
+.ax-phase2-section {
+  padding: 96px 0;
+  border-top: 1px solid var(--line);
+}
+
+.ax-steps-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 32px;
+  padding-top: 28px;
+  border-top: 1px solid var(--line);
+}
+
+.ax-step-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ax-step-num {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--accent-text);
+}
+
+.ax-step-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 620;
+  color: var(--text-strong);
+  letter-spacing: -0.015em;
+}
+
+.ax-step-desc {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+/* ─────────────────────────── Security Architecture (2-col Architectural Split) ─────────────────────────── */
+
+.ax-security-section {
+  padding: 96px 0;
+  border-top: 1px solid var(--line);
+}
+
+.ax-arch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 48px;
+  align-items: start;
+}
+
+.ax-arch-col {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.ax-arch-col--right {
+  padding-left: 48px;
+  border-left: 1px solid var(--line);
+}
+
+.ax-arch-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ax-arch-head svg {
+  color: var(--accent);
+  flex: none;
+}
+
+.ax-arch-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 640;
+  letter-spacing: -0.02em;
+  color: var(--text-strong);
+}
+
+.ax-arch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ax-arch-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ax-arch-item-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-strong);
+  letter-spacing: -0.01em;
+}
+
+.ax-arch-item-desc {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.ax-inline-code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--fill);
+  color: var(--text-strong);
+}
+
+/* ─────────────────────────── Waitlist & Download Band ─────────────────────────── */
+
+.ax-cta-section {
+  padding: 84px 0 96px;
+  border-top: 1px solid var(--line);
+}
+
+.ax-cta-band {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 440px);
+  gap: 56px;
+  align-items: start;
+  padding: 48px;
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.ax-cta-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.ax-cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 8px;
+}
+
+.ax-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ax-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ax-label {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--text-strong);
+}
+
+.ax-input,
+.ax-select {
+  height: 40px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong);
+  background: var(--canvas);
+  color: var(--text-strong);
+  font-size: 14px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.ax-input::placeholder {
+  color: var(--text-faint);
+}
+
+.ax-input:focus,
+.ax-select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.ax-helper {
+  font-size: 12.5px;
+  color: var(--text-faint);
+}
+
+.ax-error {
+  font-size: 12.5px;
+  color: var(--danger-text);
+  font-weight: 520;
+}
+
+.ax-success-box {
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  background: var(--success-soft);
+  border: 1px solid color-mix(in srgb, var(--success-text) 24%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ax-success-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 620;
+  color: var(--success-text);
+}
+
+.ax-success-body {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text-strong);
+  line-height: 1.5;
+}
+
+/* ─────────────────────────── Download Modal ─────────────────────────── */
+
+.ax-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(15, 15, 18, 0.52);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.ax-modal {
+  width: 100%;
+  max-width: 480px;
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-float);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.ax-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ax-modal-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 640;
+  letter-spacing: -0.02em;
+  color: var(--text-strong);
+}
+
+.ax-modal-sub {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.ax-dl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ax-dl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--canvas);
+  border: 1px solid var(--line);
+}
+
+.ax-dl-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ax-dl-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.ax-dl-sub {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+/* ─────────────────────────── Footer ─────────────────────────── */
+
+.ax-footer {
+  padding: 32px 0 44px;
+  border-top: 1px solid var(--line);
+}
+
+.ax-footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 28px;
+}
+
+.ax-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 22px;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.ax-footer-links a:hover {
+  color: var(--text-strong);
+}
+
+.ax-footer-copy {
+  font-size: 13px;
+  color: var(--text-faint);
+}
+
+/* ─────────────────────────── Responsive Breakpoints ─────────────────────────── */
+
+@media (max-width: 1040px) {
+  .ax-hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 36px;
+  }
+
+  .ax-hero-copy {
+    max-width: 580px;
+  }
+
+  .ax-bento {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ax-tile--span2 {
+    grid-column: span 2;
+  }
+
+  .ax-steps-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .ax-cta-band {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+    padding: 32px;
+  }
+}
+
+@media (max-width: 768px) {
+  .ax-container {
+    padding: 0 16px;
+  }
+
+  .ax-nav-links {
+    display: none;
+  }
+
+  .ax-hero {
+    padding: 36px 0 36px;
+  }
+
+  .ax-section,
+  .ax-phase2-section,
+  .ax-security-section {
+    padding: 64px 0;
+  }
+
+  .ax-bento {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ax-tile--span2 {
+    grid-column: span 1;
+  }
+
+  .ax-a2-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ax-steps-strip {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+
+  .ax-arch-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 36px;
+  }
+
+  .ax-arch-col--right {
+    padding-left: 0;
+    padding-top: 32px;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .ax-cta-band {
+    padding: 24px;
+  }
+}

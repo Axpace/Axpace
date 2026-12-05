@@ -79,3 +79,12 @@ describe("sanitizeBundle", () => {
     expect(all).not.toMatch(/sk-ant-|ghp_|u:p@|abc123/);
   });
 });
+
+import { findSecrets } from "../lib/redact";
+describe("findSecrets", () => {
+  it("flags keys but not emails or paths", () => {
+    expect(findSecrets("From: worker@axpace.local\n+ path /Users/me/x")).toEqual([]);
+    expect(findSecrets("+ const k = 'ghp_abcdefghijklmnopqrstuvwxyz0123'").map((x) => x.kind)).toEqual(["GitHub 토큰"]);
+    expect(findSecrets("-----BEGIN OPENSSH PRIVATE KEY-----")).toHaveLength(1);
+  });
+});

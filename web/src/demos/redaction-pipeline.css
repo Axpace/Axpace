@@ -1,0 +1,151 @@
+/* Scoped styles for RedactionPipelineDemo (Stageshow) */
+
+.rp .ss-stage {
+  background: transparent;
+  overflow: hidden;
+}
+
+.rp .rp-card {
+  position: absolute;
+  width: 306px;
+  padding: 15px 16px;
+  border-radius: 10px;
+  background: var(--ss-surface);
+  border: 1px solid var(--ss-line);
+  box-shadow: var(--ss-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  opacity: 0;
+  transform: translateY(10px);
+  transition: opacity 420ms cubic-bezier(0.25, 0.8, 0.25, 1), transform 520ms cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+.rp .rp-card[data-in] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.rp .rp-card--src {
+  left: 24px;
+  top: 24px;
+}
+
+.rp .rp-card--dst {
+  right: 24px;
+  top: 24px;
+}
+
+.rp [data-layout="compact"] .rp-card {
+  width: 326px;
+  left: 16px;
+  right: auto;
+}
+
+.rp [data-layout="compact"] .rp-card--src {
+  top: 14px;
+}
+
+.rp [data-layout="compact"] .rp-card--dst {
+  top: 204px;
+}
+
+.rp .rp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rp .rp-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--ss-text-strong);
+  letter-spacing: -0.01em;
+}
+
+.rp .rp-title svg {
+  color: var(--ss-accent);
+}
+
+.rp .rp-mono-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--ss-mono);
+  font-size: 10px;
+  color: var(--ss-text-faint);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--ss-well);
+}
+
+.rp .rp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.rp .rp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--ss-well);
+  border: 1px solid var(--ss-line-faint);
+}
+
+.rp .rp-path {
+  font-family: var(--ss-mono);
+  font-size: 11px;
+  color: var(--ss-text-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rp .rp-badge {
+  font-size: 10.5px;
+  font-weight: 580;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--ss-fill);
+  color: var(--ss-text);
+  white-space: nowrap;
+  flex: none;
+}
+
+.rp .rp-badge[data-kind="read"] {
+  background: var(--ss-accent-soft);
+  color: var(--ss-accent-text);
+}
+
+.rp .rp-badge[data-kind="blocked"],
+.rp .rp-badge[data-kind="redacted"] {
+  background: var(--ss-danger-soft);
+  color: var(--ss-danger-text);
+}
+
+.rp .rp-node-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.rp .rp-node-tag {
+  font-family: var(--ss-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ss-text-strong);
+}
+
+.rp .rp-node-note {
+  font-size: 11px;
+  color: var(--ss-text-faint);
+  white-space: nowrap;
+}

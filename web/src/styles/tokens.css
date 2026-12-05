@@ -1,0 +1,134 @@
+/* Axpace web design tokens — matched 1:1 with app/src/App.css and Stageshow kit.
+   One neutral gray family, five inks, one accent color (#2563eb / #5b8def). */
+
+:root {
+  --canvas: #f6f5f4;
+  --surface: #ffffff;
+  --well: #efeeec;
+  --raised: #ffffff;
+  --fill: #eae9e7;
+  --hover: rgba(0, 0, 0, 0.04);
+  --press: rgba(0, 0, 0, 0.075);
+  --line: rgba(0, 0, 0, 0.08);
+  --line-strong: rgba(0, 0, 0, 0.14);
+  --line-faint: rgba(0, 0, 0, 0.05);
+
+  --text-strong: #1e1e20;
+  --text: #545459;
+  --text-faint: #737378;
+  --icon: #68686e;
+  --icon-faint: #a8a8ae;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --accent-text: #1d4fc4;
+  --on-accent: #ffffff;
+
+  --success-text: #15803d;
+  --success-soft: rgba(34, 197, 94, 0.12);
+  --danger-text: #b91c1c;
+  --danger-soft: rgba(239, 68, 68, 0.1);
+
+  /* Shape consistency lock: 6px controls, 8px buttons/inputs, 10px cards, 14px stages/tiles */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+
+  --shadow-card: 0 1px 2px rgba(24, 24, 28, 0.05), 0 0 0 1px rgba(24, 24, 28, 0.05);
+  --shadow-hero: 0 0 0 1px rgba(24, 24, 28, 0.06), 0 24px 48px -12px rgba(32, 36, 56, 0.14), 0 12px 24px -12px rgba(24, 24, 28, 0.12);
+  --shadow-float: 0 0 0 1px rgba(24, 24, 28, 0.08), 0 8px 24px rgba(24, 24, 28, 0.12), 0 20px 44px rgba(24, 24, 28, 0.08);
+
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, "Segoe UI", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", sans-serif;
+  --font-mono: "SF Mono", SFMono-Regular, ui-monospace, Menlo, Monaco, Consolas, monospace;
+
+  --nav-h: 64px;
+  --container: 1200px;
+
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --canvas: #161617;
+  --surface: #1c1c1e;
+  --well: #111112;
+  --raised: #262629;
+  --fill: #2c2c2f;
+  --hover: rgba(255, 255, 255, 0.06);
+  --press: rgba(255, 255, 255, 0.1);
+  --line: rgba(255, 255, 255, 0.085);
+  --line-strong: rgba(255, 255, 255, 0.15);
+  --line-faint: rgba(255, 255, 255, 0.05);
+
+  --text-strong: #f2f2f3;
+  --text: #b4b4b8;
+  --text-faint: #8e8e93;
+  --icon: #a4a4a9;
+  --icon-faint: #5c5c61;
+
+  --accent: #5b8def;
+  --accent-hover: #4a7ee5;
+  --accent-soft: rgba(91, 141, 239, 0.16);
+  --accent-text: #8fb2f5;
+  --on-accent: #0f172a;
+
+  --success-text: #5fd08a;
+  --success-soft: rgba(95, 208, 138, 0.14);
+  --danger-text: #f19a9a;
+  --danger-soft: rgba(241, 154, 154, 0.14);
+
+  --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-hero: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 30px 60px -12px rgba(0, 0, 0, 0.55);
+  --shadow-float: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 16px 40px rgba(0, 0, 0, 0.55);
+
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  background: var(--canvas);
+  color: var(--text-strong);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--text-strong);
+  font-size: 15px;
+  line-height: 1.55;
+  overflow-x: hidden;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}

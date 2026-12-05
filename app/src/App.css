@@ -602,3 +602,6 @@ input, textarea, select { font: inherit; color: var(--text-strong); }
 .log-stderr { color: #9a9aa0; }
 .log-info, .log-done { color: #7fd49a; display: flex; align-items: center; gap: 6px; }
 .log-result { color: #f2f2f3; border-top: 1px solid #2a2a2e; padding-top: 6px; }
+.leak { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: var(--radius-lg); background: var(--danger-soft); }
+.leak-title { font-weight: 650; color: var(--danger-text); }
+.leak ul { margin: 0; padding-left: 18px; font-size: 12.5px; }

@@ -257,6 +257,9 @@ fn agent_command(agent: &str, isolation: &str, work: &Path, prompt: &str, job_id
                     .arg(prompt)
                     .args(["--output-format", "stream-json", "--verbose", "--no-session-persistence"])
                     .args(["--permission-mode", "acceptEdits"])
+                    // 저장소의 .claude/settings.json 훅은 샌드박스 밖에서 돈다. 사용자·프로젝트 설정을 모두 끈다.
+                    .args(["--setting-sources", ""])
+                    .args(["--strict-mcp-config", "--disable-slash-commands"])
                     .args(["--settings", &claude_folder_settings(work).to_string()])
                     .args(["--allowedTools", "Read", "Edit", "Write", "Glob", "Grep", "Bash", "TodoWrite"]);
                 Ok(c)
@@ -266,6 +269,7 @@ fn agent_command(agent: &str, isolation: &str, work: &Path, prompt: &str, job_id
                 let mut c = Command::new(bin);
                 c.current_dir(work)
                     .env("PATH", joined_path())
+                    .env("CODEX_HOME", clean_codex_home(job_id)?)
                     .args(["exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", "--ephemeral"])
                     .arg("--cd")
                     .arg(work)
@@ -298,7 +302,10 @@ fn agent_command(agent: &str, isolation: &str, work: &Path, prompt: &str, job_id
             c.arg(RUNNER_IMAGE);
             match agent {
                 "claude" => {
-                    c.args(["claude", "-p"]).arg(prompt).args(["--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"]);
+                    c.args(["claude", "-p"])
+                        .arg(prompt)
+                        .args(["--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"])
+                        .args(["--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands"]);
                 }
                 _ => {
                     c.args(["codex", "exec", "--json", "--skip-git-repo-check", "--sandbox", "danger-full-access", "--cd", "/work"]).arg(prompt);
@@ -308,6 +315,24 @@ fn agent_command(agent: &str, isolation: &str, work: &Path, prompt: &str, job_id
         }
         _ => Err("알 수 없는 격리 방식".into()),
     }
+}
+
+/// 작업자의 Codex 플러그인·MCP·스킬·훅 없이 돌리기 위한 전용 CODEX_HOME. 로그인 정보(auth.json)만 복사한다.
+fn clean_codex_home(job_id: &str) -> Result<PathBuf, String> {
+    let dir = job_dir(job_id)?.join("codex-home");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let auth = home().join(".codex/auth.json");
+    if auth.is_file() {
+        let dest = dir.join("auth.json");
+        fs::copy(&auth, &dest).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o600));
+        }
+    }
+    Ok(dir)
 }
 
 /// 로그인 셸 환경변수 (GUI 앱은 셸 설정을 물려받지 못한다).
@@ -394,6 +419,7 @@ fn run_blocking(app: AppHandle, job_id: String, agent: String, isolation: String
     }
     let status = child.wait().map_err(|e| e.to_string())?;
     running().lock().unwrap().remove(&job_id);
+    let _ = fs::remove_dir_all(job_dir(&job_id)?.join("codex-home"));
     let err_tail = err_thread.join().unwrap_or_default();
     let _ = fs::write(&log_path, &raw);
     if summary.is_empty() {

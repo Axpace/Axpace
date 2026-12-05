@@ -54,3 +54,26 @@ export function countRedactions(before: Profile, after: Profile): number {
   if (a === b) return 0;
   return (b.match(/\[(비밀값|이메일)\]/g) ?? []).length || 1;
 }
+
+/** 전달 전 검사용: 비밀값으로 보이는 것만 찾는다 (이메일·경로는 제외). 찾은 종류와 앞 몇 글자를 돌려준다. */
+const SECRET_ONLY: [RegExp, string][] = [
+  [/\bsk-ant-[A-Za-z0-9_-]{10,}/g, "Anthropic 키"],
+  [/\b(sk|rk)-[A-Za-z0-9_-]{20,}/g, "API 키"],
+  [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, "GitHub 토큰"],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, "GitHub 토큰"],
+  [/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, "Slack 토큰"],
+  [/\bAKIA[0-9A-Z]{16}\b/g, "AWS 키"],
+  [/\bAIza[0-9A-Za-z_-]{30,}/g, "Google 키"],
+  [/\bsb_secret_[A-Za-z0-9_-]{10,}/g, "Supabase 비밀 키"],
+  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, "JWT"],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/g, "개인 키"],
+  [/(https?:\/\/)[^\s/:@]+:[^\s/@]+@/g, "URL 안의 비밀번호"],
+];
+
+export function findSecrets(text: string): { kind: string; sample: string }[] {
+  const out: { kind: string; sample: string }[] = [];
+  for (const [re, kind] of SECRET_ONLY) {
+    for (const m of text.matchAll(re)) out.push({ kind, sample: `${m[0].slice(0, 8)}…` });
+  }
+  return out;
+}

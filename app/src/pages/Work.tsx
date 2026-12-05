@@ -32,6 +32,7 @@ import {
   type Workspace,
 } from "../lib/runner";
 import { inTauri } from "../lib/local";
+import { findSecrets } from "../lib/redact";
 import { Button, Empty, PageHeader, Segmented, Spinner } from "../components/ui";
 import { DeliveryView, JobMeta, StatusBadge } from "./Requests";
 
@@ -116,6 +117,8 @@ function RunPanel({ job, onChanged }: { job: Job; onChanged: () => void }) {
   const [changes, setChanges] = useState<Changes | null>(null);
   const [summary, setSummary] = useState("");
   const [push, setPush] = useState(false);
+  const [leaks, setLeaks] = useState<{ file: string; kind: string; sample: string }[]>([]);
+  const [leakOk, setLeakOk] = useState(false);
   const [error, setError] = useState("");
   const logRef = useRef<HTMLDivElement>(null);
 
@@ -173,7 +176,20 @@ function RunPanel({ job, onChanged }: { job: Job; onChanged: () => void }) {
     setPhase("delivering");
     setError("");
     try {
-      const d = await deliverJob(job.id, job.kind, `Axpace: ${job.title}`, push);
+      // 먼저 patch·결과 파일만 만들고(푸시 없이) 검사한다.
+      let d = await deliverJob(job.id, job.kind, `Axpace: ${job.title}`, false);
+      // 올리기 전에 결과물에서 비밀값을 찾는다. 찾으면 작업자가 확인해야 전달된다.
+      const found = d.files.flatMap(([name, b64]) => {
+        const text = new TextDecoder("utf-8", { fatal: false }).decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+        return text.includes("\u0000") ? [] : findSecrets(text).map((x) => ({ file: name, ...x }));
+      });
+      found.push(...findSecrets(summary).map((x) => ({ file: "보고", ...x })));
+      if (found.length && !leakOk) {
+        setLeaks(found);
+        setPhase("done");
+        return;
+      }
+      if (push && job.kind === "repo") d = await deliverJob(job.id, job.kind, `Axpace: ${job.title}`, true);
       await submitDelivery({
         job,
         agent,
@@ -284,8 +300,19 @@ function RunPanel({ job, onChanged }: { job: Job; onChanged: () => void }) {
             </label>
           )}
           <p className="hint">전달 전에 작업 공간({ws?.path})에서 결과를 직접 확인하세요. {job.kind === "repo" ? "변경 내용은 patch 파일로 전달됩니다." : "output/ 폴더의 파일이 전달됩니다."}</p>
+          {leaks.length > 0 && (
+            <div className="leak">
+              <div className="leak-title">비밀값으로 보이는 내용이 {leaks.length}곳 있어 전달을 멈췄습니다</div>
+              <ul>{leaks.slice(0, 12).map((l, i) => <li key={i}><code>{l.file}</code> · {l.kind} <code>{l.sample}</code></li>)}</ul>
+              <p className="hint">작업 공간에서 지운 뒤 다시 전달하세요. 실제 비밀값이 아니라면 아래를 체크하세요.</p>
+              <label className="share-row">
+                <input type="checkbox" checked={leakOk} onChange={(e) => setLeakOk(e.target.checked)} />
+                <span>확인했고 비밀값이 아닙니다</span>
+              </label>
+            </div>
+          )}
           <div className="row-end">
-            <Button variant="primary" icon={Send} onClick={deliver} disabled={phase === "delivering" || !summary.trim()}>
+            <Button variant="primary" icon={Send} onClick={deliver} disabled={phase === "delivering" || !summary.trim() || (leaks.length > 0 && !leakOk)}>
               {phase === "delivering" ? "전달 중…" : "결과 전달"}
             </Button>
           </div>
