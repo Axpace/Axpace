@@ -12,5 +12,8 @@
     "not_found_handling": "none",
     "run_worker_first": ["/c/*"]
   },
-  "routes": [{ "pattern": "axpace.app/*", "zone_name": "axpace.app" }]
+  "routes": [
+    { "pattern": "axpace.app/*", "zone_name": "axpace.app" },
+    { "pattern": "www.axpace.app", "custom_domain": true }
+  ]
 }
