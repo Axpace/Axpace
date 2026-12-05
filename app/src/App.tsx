@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { Compass, IdCard, LayoutGrid, Package, ScanLine, X } from "lucide-react";
+import { Briefcase, Compass, FolderGit2, IdCard, LayoutGrid, Package, ScanLine, X } from "lucide-react";
 import "./App.css";
 import { configured, getBundle, publicApi, supabase, type CardRow } from "./lib/api";
 import type { BundleSummary } from "./lib/setupPrompt";
@@ -9,21 +9,27 @@ import { Studio, type Draft } from "./pages/Studio";
 import { Explore } from "./pages/Explore";
 import { Mine } from "./pages/Mine";
 import { Account } from "./pages/Account";
+import { Requests } from "./pages/Requests";
+import { Work } from "./pages/Work";
 import { Avatar, IconButton, Segmented } from "./components/ui";
 import { InstallPanel } from "./components/InstallPanel";
 import { detectAgents } from "./lib/local";
 
-type Tab = "studio" | "explore" | "mine" | "account";
+type Tab = "studio" | "explore" | "mine" | "requests" | "work" | "account";
 const NAV = [
   { id: "studio" as const, label: "내 환경", icon: ScanLine },
   { id: "explore" as const, label: "탐색", icon: Compass },
   { id: "mine" as const, label: "내 카드", icon: LayoutGrid },
 ];
+const NAV_JOBS = [
+  { id: "requests" as const, label: "의뢰", icon: FolderGit2 },
+  { id: "work" as const, label: "일감", icon: Briefcase },
+];
 
 export default function App() {
   const [tab, setTabState] = useState<Tab>(() => {
     const h = location.hash.slice(1);
-    return (["studio", "explore", "mine", "account"] as Tab[]).includes(h as Tab) ? (h as Tab) : "studio";
+    return (["studio", "explore", "mine", "requests", "work", "account"] as Tab[]).includes(h as Tab) ? (h as Tab) : "studio";
   });
   const setTab = (t: Tab) => {
     setTabState(t);
@@ -73,6 +79,15 @@ export default function App() {
             </button>
           ))}
         </nav>
+        <div className="nav-label">외주</div>
+        <nav className="nav">
+          {NAV_JOBS.map(({ id, label, icon: Icon }) => (
+            <button key={id} className={tab === id ? "nav-row on" : "nav-row"} onClick={() => setTab(id)}>
+              <Icon size={16} strokeWidth={1.9} aria-hidden />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
         <button className={tab === "account" ? "account-row on" : "account-row"} onClick={() => setTab("account")}>
           {session ? <Avatar name={name} size={22} /> : <span className="avatar avatar-empty" aria-hidden />}
           <span className="account-text">
@@ -107,6 +122,8 @@ export default function App() {
             }}
           />
         )}
+        {tab === "requests" && <Requests signedIn={!!session} onLogin={() => setTab("account")} onOpenCard={setOpen} />}
+        {tab === "work" && <Work signedIn={!!session} onLogin={() => setTab("account")} />}
         {tab === "account" && <Account session={session} />}
       </main>
 

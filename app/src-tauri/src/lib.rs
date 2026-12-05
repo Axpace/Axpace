@@ -1,4 +1,5 @@
 mod bundle;
+mod jobs;
 mod resolve;
 mod scan;
 mod skills;
@@ -7,7 +8,8 @@ mod skills;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![scan::detect_agents, scan::local_facts, scan::run_scan, skills::skill_inventory, resolve::resolve_skill_sources, bundle::collect_bundle])
+        .invoke_handler(tauri::generate_handler![scan::detect_agents, scan::local_facts, scan::run_scan, skills::skill_inventory, resolve::resolve_skill_sources, bundle::collect_bundle,
+            jobs::prepare_job_workspace, jobs::run_job, jobs::cancel_job, jobs::job_changes, jobs::deliver_job, jobs::runner_status])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
