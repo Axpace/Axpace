@@ -2,7 +2,9 @@
 name = "app"
 version = "0.1.0"
 description = "A Tauri App"
-authors = ["you"]
+authors = ["Axpace contributors"]
+license = "Apache-2.0"
+repository = "https://github.com/Axpace/Axpace"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
