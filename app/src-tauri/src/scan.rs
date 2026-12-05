@@ -46,20 +46,23 @@ struct AdeSpec {
     bins: &'static [&'static str],
     apps: &'static [&'static str],
     configs: &'static [&'static str],
+    /// PATH 에 없을 때 앱 안에서 찾을 CLI (버전 확인용)
+    app_bin: Option<&'static str>,
 }
 
 const ADES: &[AdeSpec] = &[
-    AdeSpec { name: "Herdr", bins: &["herdr"], apps: &[], configs: &[".config/herdr"] },
-    AdeSpec { name: "Orca", bins: &["orca"], apps: &["Orca"], configs: &[".orca", ".config/orca", "Library/Application Support/Orca"] },
-    AdeSpec { name: "Conductor", bins: &[], apps: &["Conductor"], configs: &["Library/Application Support/com.conductor.app"] },
-    AdeSpec { name: "cmux", bins: &["cmux"], apps: &["cmux"], configs: &[".config/cmux"] },
-    AdeSpec { name: "Crystal", bins: &[], apps: &["Crystal"], configs: &[".crystal"] },
-    AdeSpec { name: "Claude Squad", bins: &["claude-squad", "cs"], apps: &[], configs: &[".claude-squad"] },
-    AdeSpec { name: "Vibe Kanban", bins: &["vibe-kanban"], apps: &[], configs: &[] },
-    AdeSpec { name: "Sculptor", bins: &[], apps: &["Sculptor"], configs: &[] },
-    AdeSpec { name: "Warp", bins: &[], apps: &["Warp"], configs: &[".warp"] },
-    AdeSpec { name: "tmux", bins: &["tmux"], apps: &[], configs: &[".tmux.conf", ".config/tmux"] },
-    AdeSpec { name: "zellij", bins: &["zellij"], apps: &[], configs: &[".config/zellij"] },
+    AdeSpec { name: "Herdr", bins: &["herdr"], apps: &[], configs: &[".config/herdr"], app_bin: None },
+    // stablyai/orca: Homebrew cask 기준 앱·CLI·설정 위치
+    AdeSpec { name: "Orca", bins: &["orca"], apps: &["Orca"], configs: &[".orca", "Library/Application Support/Orca"], app_bin: Some("/Applications/Orca.app/Contents/Resources/bin/orca") },
+    AdeSpec { name: "Conductor", bins: &[], apps: &["Conductor"], configs: &["Library/Application Support/com.conductor.app"], app_bin: None },
+    AdeSpec { name: "cmux", bins: &["cmux"], apps: &["cmux"], configs: &[".config/cmux"], app_bin: None },
+    AdeSpec { name: "Crystal", bins: &[], apps: &["Crystal"], configs: &[".crystal"], app_bin: None },
+    AdeSpec { name: "Claude Squad", bins: &["claude-squad", "cs"], apps: &[], configs: &[".claude-squad"], app_bin: None },
+    AdeSpec { name: "Vibe Kanban", bins: &["vibe-kanban"], apps: &[], configs: &[], app_bin: None },
+    AdeSpec { name: "Sculptor", bins: &[], apps: &["Sculptor"], configs: &[], app_bin: None },
+    AdeSpec { name: "Warp", bins: &[], apps: &["Warp"], configs: &[".warp"], app_bin: None },
+    AdeSpec { name: "tmux", bins: &["tmux"], apps: &[], configs: &[".tmux.conf", ".config/tmux"], app_bin: None },
+    AdeSpec { name: "zellij", bins: &["zellij"], apps: &[], configs: &[".config/zellij"], app_bin: None },
 ];
 
 #[derive(Serialize, Clone)]
@@ -237,7 +240,11 @@ fn collect_facts() -> LocalFacts {
         .iter()
         .filter_map(|spec| {
             let mut found_by = Vec::new();
-            let bin = spec.bins.iter().find_map(|b| which(b));
+            let bin = spec
+                .bins
+                .iter()
+                .find_map(|b| which(b))
+                .or_else(|| spec.app_bin.map(PathBuf::from).filter(|p| is_executable(p)));
             if bin.is_some() {
                 found_by.push("bin".to_string());
             }

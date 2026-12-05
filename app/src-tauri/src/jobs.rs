@@ -280,12 +280,16 @@ fn agent_command(agent: &str, isolation: &str, work: &Path, prompt: &str, job_id
         },
         "container" => {
             let docker = which("docker").ok_or("Docker를 찾지 못했습니다. Docker Desktop을 설치·실행하세요.")?;
-            let key = match agent {
-                "claude" => "ANTHROPIC_API_KEY",
-                "codex" => "OPENAI_API_KEY",
+            // Claude 는 API 키 또는 `claude setup-token` 으로 만든 구독 토큰 중 있는 것을 쓴다.
+            let candidates: &[&str] = match agent {
+                "claude" => &["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
+                "codex" => &["OPENAI_API_KEY"],
                 _ => return Err("지원하지 않는 에이전트".into()),
             };
-            let value = login_env(key).ok_or(format!("컨테이너 실행에는 {key} 환경변수가 필요합니다. 셸 설정(~/.zshrc 등)에 넣은 뒤 앱을 다시 시작하세요."))?;
+            let (key, value) = candidates
+                .iter()
+                .find_map(|k| login_env(k).map(|v| (*k, v)))
+                .ok_or(format!("컨테이너 실행에는 {} 환경변수가 필요합니다. 셸 설정(~/.zshrc 등)에 넣은 뒤 앱을 다시 시작하세요.", candidates.join(" 또는 ")))?;
             let mut c = Command::new(docker);
             c.env("PATH", joined_path())
                 .env(key, &value)
@@ -608,7 +612,7 @@ pub async fn runner_status() -> Result<RunnerStatus, String> {
             codex: which("codex").is_some(),
             docker: docker.is_some(),
             docker_running,
-            anthropic_key: login_env("ANTHROPIC_API_KEY").is_some(),
+            anthropic_key: login_env("ANTHROPIC_API_KEY").is_some() || login_env("CLAUDE_CODE_OAUTH_TOKEN").is_some(),
             openai_key: login_env("OPENAI_API_KEY").is_some(),
             jobs_root: jobs_root().to_string_lossy().into(),
         }

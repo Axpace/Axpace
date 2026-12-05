@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "prebuild": "node scripts/sync-card-css.mjs",
+    "predev": "node scripts/sync-card-css.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

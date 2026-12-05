@@ -12,6 +12,9 @@ export const supabase = createClient(url ?? "http://localhost", key ?? "missing"
   auth: { persistSession: true, autoRefreshToken: true, storageKey: "axpace-auth" },
 });
 
+/** 카드 공유 링크. 웹(axpace.app/c/<id>)에서 카드와 세팅 프롬프트가 열린다. */
+export const cardLink = (id: string) => `https://axpace.app/c/${id}`;
+
 export type Visibility = "public" | "unlisted" | "private";
 
 export type CardRow = {

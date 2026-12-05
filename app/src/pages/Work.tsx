@@ -244,7 +244,9 @@ function RunPanel({ job, onChanged }: { job: Job; onChanged: () => void }) {
           : status && !status.docker_running
             ? "Docker가 실행 중이 아닙니다. Docker Desktop을 켜세요."
             : !containerOk
-              ? `컨테이너에서는 구독 로그인을 쓸 수 없어 ${agent === "claude" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY"} 환경변수가 필요합니다.`
+              ? agent === "claude"
+                ? "컨테이너에는 로그인 정보가 없어 ANTHROPIC_API_KEY 나 CLAUDE_CODE_OAUTH_TOKEN 환경변수가 필요합니다. 구독을 쓰려면 터미널에서 claude setup-token 으로 토큰을 만들어 셸 설정에 넣으세요."
+                : "컨테이너에는 로그인 정보가 없어 OPENAI_API_KEY 환경변수가 필요합니다."
               : "작업 공간만 컨테이너에 연결되고, 이 컴퓨터의 다른 파일은 보이지 않습니다. 처음 한 번 실행 이미지를 만듭니다."}
       </p>
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { Briefcase, Compass, FolderGit2, IdCard, LayoutGrid, Package, ScanLine, X } from "lucide-react";
 import "./App.css";
-import { configured, getBundle, publicApi, supabase, type CardRow } from "./lib/api";
+import { cardLink, configured, getBundle, publicApi, supabase, type CardRow } from "./lib/api";
 import type { BundleSummary } from "./lib/setupPrompt";
 import { EnvCardView } from "./a2ui/EnvCardView";
 import { Studio, type Draft } from "./pages/Studio";
@@ -139,7 +139,7 @@ export default function App() {
                 ]}
                 onChange={setSheetView}
               />
-              <span className="sheet-id">ID <code>{open.id}</code></span>
+              <a className="sheet-id" href={cardLink(open.id)} target="_blank" rel="noreferrer">웹에서 열기 <code>{cardLink(open.id).replace("https://", "")}</code></a>
               <IconButton icon={X} label="닫기" onClick={() => setOpen(null)} />
             </div>
             <div className="sheet-body">

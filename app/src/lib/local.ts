@@ -23,7 +23,10 @@ export type InstalledSkill = {
   description: string;
   source: { kind: "skills"; repo: string; url: string; hash: string } | { kind: "plugin"; plugin: string; marketplace: string; repo: string } | { kind: "unknown"; note: string };
 };
-export type SkillInventory = { skills: InstalledSkill[]; plugins: { plugin: string; marketplace: string; repo: string }[] };
+export type SkillInventory = {
+  skills: InstalledSkill[];
+  plugins: { plugin: string; marketplace: string; repo: string; agent: "Claude Code" | "Codex"; note: string }[];
+};
 
 /** 설치된 스킬과 출처 (lock 파일·스킬 폴더·플러그인 기록). Tauri 밖에서는 null. */
 export async function skillInventory(): Promise<SkillInventory | null> {

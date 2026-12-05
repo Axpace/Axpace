@@ -189,7 +189,7 @@ export default function App() {
                 <div className="ax-tile-head">
                   <h3 className="ax-tile-title">Granular sharing scope</h3>
                   <p className="ax-tile-desc">
-                    Publish to Explore, share by card ID only, or keep it private. Bundled files follow the same setting.
+                    Publish to Explore, share by link only, or keep it private. Bundled files follow the same setting.
                   </p>
                 </div>
                 <VisibilityControl />

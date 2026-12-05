@@ -26,7 +26,7 @@ export function Explore({ onOpen }: { onOpen: (c: CardRow) => void }) {
   }, [q]);
 
   const openById = async () => {
-    const id = idInput.trim().replace(/^.*\//, "");
+    const id = idInput.trim().replace(/[#?].*$/, "").replace(/\/$/, "").replace(/^.*\//, "");
     if (!/^[0-9a-f-]{36}$/i.test(id)) return setError("카드 ID 형식이 아닙니다.");
     setError("");
     try {
@@ -46,7 +46,7 @@ export function Explore({ onOpen }: { onOpen: (c: CardRow) => void }) {
             <Link2 size={15} strokeWidth={1.9} aria-hidden />
             <input
               autoFocus
-              placeholder="공유받은 카드 ID 붙여넣고 Enter"
+              placeholder="공유받은 카드 링크나 ID 붙여넣고 Enter"
               value={idInput}
               onChange={(e) => setIdInput(e.target.value)}
               onKeyDown={(e) => {
@@ -57,7 +57,7 @@ export function Explore({ onOpen }: { onOpen: (c: CardRow) => void }) {
             />
           </label>
         ) : (
-          <Button icon={Link2} onClick={() => setIdOpen(true)}>ID로 열기</Button>
+          <Button icon={Link2} onClick={() => setIdOpen(true)}>링크로 열기</Button>
         )}
         <label className="search">
           <Search size={15} strokeWidth={1.9} aria-hidden />

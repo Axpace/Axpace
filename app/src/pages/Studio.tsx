@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, ClipboardPaste, Paperclip, SearchCheck, Eye, Globe, IdCard, Link2, Lock, Package, RotateCcw, ShieldCheck, TerminalSquare, Upload, X } from "lucide-react";
 import { EnvCardView } from "../a2ui/EnvCardView";
-import { publicApi, publishBundle, publishCard, sanitizeBundle, type Visibility } from "../lib/api";
+import { cardLink, publicApi, publishBundle, publishCard, sanitizeBundle, type Visibility } from "../lib/api";
 import { demoMode, detectAgents, inTauri, loadDemoDraft, loadDraft, runScan, saveDraft, skillInventory, resolveSkillSources, collectBundle, type AgentInfo, type LocalBundle } from "../lib/local";
 import { mergeInventory, sourceLabel } from "../lib/install";
 import { InstallPanel } from "../components/InstallPanel";
@@ -304,7 +304,7 @@ export function Studio({
       const card = await publishCard(draft);
       if (bundle) await publishBundle(card.id, bundle);
       setDraft({ ...draft, id: card.id });
-      setNotice(draft.id ? "카드를 업데이트했습니다." : "카드를 올렸습니다. 내 카드에서 ID를 복사해 공유하세요.");
+      setNotice(draft.id ? "카드를 업데이트했습니다." : draft.visibility === "private" ? "카드를 올렸습니다. 공유하려면 공개 범위를 링크나 공개로 바꾸세요." : `카드를 올렸습니다. 공유 링크: ${cardLink(card.id)}`);
       onPublished();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

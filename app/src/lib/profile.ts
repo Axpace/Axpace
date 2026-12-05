@@ -58,7 +58,16 @@ export const ProfileSchema = z.object({
     }),
     120,
   ),
-  plugins: list(z.object({ plugin: str(80), marketplace: str(80), repo: str(120) }), 40),
+  plugins: list(
+    z.object({
+      plugin: str(80),
+      marketplace: str(80),
+      repo: str(160),
+      agent: z.enum(["Claude Code", "Codex"]).catch("Claude Code"),
+      note: str(120),
+    }),
+    40,
+  ),
   mcpServers: list(z.object({ name: str(80), agent: str(60), purpose: str(120) }), 40),
   tools: list(
     z.object({
@@ -97,7 +106,7 @@ export function parseProfile(raw: unknown): Profile {
     editors: uniq(p.editors, (e) => e.name),
     languages: uniq(p.languages, (l) => l.name),
     skills: uniq(p.skills, (s) => s.name),
-    plugins: uniq(p.plugins, (x) => `${x.plugin}@${x.marketplace}`),
+    plugins: uniq(p.plugins, (x) => `${x.agent}/${x.plugin}@${x.marketplace}`),
     mcpServers: uniq(p.mcpServers, (m) => `${m.agent}/${m.name}`),
     tools: uniq(p.tools, (t) => t.name),
     workflow: uniq(p.workflow, (w) => w),

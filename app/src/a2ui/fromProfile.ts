@@ -135,6 +135,10 @@ export function profileToA2ui(p: Profile, surfaceId: string, opts: { author?: st
     );
   }
 
+  if (p.plugins.length) {
+    body.push(section("plugins", "플러그인", p.plugins.length, chips("plugins", p.plugins.map((x) => ({ label: x.plugin, detail: x.agent, hint: x.repo || x.note })))));
+  }
+
   if (p.workflow.length) {
     body.push(
       section("workflow", SECTION_LABELS.workflow, p.workflow.length, add({ id: "workflow_list", component: "Bullets", items: p.workflow })),

@@ -22,7 +22,7 @@ export function defaultTargets(names: string[]): SkillAgentId[] {
 }
 
 export type SkillCommand = { repo: string; skills: string[]; command: string };
-export type PluginCommand = { id: string; repo: string; commands: string[] };
+export type PluginCommand = { id: string; repo: string; agent: "Claude Code" | "Codex"; commands: string[]; note: string };
 export type InstallPlan = {
   skillCommands: SkillCommand[];
   pluginCommands: PluginCommand[];
@@ -52,14 +52,16 @@ export function buildInstallPlan(p: Profile, targets: SkillAgentId[]): InstallPl
       skills,
       command: `npx skills add ${q(repo)} -g -y ${agentFlags} ${skills.map((s) => `--skill ${q(s)}`).join(" ")}`,
     }));
-  const pluginCommands = p.plugins.map((pl) => ({
-    id: `${pl.plugin}@${pl.marketplace}`,
-    repo: pl.repo,
-    commands: [
-      ...(pl.repo ? [`/plugin marketplace add ${q(pl.repo)}`] : []),
-      `/plugin install ${q(`${pl.plugin}@${pl.marketplace}`)}`,
-    ],
-  }));
+  const pluginCommands = p.plugins.map((pl) => {
+    const id = `${pl.plugin}@${pl.marketplace}`;
+    // 원본이 없는(로컬) 마켓플레이스는 명령을 만들지 않는다.
+    const commands = !pl.repo
+      ? []
+      : pl.agent === "Codex"
+        ? [`codex plugin marketplace add ${q(pl.repo)}`, `codex plugin add ${q(id)}`]
+        : [`/plugin marketplace add ${q(pl.repo)}`, `/plugin install ${q(id)}`];
+    return { id, repo: pl.repo, agent: pl.agent, commands, note: pl.note };
+  });
   return {
     skillCommands,
     pluginCommands,

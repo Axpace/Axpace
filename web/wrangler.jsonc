@@ -1,13 +1,16 @@
 {
-  // axpace.app 랜딩 페이지 (정적). 예전 Python API 워커(axpace-landing)를 이 설정으로 대체한다.
+  // axpace.app 랜딩 페이지와 카드 공유 링크(/c/<id>).
   "name": "axpace-landing",
   "account_id": "5552728c38966fb9eececebdb4f63794",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
   "preview_urls": false,
+  "main": "worker/index.js",
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "none"
+    "binding": "ASSETS",
+    "not_found_handling": "none",
+    "run_worker_first": ["/c/*"]
   },
   "routes": [{ "pattern": "axpace.app/*", "zone_name": "axpace.app" }]
 }

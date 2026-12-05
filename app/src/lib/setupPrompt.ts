@@ -37,6 +37,14 @@ type Ctx = {
   api?: { url: string; key: string };
 };
 
+/** 알려진 ADE 의 공식 설치 방법. 없으면 에이전트가 찾게 한다. */
+const ADE_INSTALL: Record<string, string> = {
+  orca: "`brew install --cask stablyai/orca/orca` (stablyai/orca, macOS)",
+  tmux: "`brew install tmux`",
+  zellij: "`brew install zellij`",
+  warp: "`brew install --cask warp`",
+};
+
 const agentName = (id: SkillAgentId) => SKILL_AGENTS.find((a) => a.id === id)?.name ?? id;
 
 /** 앱에 포함돼 따로 설치할 수 없는 MCP (예: 데스크톱 앱 내장 서버). */
@@ -113,7 +121,8 @@ export function buildSetupPrompt(ctx: Ctx, opt: SetupOptions): string {
       if (cfg.length) {
         say(`- 설정 파일 (원래 위치 기준): ${cfg.map((f) => f.path.replace(`ade/${a.name.toLowerCase()}/`, "")).join(", ")} → 받기: \`prefix=ade/${a.name.toLowerCase()}/\``);
       }
-      say(`- 설치되어 있지 않으면 공식 설치 방법을 찾아 제안하라.`);
+      const known = ADE_INSTALL[a.name.toLowerCase()];
+      say(known ? `- 설치되어 있지 않으면: ${known}` : `- 설치되어 있지 않으면 공식 설치 방법을 찾아 제안하라.`);
     }
   }
 
@@ -130,8 +139,15 @@ export function buildSetupPrompt(ctx: Ctx, opt: SetupOptions): string {
         "```",
       );
     }
-    if (plan.pluginCommands.length) {
-      say("", "### Claude Code 플러그인", ...plan.pluginCommands.map((c) => `- ${c.id}: ${c.commands.map((x) => `\`${x}\``).join(" → ")}`));
+    for (const agent of ["Claude Code", "Codex"] as const) {
+      const list = plan.pluginCommands.filter((c) => c.agent === agent);
+      if (!list.length) continue;
+      say(
+        "",
+        `### ${agent} 플러그인`,
+        agent === "Codex" ? "터미널에서 실행한다." : "Claude Code 안에서 입력한다.",
+        ...list.map((c) => (c.commands.length ? `- ${c.id}: ${c.commands.map((x) => `\`${x}\``).join(" → ")}` : `- ${c.id}: ${c.note || "원본 정보 없음"} (참고만)`)),
+      );
     }
     const folders = skillFolders(["skills/"], files);
     if (folders.size) {

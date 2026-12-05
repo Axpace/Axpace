@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, Globe, LayoutGrid, Link2, Lock, Pencil, Trash2 } from "lucide-react";
-import { deleteCard, listMine, setVisibility, type CardRow, type Visibility } from "../lib/api";
+import { Check, Link2 as Copy, Globe, LayoutGrid, Link2, Lock, Pencil, Trash2 } from "lucide-react";
+import { cardLink, deleteCard, listMine, setVisibility, type CardRow, type Visibility } from "../lib/api";
 import { Button, Empty, IconButton, PageHeader, Spinner } from "../components/ui";
 
 const VIS: Record<Visibility, { label: string; icon: typeof Globe }> = {
@@ -63,7 +63,7 @@ export function Mine({
   };
 
   const copy = async (id: string) => {
-    await navigator.clipboard.writeText(id);
+    await navigator.clipboard.writeText(cardLink(id));
     setCopied(id);
     setTimeout(() => setCopied(null), 1500);
   };
@@ -100,7 +100,7 @@ export function Mine({
                         {v.label}
                       </button>
                       <div className="list-actions">
-                        <IconButton icon={copied === c.id ? Check : Copy} label={copied === c.id ? "복사됨" : "ID 복사"} onClick={() => copy(c.id)} />
+                        <IconButton icon={copied === c.id ? Check : Copy} label={copied === c.id ? "복사됨" : c.visibility === "private" ? "링크 복사 (나만 보기라 남은 열 수 없음)" : "공유 링크 복사"} onClick={() => copy(c.id)} />
                         <IconButton icon={Pencil} label="수정" onClick={() => onEdit(c)} />
                         {confirmId === c.id ? (
                           <Button variant="danger" onClick={() => remove(c)} onBlur={() => setConfirmId(null)} autoFocus>

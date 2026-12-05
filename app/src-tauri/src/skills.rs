@@ -36,7 +36,12 @@ pub struct InstalledSkill {
 pub struct PluginInfo {
     pub plugin: String,
     pub marketplace: String,
+    /// 마켓플레이스 원본 (owner/repo[@ref] 또는 Git URL). 로컬 경로면 빈 문자열.
     pub repo: String,
+    /// "Claude Code" | "Codex"
+    pub agent: String,
+    /// 공유할 수 없는 이유 등 (예: 로컬 마켓플레이스)
+    pub note: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -106,9 +111,45 @@ fn plugins(home: &Path) -> Vec<PluginInfo> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            Some(PluginInfo { plugin: plugin.into(), marketplace: marketplace.into(), repo })
+            Some(PluginInfo { plugin: plugin.into(), marketplace: marketplace.into(), repo, agent: "Claude Code".into(), note: String::new() })
         })
         .collect()
+}
+
+/// `~/.codex/config.toml` 의 `[plugins."x@m"]` 와 `[marketplaces.m]`.
+/// Codex 에 기본으로 들어 있는 openai-* 마켓플레이스는 뺀다.
+fn codex_plugins(home: &Path) -> Vec<PluginInfo> {
+    let Some(t) = fs::read_to_string(home.join(".codex/config.toml")).ok().and_then(|s| s.parse::<toml::Table>().ok()) else {
+        return Vec::new();
+    };
+    let markets = t.get("marketplaces").and_then(|v| v.as_table()).cloned().unwrap_or_default();
+    let Some(plugins) = t.get("plugins").and_then(|v| v.as_table()) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (id, cfg) in plugins {
+        if cfg.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+            continue;
+        }
+        let Some((plugin, marketplace)) = id.split_once('@') else { continue };
+        let m = markets.get(marketplace);
+        let kind = m.and_then(|m| m.get("source_type")).and_then(|v| v.as_str()).unwrap_or("");
+        let source = m.and_then(|m| m.get("source")).and_then(|v| v.as_str()).unwrap_or("");
+        if marketplace.starts_with("openai-") && kind != "git" {
+            continue;
+        }
+        let (repo, note) = if kind == "git" {
+            let r = source.trim_end_matches('/').trim_end_matches(".git").trim_start_matches("https://github.com/").to_string();
+            let r = match m.and_then(|m| m.get("ref")).and_then(|v| v.as_str()) {
+                Some(rf) if !rf.is_empty() => format!("{r}@{rf}"),
+                _ => r,
+            };
+            (r, String::new())
+        } else {
+            (String::new(), "로컬 마켓플레이스라 공유할 수 없음".into())
+        };
+        out.push(PluginInfo { plugin: plugin.into(), marketplace: marketplace.into(), repo, agent: "Codex".into(), note });
+    }
+    out.sort_by(|a, b| a.plugin.cmp(&b.plugin));
+    out
 }
 
 /// 스킬 폴더 이름 목록. 숨김 폴더와 claude.ai 동기화 폴더(`synced`)는 뺀다.
@@ -161,7 +202,9 @@ pub fn inventory_at(home: &Path) -> SkillInventory {
             }
         }
     }
-    SkillInventory { skills: by_name.into_values().collect(), plugins: plugins(home) }
+    let mut all_plugins = plugins(home);
+    all_plugins.extend(codex_plugins(home));
+    SkillInventory { skills: by_name.into_values().collect(), plugins: all_plugins }
 }
 
 #[tauri::command]
@@ -195,6 +238,10 @@ mod tests {
         write(&h.join(".claude/settings.json"), r#"{"enabledPlugins":{"cloudflare@cf-market":true,"off@m":false}}"#);
         write(&h.join(".claude/plugins/known_marketplaces.json"), r#"{"cf-market":{"source":{"source":"github","repo":"cloudflare/plugins"}}}"#);
 
+        write(
+            &h.join(".codex/config.toml"),
+            "[marketplaces.openai-bundled]\nsource_type = \"local\"\nsource = \"/x\"\n[marketplaces.pony]\nsource_type = \"git\"\nsource = \"https://github.com/acme/pony.git\"\nref = \"main\"\n[marketplaces.mine]\nsource_type = \"local\"\nsource = \"/me\"\n[plugins.\"browser@openai-bundled\"]\nenabled = true\n[plugins.\"pony@pony\"]\nenabled = true\n[plugins.\"x@mine\"]\nenabled = true\n[plugins.\"off@pony\"]\nenabled = false\n",
+        );
         let inv = inventory_at(h);
         let names: Vec<_> = inv.skills.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["basin", "mine"]);
@@ -203,8 +250,10 @@ mod tests {
         assert_eq!(basin.agents, ["공용", "Claude Code"]);
         assert!(matches!(&basin.source, SkillSource::Skills { repo, .. } if repo == "cloudflare/skills"));
         assert!(matches!(inv.skills[1].source, SkillSource::Unknown { .. }));
-        assert_eq!(inv.plugins.len(), 1);
+        assert_eq!(inv.plugins.len(), 3);
         assert_eq!(inv.plugins[0].repo, "cloudflare/plugins");
+        let codex: Vec<_> = inv.plugins.iter().filter(|p| p.agent == "Codex").map(|p| (p.plugin.as_str(), p.repo.as_str(), p.note.is_empty())).collect();
+        assert_eq!(codex, [("pony", "acme/pony@main", true), ("x", "", false)]);
     }
 }
 

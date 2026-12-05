@@ -11,7 +11,11 @@ const inv = {
     { name: "agents-sdk", agents: ["공용"], description: "", source: { kind: "skills" as const, repo: "cloudflare/skills", url: "", hash: "" } },
     { name: "mine", agents: ["Codex"], description: "", source: { kind: "unknown" as const, note: "출처 기록 없음" } },
   ],
-  plugins: [{ plugin: "cf", marketplace: "cf-market", repo: "cloudflare/plugins" }],
+  plugins: [
+    { plugin: "cf", marketplace: "cf-market", repo: "cloudflare/plugins", agent: "Claude Code" as const, note: "" },
+    { plugin: "pony", marketplace: "pony", repo: "acme/pony@main", agent: "Codex" as const, note: "" },
+    { plugin: "x", marketplace: "mine", repo: "", agent: "Codex" as const, note: "로컬 마켓플레이스라 공유할 수 없음" },
+  ],
 };
 
 describe("install plan", () => {
@@ -20,7 +24,7 @@ describe("install plan", () => {
   it("merges inventory and keeps AI-only skills without a source", () => {
     expect(merged.skills.map((s) => s.name)).toEqual(["basin", "agents-sdk", "mine", "ai-only"]);
     expect(merged.skills[3].source).toMatchObject({ kind: "unknown" });
-    expect(merged.plugins).toHaveLength(1);
+    expect(merged.plugins).toHaveLength(3);
   });
 
   it("keeps the folder hash through redaction", () => {
@@ -36,6 +40,8 @@ describe("install plan", () => {
     );
     expect(plan.unresolved.map((u) => u.name)).toEqual(["mine", "ai-only"]);
     expect(plan.pluginCommands[0].commands).toEqual(["/plugin marketplace add cloudflare/plugins", "/plugin install cf@cf-market"]);
+    expect(plan.pluginCommands[1].commands).toEqual(["codex plugin marketplace add acme/pony@main", "codex plugin add pony@pony"]);
+    expect(plan.pluginCommands[2].commands).toEqual([]);
   });
 
   it("rejects a repo that is not owner/name and quotes odd skill names", () => {
