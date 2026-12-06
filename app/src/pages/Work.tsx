@@ -5,6 +5,7 @@ import {
   getJob,
   listDeliveries,
   listInputs,
+  listInvitations,
   listMyWork,
   listOpenJobs,
   makeOffer,
@@ -71,6 +72,7 @@ function OpenJob({ job, cards, offer, onDone, onBack }: { job: Job; cards: CardR
         <StatusBadge status={job.status} />
       </div>
       <JobMeta job={job} />
+      {job.invited_worker_id && <p className="invite-note">나에게만 보낸 지명 의뢰입니다. 지원하면 의뢰자가 바로 배정할 수 있습니다.</p>}
       <p className="hint">의뢰자 {job.requester}{job.tags.length ? ` · ${job.tags.map((t) => `#${t}`).join(" ")}` : ""}</p>
       <pre className="job-body">{job.description}</pre>
       {job.acceptance && <div className="job-section"><div className="job-section-title">완료 조건</div><pre className="job-body">{job.acceptance}</pre></div>}
@@ -369,6 +371,7 @@ function MyJob({ jobId, onBack }: { jobId: string; onBack: () => void }) {
 export function Work({ signedIn, onLogin }: { signedIn: boolean; onLogin: () => void }) {
   const [tab, setTab] = useState<"open" | "mine">("open");
   const [open, setOpen] = useState<Job[] | null>(null);
+  const [invited, setInvited] = useState<Job[]>([]);
   const [mine, setMine] = useState<Job[] | null>(null);
   const [offers, setOffers] = useState<Map<string, Offer>>(new Map());
   const [cards, setCards] = useState<CardRow[]>([]);
@@ -377,6 +380,7 @@ export function Work({ signedIn, onLogin }: { signedIn: boolean; onLogin: () => 
 
   const load = () => {
     listOpenJobs().then(setOpen, (e) => setError(String(e)));
+    listInvitations().then(setInvited, () => setInvited([]));
     listMyWork().then(setMine, (e) => setError(String(e)));
     myOffers().then(setOffers, () => {});
     listMine().then(setCards, () => {});
@@ -386,14 +390,14 @@ export function Work({ signedIn, onLogin }: { signedIn: boolean; onLogin: () => 
   }, [signedIn, sel]);
 
   const sorted = useMemo(() => [...(open ?? [])].sort((a, b) => matchScore(b, cards) - matchScore(a, cards)), [open, cards]);
-  const selected = sel ? (open ?? []).find((j) => j.id === sel) : undefined;
+  const selected = sel ? [...invited, ...(open ?? [])].find((j) => j.id === sel) : undefined;
 
   return (
     <div className="page">
       <PageHeader title="일감">
         {signedIn && !sel && (
           <div style={{ width: 220 }}>
-            <Segmented value={tab} onChange={setTab} options={[{ value: "open", label: "열린 의뢰" }, { value: "mine", label: `내 작업${mine?.length ? ` ${mine.length}` : ""}` }]} />
+            <Segmented value={tab} onChange={setTab} options={[{ value: "open", label: `열린 의뢰${invited.length ? ` ${invited.length}` : ""}` }, { value: "mine", label: `내 작업${mine?.length ? ` ${mine.length}` : ""}` }]} />
           </div>
         )}
       </PageHeader>
@@ -409,8 +413,30 @@ export function Work({ signedIn, onLogin }: { signedIn: boolean; onLogin: () => 
             {error && <p className="msg msg-error">{error}</p>}
             {tab === "open" && (
               <>
+                {invited.length > 0 && (
+                  <>
+                    <div className="list-heading">나에게 온 의뢰</div>
+                    <ul className="list list-invited">
+                      {invited.map((j) => {
+                        const o = offers.get(j.id);
+                        return (
+                          <li key={j.id} className="list-row">
+                            <button className="list-main" onClick={() => setSel(j.id)}>
+                              <span className="list-title">{j.title}</span>
+                              <span className="list-sub">
+                                {j.kind === "repo" ? "저장소" : "파일"} · {won(j.budget_krw)} · {j.requester}
+                              </span>
+                            </button>
+                            <span className="badge badge-accent">{o ? "지원함" : "지명"}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <div className="list-heading">모두에게 열린 의뢰</div>
+                  </>
+                )}
                 {open === null && <div className="loading-line"><Spinner /> 불러오는 중</div>}
-                {open?.length === 0 && <Empty icon={Briefcase} title="열린 의뢰가 없습니다">새 의뢰가 올라오면 여기에 나옵니다.</Empty>}
+                {open?.length === 0 && !invited.length && <Empty icon={Briefcase} title="열린 의뢰가 없습니다">새 의뢰가 올라오면 여기에 나옵니다.</Empty>}
                 <ul className="list">
                   {sorted.map((j) => {
                     const score = matchScore(j, cards);

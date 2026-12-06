@@ -4,7 +4,7 @@ import { listPublic, type CardRow } from "../../../app/src/lib/api";
 import { useT } from "../i18n";
 import { Link } from "../router";
 
-export function ExplorePage() {
+export function ExplorePage({ inShell = false }: { inShell?: boolean }) {
   const t = useT();
   const [q, setQ] = useState("");
   const [cards, setCards] = useState<CardRow[] | null>(null);
@@ -53,7 +53,7 @@ export function ExplorePage() {
             const ade = p.ade.find((a) => a.primary) ?? p.ade[0];
             const author = c.author || t("explore.anon");
             return (
-              <Link key={c.id} href={`/c/${c.id}`} className="ax-env-tile">
+              <Link key={c.id} href={inShell ? `/dashboard/cards/${c.id}` : `/c/${c.id}`} className="ax-env-tile">
                 <span className="ax-env-author">
                   <span className="ax-user-dot" aria-hidden>{[...author][0].toUpperCase()}</span>
                   {author}

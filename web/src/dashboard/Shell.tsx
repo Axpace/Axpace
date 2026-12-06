@@ -13,14 +13,29 @@ const ITEMS: Item[] = [
   { href: "/dashboard", label: "dash.home", icon: Home, active: (r) => r.page === "dashboard" },
   { href: "/dashboard/cards", label: "dash.cards", icon: IdCard, active: (r) => r.page === "my-cards" },
   { href: "/dashboard/profile", label: "dash.profile", icon: UserRound, active: (r) => r.page === "my-profile" },
-  { href: "/dashboard/requests", label: "dash.requests", icon: FolderGit2, active: (r) => r.page === "my-requests" || r.page === "job-new" || r.page === "my-job" },
+  {
+    href: "/dashboard/requests",
+    label: "dash.requests",
+    icon: FolderGit2,
+    active: (r) => r.page === "my-requests" || r.page === "job-new" || (r.page === "my-job" && new URLSearchParams(location.search).get("from") !== "browse"),
+  },
   { href: "/dashboard/work", label: "dash.work", icon: Briefcase, active: (r) => r.page === "my-work" },
 ];
 
-/** 공개 페이지로 나가는 링크 */
+/** 대시보드 안에서 작업환경·외주를 둘러보는 메뉴 */
 const BROWSE: Item[] = [
-  { href: "/explore", label: "nav.explore", icon: Compass, active: () => false },
-  { href: "/jobs", label: "nav.jobs", icon: Store, active: () => false },
+  {
+    href: "/dashboard/explore",
+    label: "nav.explore",
+    icon: Compass,
+    active: (r) => r.page === "dash-explore" || r.page === "dash-card",
+  },
+  {
+    href: "/dashboard/jobs",
+    label: "nav.jobs",
+    icon: Store,
+    active: (r) => r.page === "dash-jobs" || r.page === "dash-worker" || (r.page === "my-job" && new URLSearchParams(location.search).get("from") === "browse"),
+  },
 ];
 
 /** 로그인 후 쓰는 화면들(대시보드·작업환경·외주)의 틀. Supabase 대시보드처럼 왼쪽 사이드바 + 위쪽 바. */
@@ -42,23 +57,25 @@ export function Shell({ route, theme, title, actions, children }: {
           <AxpaceMark size={22} theme={theme} />
           <span>Axpace</span>
         </Link>
-        <nav className="dx-nav">
-          {ITEMS.map((it) => (
-            <Link key={it.href} href={it.href} className={it.active(route) ? "dx-item on" : "dx-item"}>
-              <it.icon size={16} strokeWidth={1.9} aria-hidden />
-              <span>{t(it.label)}</span>
-            </Link>
-          ))}
-        </nav>
-        <div className="dx-nav-label">{t("dash.browse")}</div>
-        <nav className="dx-nav">
-          {BROWSE.map((it) => (
-            <Link key={it.href} href={it.href} className="dx-item">
-              <it.icon size={16} strokeWidth={1.9} aria-hidden />
-              <span>{t(it.label)}</span>
-            </Link>
-          ))}
-        </nav>
+        <div className="dx-navs">
+          <nav className="dx-nav">
+            {ITEMS.map((it) => (
+              <Link key={it.href} href={it.href} className={it.active(route) ? "dx-item on" : "dx-item"}>
+                <it.icon size={16} strokeWidth={1.9} aria-hidden />
+                <span>{t(it.label)}</span>
+              </Link>
+            ))}
+          </nav>
+          <div className="dx-nav-label">{t("dash.browse")}</div>
+          <nav className="dx-nav">
+            {BROWSE.map((it) => (
+              <Link key={it.href} href={it.href} className={it.active(route) ? "dx-item on" : "dx-item"}>
+                <it.icon size={16} strokeWidth={1.9} aria-hidden />
+                <span>{t(it.label)}</span>
+              </Link>
+            ))}
+          </nav>
+        </div>
         <div className="dx-side-foot">
           {ready &&
             (session ? (

@@ -8,8 +8,8 @@ import { useSession } from "../lib/session";
 import "../card/card-shared.css";
 import "../card/card-page.css";
 
-/** 작업자 프로필 (공개). 의뢰하기는 로그인 후. */
-export function WorkerPage({ id }: { id: string }) {
+/** 작업자 프로필. 의뢰하기는 로그인 후. */
+export function WorkerPage({ id, inShell = false }: { id: string; inShell?: boolean }) {
   const t = useT();
   const { locale } = useLocale();
   const { session } = useSession();
@@ -25,7 +25,7 @@ export function WorkerPage({ id }: { id: string }) {
   return (
     <section className="ax-page-section">
       <div className="ax-container ax-narrow">
-        <Link href="/jobs?tab=workers" className="ax-back"><ArrowLeft size={14} /> {t("workers.back")}</Link>
+        <Link href={inShell ? "/dashboard/jobs?tab=workers" : "/jobs?tab=workers"} className="ax-back"><ArrowLeft size={14} /> {t("workers.back")}</Link>
         {w === undefined && <p className="ax-muted">{t("explore.loading")}</p>}
         {w === null && <div className="ax-empty"><p>{t("workers.missing")}</p></div>}
         {w && (

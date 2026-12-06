@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ArrowLeft } from "lucide-react";
 // 앱과 같은 코드로 카드와 세팅 프롬프트를 그린다 (app/src 에서 가져옴).
 import { EnvCardView } from "../../../app/src/a2ui/EnvCardView";
 import { InstallPanel } from "../../../app/src/components/InstallPanel";
@@ -32,7 +33,7 @@ type State =
   | { kind: "error"; message: string }
   | { kind: "ok"; card: Row; profile: Profile; author?: string; bundle: BundleSummary | null };
 
-export function CardPage({ id }: { id: string }) {
+export function CardPage({ id, inShell = false }: { id: string; inShell?: boolean }) {
   const t = useT();
   const { locale } = useLocale();
   const [state, setState] = useState<State>({ kind: "loading" });
@@ -60,7 +61,14 @@ export function CardPage({ id }: { id: string }) {
   };
 
   return (
-    <div className="cv">
+    <div className={inShell ? "cv cv-in-shell" : "cv"}>
+      {inShell && (
+        <div className="cv-shell-head">
+          <Link href="/dashboard/explore" className="ax-back">
+            <ArrowLeft size={14} /> {t("nav.explore")}
+          </Link>
+        </div>
+      )}
       {state.kind === "ok" && (
         <div className="cv-bar">
           <div className="segmented cv-tabs" role="tablist">
@@ -79,7 +87,7 @@ export function CardPage({ id }: { id: string }) {
         {state.kind === "missing" && (
           <div className="cv-empty">
             <div className="cv-empty-title">{t("card.missing")}</div>
-            <Link href="/">{t("card.back")}</Link>
+            <Link href={inShell ? "/dashboard/explore" : "/"}>{inShell ? t("nav.explore") : t("card.back")}</Link>
           </div>
         )}
         {state.kind === "error" && <p className="cv-note">{t("card.error")} {state.message}</p>}

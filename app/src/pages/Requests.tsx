@@ -239,6 +239,7 @@ function RequestDetail({ jobId, onBack, onOpenCard }: { jobId: string; onBack: (
         <StatusBadge status={job.status} />
       </div>
       <JobMeta job={job} />
+      {job.invited_worker_id && <p className="invite-note">{job.invited}님에게만 보낸 지명 의뢰입니다.</p>}
       {job.kind === "repo" && <p className="job-repo"><FolderGit2 size={14} aria-hidden /> <code>{job.repo_url}</code>{job.base_branch && <> · {job.base_branch}</>}</p>}
       <pre className="job-body">{job.description}</pre>
       {job.acceptance && (
@@ -342,7 +343,7 @@ export function Requests({ signedIn, onLogin, onOpenCard }: { signedIn: boolean;
                 <li key={j.id} className="list-row">
                   <button className="list-main" onClick={() => setMode(j.id)}>
                     <span className="list-title">{j.title}</span>
-                    <span className="list-sub">{j.kind === "repo" ? "저장소" : "파일"} · {won(j.budget_krw)}{j.worker ? ` · ${j.worker}` : ""}</span>
+                    <span className="list-sub">{j.kind === "repo" ? "저장소" : "파일"} · {won(j.budget_krw)}{j.worker ? ` · ${j.worker}` : j.invited ? ` · ${j.invited}님에게 지명` : ""}</span>
                   </button>
                   <StatusBadge status={j.status} />
                 </li>
