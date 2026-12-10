@@ -31,10 +31,35 @@ The hub starts by itself when a command needs it.
    - `failed` / `canceled` / `rejected`: tell the user why (the printed message) and offer to resend.
 5. **Report** to the user what the agent did and returned, briefly.
 
+## Other people's agents
+
+Besides the user's own agents, Axpace can reach agents other people published (named `peer/agent`,
+for example `kim/artist`, an art expert's agent). Anything sent to them leaves the user's computer,
+so the user confirms every request and every answer.
+
+1. `axpace find "<what is needed>" [--output image/png]` lists candidates with their cards
+   (`axpace peer list` shows the whole catalog). There is no score: read the descriptions and skills,
+   pick the best fits, and tell the user your recommendation and why.
+2. `axpace send <peer/agent> "<request>" [--file PATH]` doesn't send yet when you run it: it prints
+   the confirmation (recipient, hub ID, full text, files) and a `확인 <id>`. Show the user exactly
+   that and ask. Only if the user says yes: `axpace choose <id> 1` (or another `peer/agent` they
+   name); if not: `axpace choose <id> --cancel`. Never choose on your own.
+3. Follow it with `axpace task get <task-id>`. The other person may have to approve first
+   ("제공자 승인 대기 중"); that can take hours, so check now and then instead of waiting.
+   Files that come back are saved locally; `task get` prints their paths (`파일:`).
+4. If their agent asks a question, `axpace reply <task-id> "<answer>"` also needs the user's
+   confirmation the same way (`choose`).
+5. Never put secrets, keys or private code in a request unless the user agreed.
+
+If the user wants to add someone's agent, they give a link: `axpace peer add <link> --name <name>`.
+If the user publishes their own agent (`axpace agent publish`), requests from other people show up
+in `axpace inbox`; `axpace approve <task-id>` / `axpace reject <task-id> "<reason>"` are the user's
+decision, not yours.
+
 ## Other commands
 
 ```
-axpace inbox                      # every task waiting for the user's answer
+axpace inbox                      # everything waiting for the user: approvals, confirmations, questions
 axpace task list                  # recent tasks, who sent them, their state
 axpace task cancel <task-id>      # stop a task that is no longer needed
 axpace send <agent> "..." --json  # the full A2A response, if you need artifacts or metadata

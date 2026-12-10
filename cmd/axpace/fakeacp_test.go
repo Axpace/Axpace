@@ -7,6 +7,10 @@ package main
 //     itself), then calls the tool through the MCP server the hub put in the session and replies
 //     "[me] <agent>의 답: <result>".
 //   - "ask <text>": asks permission to run a shell command and replies whether it was allowed.
+//   - "draw <name>": writes out/<name>.png in the session folder (what a published agent returns).
+//   - "mcp?": says whether the session has the axpace MCP server.
+//   - "peer <query>": finds another person's agent with find_agents, proposes it with
+//     propose_recipients (the user confirms) and replies with the files it got back.
 //   - anything else: replies "[me] <text>".
 
 import (
@@ -16,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -40,6 +45,7 @@ type fakeACP struct {
 	nextID  int
 	pending map[string]chan json.RawMessage
 	mcp     map[string]json.RawMessage // session → its axpace MCP server entry
+	cwd     map[string]string          // session → its folder
 	nextSes int
 }
 
@@ -49,6 +55,7 @@ func runFakeACP() {
 		out:     json.NewEncoder(os.Stdout),
 		pending: map[string]chan json.RawMessage{},
 		mcp:     map[string]json.RawMessage{},
+		cwd:     map[string]string{},
 	}
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
@@ -102,12 +109,14 @@ func (f *fakeACP) handle(m rpcMsg) {
 		f.respond(m.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": false}})
 	case "session/new":
 		var p struct {
+			Cwd        string            `json:"cwd"`
 			MCPServers []json.RawMessage `json:"mcpServers"`
 		}
 		_ = json.Unmarshal(m.Params, &p)
 		f.mu.Lock()
 		f.nextSes++
 		id := fmt.Sprintf("s%d", f.nextSes)
+		f.cwd[id] = p.Cwd
 		for _, s := range p.MCPServers {
 			var e struct{ Name string }
 			if json.Unmarshal(s, &e) == nil && e.Name == "axpace" {
@@ -127,6 +136,9 @@ func (f *fakeACP) handle(m rpcMsg) {
 		_ = json.Unmarshal(m.Params, &p)
 		var text string
 		for _, b := range p.Prompt {
+			if strings.HasPrefix(b.Text, "[Axpace]") {
+				continue // the hub's note to a published agent
+			}
 			text += b.Text
 		}
 		reply := f.work(p.SessionID, strings.TrimSpace(text))
@@ -172,6 +184,62 @@ func (f *fakeACP) work(session, text string) string {
 			return fmt.Sprintf("[%s] 허락받음: %s", f.name, strings.TrimPrefix(text, "ask "))
 		}
 		return fmt.Sprintf("[%s] 거절됨", f.name)
+	case strings.HasPrefix(text, "draw "):
+		name := strings.TrimPrefix(text, "draw ")
+		f.mu.Lock()
+		dir := f.cwd[session]
+		f.mu.Unlock()
+		if !f.permission(session, "Write out/"+name+".png", "edit") {
+			return fmt.Sprintf("[%s] 쓰기 거절됨", f.name)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "out", name+".png"), []byte("PNG:"+name), 0o600); err != nil {
+			return fmt.Sprintf("[%s] 오류: %v", f.name, err)
+		}
+		return fmt.Sprintf("[%s] %s.png를 그렸습니다", f.name, name)
+	case text == "mcp?":
+		f.mu.Lock()
+		has := f.mcp[session] != nil
+		f.mu.Unlock()
+		if has {
+			return fmt.Sprintf("[%s] axpace 있음", f.name)
+		}
+		return fmt.Sprintf("[%s] axpace 없음", f.name)
+	case strings.HasPrefix(text, "peer "):
+		query := strings.TrimPrefix(text, "peer ")
+		if !f.permission(session, "mcp__axpace__find_agents", "other") {
+			return fmt.Sprintf("[%s] 도구 사용이 거절됨", f.name)
+		}
+		found, err := f.callToolJSON(session, "find_agents", map[string]any{"query": query})
+		if err != nil {
+			return fmt.Sprintf("[%s] 오류: %v", f.name, err)
+		}
+		var c struct {
+			Candidates []struct {
+				Agent string `json:"agent"`
+				Mine  bool   `json:"mine"`
+			} `json:"candidates"`
+		}
+		_ = json.Unmarshal(found, &c)
+		var pick []map[string]any
+		for _, x := range c.Candidates {
+			if !x.Mine {
+				pick = append(pick, map[string]any{"agent": x.Agent, "reason": "카드에 " + query + "가 있음"})
+			}
+		}
+		if len(pick) == 0 {
+			return fmt.Sprintf("[%s] 후보 없음", f.name)
+		}
+		res, err := f.callToolJSON(session, "propose_recipients", map[string]any{"candidates": pick, "text": query, "wait_seconds": 30})
+		if err != nil {
+			return fmt.Sprintf("[%s] 오류: %v", f.name, err)
+		}
+		var out struct {
+			State string   `json:"state"`
+			Files []string `json:"files"`
+			Note  string   `json:"note"`
+		}
+		_ = json.Unmarshal(res, &out)
+		return fmt.Sprintf("[%s] %s %s", f.name, out.State, strings.Join(out.Files, ","))
 	case strings.HasPrefix(text, "@"):
 		to, rest, _ := strings.Cut(text[1:], " ")
 		if !f.permission(session, "mcp__axpace__send_message", "other") {
@@ -186,37 +254,27 @@ func (f *fakeACP) work(session, text string) string {
 	return fmt.Sprintf("[%s] %s", f.name, text)
 }
 
+// callToolJSON calls a tool and returns its structured result.
+func (f *fakeACP) callToolJSON(session, tool string, args map[string]any) (json.RawMessage, error) {
+	res, err := f.rawCall(session, tool, args)
+	if err != nil {
+		return nil, err
+	}
+	if res.IsError {
+		var sb strings.Builder
+		for _, c := range res.Content {
+			if t, ok := c.(*mcp.TextContent); ok {
+				sb.WriteString(t.Text)
+			}
+		}
+		return nil, fmt.Errorf("%s", sb.String())
+	}
+	return json.Marshal(res.StructuredContent)
+}
+
 // callTool runs the session's axpace MCP server the way a real agent would and calls a tool.
 func (f *fakeACP) callTool(session, tool string, args map[string]any) (string, error) {
-	f.mu.Lock()
-	raw := f.mcp[session]
-	f.mu.Unlock()
-	if raw == nil {
-		return "", fmt.Errorf("세션에 axpace MCP 서버가 없습니다")
-	}
-	var srv struct {
-		Command string   `json:"command"`
-		Args    []string `json:"args"`
-		Env     []struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
-		} `json:"env"`
-	}
-	if err := json.Unmarshal(raw, &srv); err != nil {
-		return "", err
-	}
-	cmd := exec.Command(srv.Command, srv.Args...)
-	cmd.Env = os.Environ()
-	for _, e := range srv.Env {
-		cmd.Env = append(cmd.Env, e.Name+"="+e.Value)
-	}
-	ctx := context.Background()
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "fake-acp", Version: "0"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
-	if err != nil {
-		return "", err
-	}
-	defer cs.Close()
-	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+	res, err := f.rawCall(session, tool, args)
 	if err != nil {
 		return "", err
 	}
@@ -236,6 +294,38 @@ func (f *fakeACP) callTool(session, tool string, args map[string]any) (string, e
 		return "", fmt.Errorf("%s %s", out.State, sb.String())
 	}
 	return out.Result, nil
+}
+
+func (f *fakeACP) rawCall(session, tool string, args map[string]any) (*mcp.CallToolResult, error) {
+	f.mu.Lock()
+	raw := f.mcp[session]
+	f.mu.Unlock()
+	if raw == nil {
+		return nil, fmt.Errorf("세션에 axpace MCP 서버가 없습니다")
+	}
+	var srv struct {
+		Command string   `json:"command"`
+		Args    []string `json:"args"`
+		Env     []struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		} `json:"env"`
+	}
+	if err := json.Unmarshal(raw, &srv); err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(srv.Command, srv.Args...)
+	cmd.Env = os.Environ()
+	for _, e := range srv.Env {
+		cmd.Env = append(cmd.Env, e.Name+"="+e.Value)
+	}
+	ctx := context.Background()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "fake-acp", Version: "0"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer cs.Close()
+	return cs.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
 }
 
 func mustJSON(v any) json.RawMessage {

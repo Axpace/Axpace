@@ -169,7 +169,7 @@ func TestCardAndUnknownAgentHeader(t *testing.T) {
 
 func TestUnknownKindRejected(t *testing.T) {
 	_, err := hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Agents: []config.Agent{{Name: "c", Kind: config.KindRemoteA2A}}})
-	if err == nil || !strings.Contains(err.Error(), "4단계") {
+	if err == nil || !strings.Contains(err.Error(), "peer add") {
 		t.Fatalf("err = %v", err)
 	}
 	_, err = hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), AxpaceBin: "axpace", Agents: []config.Agent{{Name: "c", Kind: config.KindLocalACP}}})
