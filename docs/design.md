@@ -324,7 +324,7 @@ internal/config/
 | 2026-12-10 | Axpace 도구 권한 | 에이전트가 Axpace MCP 도구를 쓸 때는 묻지 않는다. 다른 도구는 `allow`/`deny` 규칙 또는 inbox |
 | 2026-12-10 | 허브 상주 | herdr처럼 `serve -d`로 터미널과 분리된 백그라운드 프로세스로 띄운다. 허브가 필요한 명령은 꺼져 있으면 자동으로 켠다. 로그인 시 자동 시작(launchd/systemd)은 나중에 |
 | 2026-12-10 | 에이전트 추가·삭제 | `agent add`/`rm`은 실행 중인 허브에 바로 반영한다 (`/axpace/api/reload`). 빠진 에이전트의 진행 중 작업은 1분 동안 마무리할 시간을 준다 |
-| 2026-12-10 | 내 Claude 앱에서 쓰기 | `axpace mcp`를 `--as` 없이 실행하면 "나"(`local:me`)로서 같은 MCP 도구를 쓴다. Claude Desktop·Claude Code에 연결 도구로 추가하고, `skills/axpace` 스킬이 흐름(질문은 사용자에게 묻고 전달)을 안내한다 |
+| 2026-12-10 | 내 Claude에게 시키기 | 사용자가 대화하는 Claude는 `skills/axpace` 스킬을 보고 CLI(`send --async`, `task get`, `reply`)로 맡긴다. 에이전트의 질문은 사용자에게 묻고 전달한다. "나"로서 쓰는 MCP 연결은 두지 않는다 (사용자 결정) |
 | 2026-12-10 | 허브 재시작 | 태스크와 세션은 `axpace.db`에 남는다. 끝나지 않은 태스크는 다시 시작할 때 `failed`로 표시한다 |
 
 ## 참고

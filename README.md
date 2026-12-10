@@ -33,17 +33,11 @@ axpace task get <task-id>
 - 작업 기록과 대화 세션은 `~/.axpace/axpace.db`(SQLite)에 남아서 허브를 다시 켜도 보입니다. 끝나지 않고 멈춘 작업은 다시 켤 때 실패로 표시됩니다.
 - 다른 ACP 에이전트도 `axpace agent add <이름> --kind local-acp --cmd "<ACP 명령>"`으로 붙일 수 있습니다.
 
-### 내 Claude 앱에서 쓰기 (MCP, 스킬)
+### 내 Claude에게 시키기 (스킬)
 
-평소 대화하는 Claude(데스크톱 앱, herdr 안의 Claude Code 등)에게 "codex한테 리뷰 받아 와"라고 말하면 Claude가 대신 Axpace 에이전트에게 일을 맡기고, 에이전트가 허락을 구하면 나에게 물어본 뒤 답을 전해 줍니다.
+평소 대화하는 Claude(herdr 안의 Claude Code, 데스크톱 앱의 Claude Code 등 명령을 실행할 수 있는 Claude)에게 "codex한테 리뷰 받아 와"라고 말하면, Claude가 `axpace` 명령으로 대신 일을 맡기고, 에이전트가 허락을 구하면 나에게 물어본 뒤 답을 전해 줍니다.
 
-```sh
-claude mcp add axpace -- axpace mcp      # Claude Code에 Axpace 도구 추가
-```
-
-Claude Desktop은 `claude_desktop_config.json`의 `mcpServers`에 `"axpace": {"command": "axpace", "args": ["mcp"]}`를 넣습니다(`axpace`가 PATH에 없으면 전체 경로). `--as` 없이 실행한 `axpace mcp`는 "나"로서 호출하고, 허브가 꺼져 있으면 켭니다.
-
-[skills/axpace/SKILL.md](skills/axpace/SKILL.md)는 언제 누구에게 맡기고 질문을 어떻게 전할지 알려 주는 스킬입니다. Claude Code는 `~/.claude/skills/axpace/`에 복사하고, Claude 앱은 설정의 스킬에서 올리면 됩니다. MCP 도구가 없는 곳에서는 스킬이 CLI(`axpace send --async`, `task get`, `reply`)를 쓰도록 안내합니다.
+[skills/axpace/SKILL.md](skills/axpace/SKILL.md)가 그 방법을 알려 주는 스킬입니다. Claude Code는 `~/.claude/skills/axpace/`에 복사하고, Claude 앱은 설정의 스킬에서 올리면 됩니다. 오래 걸리는 일은 `axpace send --async`로 맡기고 `axpace task get`으로 확인하도록 안내합니다.
 
 ### 연결 구조
 
