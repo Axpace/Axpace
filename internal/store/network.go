@@ -373,6 +373,10 @@ const (
 type Candidate struct {
 	Agent  string `json:"agent"` // peer/agent
 	Reason string `json:"reason,omitempty"`
+	// URL and HubID are set for an agent found in the central directory and not yet in the
+	// catalog: choosing it adds that hub, if it still has this hub ID.
+	URL   string `json:"url,omitempty"`
+	HubID string `json:"hubId,omitempty"`
 }
 
 // Proposal is an outgoing request to another person's agent, waiting for the user to pick the

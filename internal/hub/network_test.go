@@ -38,6 +38,12 @@ type netHub struct {
 
 func startNetHub(t *testing.T, public bool, agents ...config.Agent) *netHub {
 	t.Helper()
+	return startNetHubWith(t, nil, public, agents...)
+}
+
+// startNetHubWith is startNetHub with extra options (directory, hub name).
+func startNetHubWith(t *testing.T, more func(*hub.Options), public bool, agents ...config.Agent) *netHub {
+	t.Helper()
 	dir := t.TempDir()
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	n := &netHub{sock: filepath.Join(dir, "axpace.sock"), db: newDB(t), key: key, dir: dir}
@@ -55,11 +61,15 @@ func startNetHub(t *testing.T, public bool, agents ...config.Agent) *netHub {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.h, err = hub.New(hub.Options{
+	opts := hub.Options{
 		Socket: n.sock, HubID: identity.HubIDOf(key), Key: key, Public: pub, MaxHops: 3, Agents: agents, DB: n.db,
 		WorkDir: filepath.Join(dir, "work"), FilesDir: filepath.Join(dir, "files"),
 		PollMin: 20 * time.Millisecond, PollMax: 100 * time.Millisecond, RefreshEvery: -1,
-	})
+	}
+	if more != nil {
+		more(&opts)
+	}
+	n.h, err = hub.New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,10 +139,11 @@ func TestPeerRequestWithApproval(t *testing.T) {
 		t.Fatalf("peer = %+v (only the published agent, with B's hub ID)", peer)
 	}
 
-	found, err := a.h.Find(ctx, "컨셉 아트", "image/png", "")
+	res, err := a.h.Find(ctx, "컨셉 아트", "image/png", "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	found := res.Candidates
 	if len(found) != 1 || found[0].Agent != "kim/artist" || !found[0].Signed {
 		t.Fatalf("find = %+v", found)
 	}

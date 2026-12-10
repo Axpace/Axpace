@@ -52,7 +52,8 @@ func New(s *Server) *mcp.Server {
 	}, s.listAgents)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "find_agents",
-		Description: "Find agents that could do a task: the user's own agents and agents other people published (named peer/agent). " +
+		Description: "Find agents that could do a task: the user's own agents and agents other people published (named peer/agent), " +
+			"from the user's catalog and from the central directory (people the user has no link with yet). " +
 			"Returns their cards (description, skills, tags, input and output types, the user's earlier ratings). There is no score: " +
 			"read the cards and decide yourself which fit best, then use propose_recipients for other people's agents.",
 	}, s.findAgents)
@@ -210,14 +211,19 @@ func (s *Server) sendMessage(ctx context.Context, _ *mcp.CallToolRequest, in sen
 
 func (s *Server) findAgents(ctx context.Context, _ *mcp.CallToolRequest, in findIn) (*mcp.CallToolResult, findOut, error) {
 	q := url.Values{"q": {in.Query}, "output": {in.Output}, "exclude": {s.Agent}}
-	var c []hub.Candidate
-	if err := hub.Admin(ctx, s.Socket, "/axpace/api/find?"+q.Encode(), &c); err != nil {
+	var res hub.FindResult
+	if err := hub.Admin(ctx, s.Socket, "/axpace/api/find?"+q.Encode(), &res); err != nil {
 		return nil, findOut{}, hubErr(err)
 	}
+	c := res.Candidates
 	note := "Decide which candidates fit best. For the user's own agents (mine) use send_message; for other people's agents " +
-		"(peer/agent) call propose_recipients with your choices in order and a reason each."
+		"(peer/agent, source catalog or directory) call propose_recipients with your choices in order and a reason each. " +
+		"Agents from the directory belong to people the user hasn't connected with yet; the user still confirms before sending."
 	if len(c) == 0 {
-		note = "No candidates. The user can add other people's agents with `axpace peer add <link>`."
+		note = "No candidates. The user can set a directory with `axpace directory use <url>` or add other people's agents with `axpace peer add <link>`."
+	}
+	if res.DirectoryError != "" {
+		note += " (The directory could not be searched: " + res.DirectoryError + ")"
 	}
 	return nil, findOut{Candidates: c, Note: note}, nil
 }

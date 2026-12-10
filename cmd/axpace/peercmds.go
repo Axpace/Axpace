@@ -266,14 +266,18 @@ func newFindCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var c []hub.Candidate
+			var res hub.FindResult
 			q := url.Values{"q": {args[0]}, "output": {output}}
-			if err := e.admin(cmd.Context(), "/axpace/api/find?"+q.Encode(), &c); err != nil {
+			if err := e.admin(cmd.Context(), "/axpace/api/find?"+q.Encode(), &res); err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if res.DirectoryError != "" {
+				fmt.Fprintf(out, "주의: 디렉터리(%s)를 검색하지 못했습니다: %s\n\n", res.Directory, res.DirectoryError)
+			}
+			c := res.Candidates
 			if len(c) == 0 {
-				fmt.Fprintln(out, "후보가 없습니다. 다른 사람의 에이전트는 axpace peer add <링크>로 추가하세요.")
+				fmt.Fprintln(out, "후보가 없습니다. 다른 사람의 에이전트는 axpace directory use <주소>로 디렉터리를 쓰거나 axpace peer add <링크>로 추가하세요.")
 				return nil
 			}
 			for _, x := range c {
@@ -282,6 +286,9 @@ func newFindCmd() *cobra.Command {
 					who = orDash(x.HubID)
 					if !x.Signed {
 						who = "서명 없음"
+					}
+					if x.Source == hub.SourceDirectory {
+						who += ", 디렉터리에서 찾음: " + x.Hub
 					}
 				}
 				fmt.Fprintf(out, "%s  (%s)\n  %s\n", x.Agent, who, oneLine(x.Description, 100))
@@ -343,7 +350,11 @@ func printProposal(w io.Writer, e *env, ctx context.Context, p *store.Proposal) 
 	}
 	fmt.Fprintln(w, "  받는 곳 후보 (추천 순서):")
 	for i, c := range p.Candidates {
-		fmt.Fprintf(w, "    %d. %s  %s\n", i+1, c.Agent, hubOf[c.Agent])
+		where := hubOf[c.Agent]
+		if where == "" && c.URL != "" {
+			where = c.HubID + "  " + c.URL + "  (디렉터리에서 찾음, 고르면 목록에 추가)"
+		}
+		fmt.Fprintf(w, "    %d. %s  %s\n", i+1, c.Agent, where)
 		if c.Reason != "" {
 			fmt.Fprintf(w, "       이유: %s\n", c.Reason)
 		}

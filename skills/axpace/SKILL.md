@@ -38,7 +38,9 @@ for example `kim/artist`, an art expert's agent). Anything sent to them leaves t
 so the user confirms every request and every answer.
 
 1. `axpace find "<what is needed>" [--output image/png]` lists candidates with their cards
-   (`axpace peer list` shows the whole catalog). There is no score: read the descriptions and skills,
+   (`axpace peer list` shows the whole catalog). If the user set a directory (`axpace directory`),
+   it also lists agents of people the user has no link with yet, marked `디렉터리에서 찾음`; you can
+   send to those the same way, and choosing one adds that hub to the catalog. There is no score: read the descriptions and skills,
    pick the best fits, and tell the user your recommendation and why.
 2. `axpace send <peer/agent> "<request>" [--file PATH]` doesn't send yet when you run it: it prints
    the confirmation (recipient, hub ID, full text, files) and a `확인 <id>`. Show the user exactly
@@ -52,6 +54,7 @@ so the user confirms every request and every answer.
 5. Never put secrets, keys or private code in a request unless the user agreed.
 
 If the user wants to add someone's agent, they give a link: `axpace peer add <link> --name <name>`.
+To find agents without links, the user picks a directory: `axpace directory use <url>`.
 If the user publishes their own agent (`axpace agent publish`), requests from other people show up
 in `axpace inbox`; `axpace approve <task-id>` / `axpace reject <task-id> "<reason>"` are the user's
 decision, not yours.

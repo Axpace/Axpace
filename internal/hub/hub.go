@@ -60,9 +60,9 @@ type Options struct {
 	LogDir string
 	// OnShutdown is called when `axpace stop` asks the hub to stop. Nil disables the request.
 	OnShutdown func()
-	// Reload returns the current agent list (from config.yaml) when the CLI asks the hub to pick up
-	// added or removed agents. Nil disables the request.
-	Reload func() ([]config.Agent, error)
+	// Reload returns the current config.yaml when the CLI asks the hub to pick up added or removed
+	// agents (and directory changes). Nil disables the request.
+	Reload func() (*config.Config, error)
 	Logger *slog.Logger
 
 	// --- peer network (step 4) ---
@@ -81,6 +81,10 @@ type Options struct {
 	PollMin, PollMax time.Duration
 	// RefreshEvery is how often the catalog is refreshed (default 6 h, negative: never).
 	RefreshEvery time.Duration
+	// Directory is the central directory to list published agents in and to search (optional).
+	Directory config.Directory
+	// RegisterEvery is how often the directory listing is renewed (default 6 h).
+	RegisterEvery time.Duration
 	// Now is the clock (tests).
 	Now func() time.Time
 }
@@ -104,6 +108,7 @@ type Hub struct {
 	tokens *replayCache
 	usedMu sync.Mutex
 	used   map[string]bool // proposals already spent on a request
+	dir    *dirState
 }
 
 type agent struct {
@@ -158,6 +163,7 @@ func New(opts Options) (*Hub, error) {
 		gate:   newGateState(),
 		tokens: newReplayCache(),
 		used:   map[string]bool{},
+		dir:    newDirState(opts.Directory),
 	}
 	for _, ac := range opts.Agents {
 		if _, dup := h.agents[ac.Name]; dup {
@@ -354,6 +360,7 @@ func (h *Hub) SetAgents(list []config.Agent) Changes {
 	sort.Strings(ch.Updated)
 	if len(ch.Added)+len(ch.Removed)+len(ch.Updated) > 0 {
 		h.log.Info("에이전트 목록을 다시 읽었습니다", "added", ch.Added, "removed", ch.Removed, "updated", ch.Updated)
+		h.kickDirectory()
 	}
 	return ch
 }
@@ -776,12 +783,14 @@ func (h *Hub) handleReload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "이 허브는 목록 다시 읽기를 지원하지 않습니다"})
 		return
 	}
-	list, err := h.opts.Reload()
+	c, err := h.opts.Reload()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, h.SetAgents(list))
+	ch := h.SetAgents(c.Agents)
+	h.SetDirectory(c.Directory)
+	writeJSON(w, http.StatusOK, ch)
 }
 
 func (h *Hub) handleTasks(w http.ResponseWriter, r *http.Request) {
