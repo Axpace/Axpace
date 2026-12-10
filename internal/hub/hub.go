@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,6 +58,9 @@ type Options struct {
 	LogDir string
 	// OnShutdown is called when `axpace stop` asks the hub to stop. Nil disables the request.
 	OnShutdown func()
+	// Reload returns the current agent list (from config.yaml) when the CLI asks the hub to pick up
+	// added or removed agents. Nil disables the request.
+	Reload func() ([]config.Agent, error)
 	Logger     *slog.Logger
 }
 
@@ -63,8 +68,10 @@ type Options struct {
 type Hub struct {
 	opts   Options
 	log    *slog.Logger
+	mux *http.ServeMux
+
+	amu    sync.RWMutex
 	agents map[string]*agent
-	mux    *http.ServeMux
 
 	mu    sync.Mutex
 	turns map[turnKey]turn // what each agent is working on, per conversation
@@ -75,6 +82,8 @@ type agent struct {
 	card  *a2a.AgentCard
 	store taskstore.Store
 	exec  a2asrv.AgentExecutor
+	cardH http.Handler // the agent's card
+	restH http.Handler // the agent's A2A endpoint, under /a/{name}/
 }
 
 type turnKey struct{ agent, contextID string }
@@ -106,25 +115,32 @@ func New(opts Options) (*Hub, error) {
 		turns:  map[turnKey]turn{},
 	}
 	for _, ac := range opts.Agents {
-		if err := h.mount(ac); err != nil {
+		if _, dup := h.agents[ac.Name]; dup {
+			h.Close(context.Background())
+			return nil, fmt.Errorf("에이전트 %s: 이름이 중복됩니다", ac.Name)
+		}
+		a, err := h.build(ac)
+		if err != nil {
 			h.Close(context.Background())
 			return nil, fmt.Errorf("에이전트 %s: %w", ac.Name, err)
 		}
+		h.agents[ac.Name] = a
 	}
+	// Agents come and go while the hub runs, so /a/ is routed by hand instead of per-agent patterns.
+	h.mux.HandleFunc("/a/", h.routeAgent)
 	h.mux.HandleFunc("GET /axpace/api/hub", h.handleHub)
 	h.mux.HandleFunc("GET /axpace/api/agents", h.handleAgents)
 	h.mux.HandleFunc("GET /axpace/api/tasks", h.handleTasks)
 	h.mux.HandleFunc("GET /axpace/api/tasks/{id}", h.handleTask)
 	h.mux.HandleFunc("POST /axpace/api/shutdown", h.handleShutdown)
+	h.mux.HandleFunc("POST /axpace/api/reload", h.handleReload)
 	return h, nil
 }
 
-func (h *Hub) mount(ac config.Agent) error {
+// build creates an agent's executor, card and handlers.
+func (h *Hub) build(ac config.Agent) (*agent, error) {
 	if err := config.ValidateName(ac.Name); err != nil {
-		return err
-	}
-	if _, dup := h.agents[ac.Name]; dup {
-		return errors.New("이름이 중복됩니다")
+		return nil, err
 	}
 	ts := h.opts.DB.Tasks(ac.Name)
 	exec, err := executor.New(ac, executor.Deps{
@@ -138,7 +154,7 @@ func (h *Hub) mount(ac config.Agent) error {
 		Logger:    h.log.With("agent", ac.Name),
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	url := h.AgentURL(ac.Name)
 	desc := ac.Description
@@ -173,11 +189,107 @@ func (h *Hub) mount(ac config.Agent) error {
 	// The card is served at the agent URL itself (what agentcard.Resolver fetches for a URL with a path)
 	// and at the usual well-known path under it.
 	cardHandler := a2asrv.NewAgentCardHandler(cardForListener(card, ac.Name))
-	h.mux.Handle(prefix, cardHandler)
-	h.mux.Handle(prefix+a2asrv.WellKnownAgentCardPath, cardHandler)
-	h.mux.Handle(prefix+"/", h.authenticate(rest))
+	return &agent{cfg: ac, card: card, store: ts, exec: exec, cardH: cardHandler, restH: h.authenticate(rest)}, nil
+}
 
-	h.agents[ac.Name] = &agent{cfg: ac, card: card, store: ts, exec: exec}
+// routeAgent serves /a/{name} (card), /a/{name}/.well-known/agent-card.json (card) and /a/{name}/... (A2A).
+func (h *Hub) routeAgent(w http.ResponseWriter, r *http.Request) {
+	name, tail, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/a/"), "/")
+	a, ok := h.agent(name)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case tail == "" && !strings.HasSuffix(r.URL.Path, "/"), "/"+tail == a2asrv.WellKnownAgentCardPath:
+		a.cardH.ServeHTTP(w, r)
+	default:
+		a.restH.ServeHTTP(w, r)
+	}
+}
+
+func (h *Hub) agent(name string) (*agent, bool) {
+	h.amu.RLock()
+	defer h.amu.RUnlock()
+	a, ok := h.agents[name]
+	return a, ok
+}
+
+// Changes reports what SetAgents did.
+type Changes struct {
+	Added   []string          `json:"added"`
+	Removed []string          `json:"removed"`
+	Updated []string          `json:"updated"`
+	Failed  map[string]string `json:"failed,omitempty"`
+}
+
+// SetAgents makes the hub serve exactly these agents without restarting: new ones start serving,
+// missing ones stop (their running tasks get a minute to finish), changed ones are rebuilt.
+// An agent that fails to build is reported in Failed and left as it was.
+func (h *Hub) SetAgents(list []config.Agent) Changes {
+	ch := Changes{Added: []string{}, Removed: []string{}, Updated: []string{}}
+	want := map[string]config.Agent{}
+	for _, ac := range list {
+		want[ac.Name] = ac
+	}
+	var retired []*agent
+	fail := func(name string, err error) {
+		if ch.Failed == nil {
+			ch.Failed = map[string]string{}
+		}
+		ch.Failed[name] = err.Error()
+	}
+
+	h.amu.Lock()
+	for name, a := range h.agents {
+		if _, ok := want[name]; !ok {
+			delete(h.agents, name)
+			retired = append(retired, a)
+			ch.Removed = append(ch.Removed, name)
+		}
+	}
+	for _, ac := range list {
+		old, exists := h.agents[ac.Name]
+		if exists && reflect.DeepEqual(old.cfg, ac) {
+			continue
+		}
+		a, err := h.build(ac)
+		if err != nil {
+			fail(ac.Name, err)
+			continue
+		}
+		h.agents[ac.Name] = a
+		if exists {
+			retired = append(retired, old)
+			ch.Updated = append(ch.Updated, ac.Name)
+		} else {
+			ch.Added = append(ch.Added, ac.Name)
+		}
+	}
+	h.amu.Unlock()
+
+	for _, a := range retired {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if err := shutdownExec(ctx, a.exec); err != nil {
+				h.log.Warn("에이전트 정리 실패", "agent", a.cfg.Name, "err", err)
+			}
+		}()
+	}
+	sort.Strings(ch.Added)
+	sort.Strings(ch.Removed)
+	sort.Strings(ch.Updated)
+	if len(ch.Added)+len(ch.Removed)+len(ch.Updated) > 0 {
+		h.log.Info("에이전트 목록을 다시 읽었습니다", "added", ch.Added, "removed", ch.Removed, "updated", ch.Updated)
+	}
+	return ch
+}
+
+func shutdownExec(ctx context.Context, e a2asrv.AgentExecutor) error {
+	if s, ok := e.(interface{ Shutdown(context.Context) error }); ok {
+		return s.Shutdown(ctx)
+	}
 	return nil
 }
 
@@ -230,11 +342,11 @@ func (h *Hub) abandoned(st taskstore.Store) func(context.Context, *a2a.TaskStatu
 
 // Close stops local agent processes, waiting up to ctx for running tasks.
 func (h *Hub) Close(ctx context.Context) error {
+	h.amu.RLock()
+	defer h.amu.RUnlock()
 	var errs []error
 	for _, a := range h.agents {
-		if s, ok := a.exec.(interface{ Shutdown(context.Context) error }); ok {
-			errs = append(errs, s.Shutdown(ctx))
-		}
+		errs = append(errs, shutdownExec(ctx, a.exec))
 	}
 	return errors.Join(errs...)
 }
@@ -274,10 +386,10 @@ func serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
 
 // Send implements executor.Caller: agent `from` sends msg to agent `to` through the hub's A2A endpoint.
 func (h *Hub) Send(ctx context.Context, from, to string, msg *a2a.Message) (a2a.SendMessageResult, error) {
-	if _, ok := h.agents[from]; !ok {
+	if _, ok := h.agent(from); !ok {
 		return nil, fmt.Errorf("알 수 없는 발신 에이전트 %q", from)
 	}
-	if _, ok := h.agents[to]; !ok {
+	if _, ok := h.agent(to); !ok {
 		return nil, fmt.Errorf("이 허브에 %q 에이전트가 없습니다", to)
 	}
 	client, err := NewClient(ctx, h.opts.Socket, to, Identity{Agent: from})
@@ -352,7 +464,7 @@ func (h *Hub) identify(r *http.Request) (caller, error) {
 	if name == "" {
 		return caller{who: UserMe}, nil
 	}
-	if _, ok := h.agents[name]; !ok {
+	if _, ok := h.agent(name); !ok {
 		return caller{}, fmt.Errorf("알 수 없는 에이전트 %q", name)
 	}
 	return caller{who: agentPrefix + name, agent: name, context: r.Header.Get(ContextHeader)}, nil
@@ -432,6 +544,8 @@ type HubInfo struct {
 }
 
 func (h *Hub) names() []string {
+	h.amu.RLock()
+	defer h.amu.RUnlock()
 	names := make([]string, 0, len(h.agents))
 	for n := range h.agents {
 		names = append(names, n)
@@ -447,7 +561,10 @@ func (h *Hub) handleHub(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) handleAgents(w http.ResponseWriter, r *http.Request) {
 	out := []AgentInfo{}
 	for _, n := range h.names() {
-		a := h.agents[n]
+		a, ok := h.agent(n)
+		if !ok {
+			continue
+		}
 		out = append(out, AgentInfo{Name: n, Kind: a.cfg.Kind, Description: a.card.Description, URL: h.AgentURL(n)})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -461,6 +578,19 @@ func (h *Hub) handleShutdown(w http.ResponseWriter, r *http.Request) {
 	h.log.Info("종료 요청을 받았습니다")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "stopping"})
 	go h.opts.OnShutdown()
+}
+
+func (h *Hub) handleReload(w http.ResponseWriter, r *http.Request) {
+	if h.opts.Reload == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "이 허브는 목록 다시 읽기를 지원하지 않습니다"})
+		return
+	}
+	list, err := h.opts.Reload()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, h.SetAgents(list))
 }
 
 func (h *Hub) handleTasks(w http.ResponseWriter, r *http.Request) {

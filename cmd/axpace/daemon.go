@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -144,7 +145,7 @@ func newStopCmd() *cobra.Command {
 func newRestartCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "restart",
-		Short: "허브를 껐다가 백그라운드로 다시 켜기 (에이전트 추가·삭제 반영)",
+		Short: "허브를 껐다가 백그라운드로 다시 켜기",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			e, err := loadEnv()
@@ -195,4 +196,40 @@ func splitLines(s string) []string {
 		out = append(out, s[start:])
 	}
 	return out
+}
+
+// reloadHub tells a running hub to pick up the agents in config.yaml, like herdr shows a new pane
+// right away. A stopped hub reads the file when it starts, so there is nothing to do.
+func (e *env) reloadHub(ctx context.Context, out io.Writer) error {
+	if !e.hubRunning(ctx) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, hub.InternalBase+"/axpace/api/reload", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := hub.SocketHTTPClient(e.socket).Do(req)
+	if err != nil {
+		return hubDown(err)
+	}
+	defer resp.Body.Close()
+	var ch hub.Changes
+	if resp.StatusCode != http.StatusOK {
+		var m struct{ Error string }
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return fmt.Errorf("허브가 목록을 다시 읽지 못했습니다: %s %s (axpace restart로 다시 켜 보세요)", resp.Status, m.Error)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&ch); err != nil {
+		return err
+	}
+	fmt.Fprintln(out, "실행 중인 허브에 바로 반영했습니다.")
+	for name, msg := range ch.Failed {
+		fmt.Fprintf(out, "  %s: 시작하지 못했습니다: %s\n", name, msg)
+	}
+	if len(ch.Failed) > 0 {
+		return errors.New("일부 에이전트를 반영하지 못했습니다")
+	}
+	return nil
 }

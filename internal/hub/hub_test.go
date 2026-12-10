@@ -217,3 +217,45 @@ func TestShutdownRequest(t *testing.T) {
 		t.Fatal("OnShutdown not called")
 	}
 }
+
+// Agents added or removed while the hub runs are served or gone right away, without a restart.
+func TestSetAgentsWhileRunning(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "axpace.sock")
+	ln, err := hub.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := hub.New(hub.Options{Socket: sock, DB: newDB(t), Agents: []config.Agent{echo("alpha")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = h.Serve(ctx, ln) }()
+
+	ch := h.SetAgents([]config.Agent{echo("alpha"), echo("beta")})
+	if len(ch.Added) != 1 || ch.Added[0] != "beta" || len(ch.Removed) != 0 || len(ch.Updated) != 0 {
+		t.Fatalf("changes = %+v", ch)
+	}
+	if got := executor.ResultText(send(t, sock, "alpha", "@beta 안녕")); got != "[alpha] beta의 답: [beta] 안녕" {
+		t.Fatalf("reply = %q", got)
+	}
+
+	ch = h.SetAgents([]config.Agent{echo("beta")})
+	if len(ch.Removed) != 1 || ch.Removed[0] != "alpha" {
+		t.Fatalf("changes = %+v", ch)
+	}
+	resp, err := hub.SocketHTTPClient(sock).Get(hub.InternalBase + "/a/alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("removed agent card status = %d", resp.StatusCode)
+	}
+
+	ch = h.SetAgents([]config.Agent{{Name: "beta", Kind: config.KindEcho, Description: "바뀜"}, {Name: "bad", Kind: config.KindRemoteA2A}})
+	if len(ch.Updated) != 1 || ch.Failed["bad"] == "" {
+		t.Fatalf("changes = %+v", ch)
+	}
+}

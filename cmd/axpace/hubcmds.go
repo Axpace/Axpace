@@ -142,7 +142,14 @@ func newServeCmd() *cobra.Command {
 			// The terminal closing (SIGHUP) doesn't stop a hub started with -d; it has no terminal.
 			h, err := hub.New(hub.Options{
 				OnShutdown: stop,
-				Socket:     e.socket, HubID: hubID,
+				Reload: func() ([]config.Agent, error) {
+					c, err := config.Load(e.home)
+					if err != nil {
+						return nil, err
+					}
+					return c.Agents, nil
+				},
+				Socket: e.socket, HubID: hubID,
 				MaxHops: e.cfg.MaxHops, Agents: e.cfg.Agents,
 				DB: db, AxpaceBin: bin, LogDir: filepath.Join(e.home, config.LogDir),
 				Logger: logger,
