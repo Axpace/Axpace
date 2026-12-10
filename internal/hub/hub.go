@@ -61,14 +61,14 @@ type Options struct {
 	// Reload returns the current agent list (from config.yaml) when the CLI asks the hub to pick up
 	// added or removed agents. Nil disables the request.
 	Reload func() ([]config.Agent, error)
-	Logger     *slog.Logger
+	Logger *slog.Logger
 }
 
 // Hub hosts the user's agents.
 type Hub struct {
-	opts   Options
-	log    *slog.Logger
-	mux *http.ServeMux
+	opts Options
+	log  *slog.Logger
+	mux  *http.ServeMux
 
 	amu    sync.RWMutex
 	agents map[string]*agent
