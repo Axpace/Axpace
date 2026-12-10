@@ -136,7 +136,7 @@ func (h *Hub) mount(ac config.Agent) error {
 	rest := http.StripPrefix(prefix, a2asrv.NewRESTHandler(rh))
 	// The card is served at the agent URL itself (what agentcard.Resolver fetches for a URL with a path)
 	// and at the usual well-known path under it.
-	cardHandler := a2asrv.NewStaticAgentCardHandler(card)
+	cardHandler := a2asrv.NewAgentCardHandler(cardForListener(card, ac.Name))
 	h.mux.Handle(prefix, cardHandler)
 	h.mux.Handle(prefix+a2asrv.WellKnownAgentCardPath, cardHandler)
 	h.mux.Handle(prefix+"/", h.authenticate(rest))
@@ -153,9 +153,18 @@ func (h *Hub) AgentURL(name string) string {
 // Handler returns the hub's HTTP handler.
 func (h *Hub) Handler() http.Handler { return h.mux }
 
-// Serve runs the hub on ln until ctx is canceled.
+// Serve runs the hub on the Unix socket listener ln until ctx is canceled.
 func (h *Hub) Serve(ctx context.Context, ln net.Listener) error {
-	srv := &http.Server{Handler: h.mux, ReadHeaderTimeout: 10 * time.Second}
+	return serve(ctx, ln, h.mux)
+}
+
+// ServeTCP runs the optional loopback TCP listener, which requires "Authorization: Bearer <token>".
+func (h *Hub) ServeTCP(ctx context.Context, ln net.Listener, token string) error {
+	return serve(ctx, ln, h.TCPHandler(token))
+}
+
+func serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
