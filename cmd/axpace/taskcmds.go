@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -26,17 +25,18 @@ func newSendCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "send <에이전트> <메시지>",
 		Short: "내 에이전트에게 메시지 보내기",
-		Example: `  axpace send alpha "안녕"
+		Example: `  axpace send claude "README를 읽고 요약해줘"
+  axpace send claude "codex에게 테스트를 맡기고 결과를 알려줘"
   axpace send alpha "@beta 안녕"   # echo 에이전트 alpha가 beta에게 전달`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			e, err := loadEnv()
+			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
-			client, err := hub.NewClient(ctx, e.socket, args[0], "")
+			client, err := hub.NewClient(ctx, e.socket, args[0], hub.Identity{})
 			if err != nil {
 				return err
 			}
@@ -58,6 +58,10 @@ func newSendCmd() *cobra.Command {
 			}
 			if t, ok := res.(*a2a.Task); ok {
 				fmt.Fprintf(out, "task %s  %s  (context %s)\n", t.ID, state(t.Status.State), t.ContextID)
+				if t.Status.State == a2a.TaskStateInputRequired {
+					printQuestion(out, t)
+					return nil
+				}
 				if !t.Status.State.Terminal() {
 					return nil
 				}
@@ -89,7 +93,7 @@ func newTaskListCmd() *cobra.Command {
 		Short:   "최근 작업 목록",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			e, err := loadEnv()
+			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
 			}
@@ -101,13 +105,7 @@ func newTaskListCmd() *cobra.Command {
 			if err := e.admin(cmd.Context(), path, &tasks); err != nil {
 				return err
 			}
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "TASK\t에이전트\t상태\t보낸 쪽\t시각")
-			for _, ti := range tasks {
-				t := ti.Task
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", t.ID, ti.Agent, state(t.Status.State), sender(t), when(t))
-			}
-			return w.Flush()
+			return listTasks(cmd.OutOrStdout(), tasks)
 		},
 	}
 	cmd.Flags().StringVar(&agent, "agent", "", "이 에이전트의 작업만")
@@ -121,7 +119,7 @@ func newTaskGetCmd() *cobra.Command {
 		Short: "작업 상세",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			e, err := loadEnv()
+			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
 			}
@@ -145,7 +143,9 @@ func newTaskGetCmd() *cobra.Command {
 			if len(t.History) > 0 {
 				fmt.Fprintf(out, "요청:     %s\n", executor.TextOf(t.History[0]))
 			}
-			if text := executor.ResultText(t); text != "" {
+			if t.Status.State == a2a.TaskStateInputRequired {
+				printQuestion(out, t)
+			} else if text := executor.ResultText(t); text != "" {
 				fmt.Fprintf(out, "결과:     %s\n", text)
 			}
 			return nil
@@ -161,7 +161,7 @@ func newTaskCancelCmd() *cobra.Command {
 		Short: "작업 취소",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			e, err := loadEnv()
+			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
 			}
@@ -169,7 +169,7 @@ func newTaskCancelCmd() *cobra.Command {
 			if err := e.admin(cmd.Context(), "/axpace/api/tasks/"+args[0], &ti); err != nil {
 				return err
 			}
-			client, err := hub.NewClient(cmd.Context(), e.socket, ti.Agent, "")
+			client, err := hub.NewClient(cmd.Context(), e.socket, ti.Agent, hub.Identity{})
 			if err != nil {
 				return err
 			}

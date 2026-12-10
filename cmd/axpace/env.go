@@ -2,13 +2,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"syscall"
-	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/hub"
@@ -33,28 +30,27 @@ func loadEnv() (*env, error) {
 	return &env{home: home, cfg: cfg, socket: config.SocketPath(home, cfg)}, nil
 }
 
+// loadEnvWithHub loads the env and starts the hub in the background if it isn't running.
+func loadEnvWithHub(cmd *cobra.Command) (*env, error) {
+	e, err := loadEnv()
+	if err != nil {
+		return nil, err
+	}
+	if err := e.ensureHub(cmd.Context(), cmd.ErrOrStderr()); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
 // admin calls the hub's admin API and decodes the JSON response into out.
 func (e *env) admin(ctx context.Context, path string, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hub.InternalBase+path, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := hub.SocketHTTPClient(e.socket).Do(req)
-	if err != nil {
+	if err := hub.Admin(ctx, e.socket, path, out); err != nil {
+		if errors.Is(err, hub.ErrNotFound) {
+			return errors.New("찾을 수 없습니다")
+		}
 		return hubDown(err)
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		var e struct{ Error string }
-		if json.Unmarshal(body, &e) == nil && e.Error != "" {
-			return errors.New(e.Error)
-		}
-		return fmt.Errorf("허브 응답 %s", resp.Status)
-	}
-	return json.Unmarshal(body, out)
+	return nil
 }
 
 // hubDown turns "no socket" / "connection refused" into a hint to start the hub.
