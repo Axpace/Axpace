@@ -44,7 +44,7 @@ Axpace는 **에이전트들이 A2A 프로토콜로 서로 일을 맡기고 받�
 
 SDK 구조와 설계에서 쓰는 부분은 다음과 같다.
 
-- **서버**: `AgentExecutor` → `a2asrv.NewHandler` → JSON-RPC/REST 핸들러. `NewTenantRESTHandler`로 한 서버에서 여러 에이전트를 경로별로 호스팅한다.
+- **서버**: `AgentExecutor` → `a2asrv.NewHandler` → JSON-RPC/REST 핸들러. 에이전트마다 `NewHandler`와 태스크 저장소를 따로 두고 `/a/{name}` 경로에 붙여 한 서버에서 여러 에이전트를 호스팅한다.
 - **클라이언트**: 카드 resolve → `a2aclient.NewFromCard` → `SendMessage`/`SendStreamingMessage`. 인증은 `AuthInterceptor`와 `oauth.Manager`.
 - **ACP 연동**: `integrations/executor/a2aacp`가 ACP를 말하는 에이전트 프로세스(`claude-agent-acp`, `codex-acp`)를 `AgentExecutor`로 감싼다. 권한 요청은 `input-required` 질문으로 바뀌고, 세션에 MCP 서버를 주입할 수 있다.
 
@@ -62,7 +62,7 @@ SDK 구조와 설계에서 쓰는 부분은 다음과 같다.
   │  inbox (받은 요청 승인)  ·  보낸 요청 추적       │
   │  허브 키(서명) · 태스크 저장소 · 크레딧 원장(후) │
   └─────────────────────────────────────────────────┘
-         ▲ 127.0.0.1: CLI, 내 에이전트 (MCP)
+         ▲ 유닉스 소켓 ~/.axpace/axpace.sock (0600): CLI, 내 에이전트 (MCP)
          ▲ 공개 URL(터널): 공개 에이전트와 카드만
 ```
 
@@ -216,7 +216,9 @@ inbox에는 세 종류가 모인다: (1) 받은 요청 승인 대기, (2) 내 �
 
 ### 7.3 로컬과 원격 개인 에이전트
 
-- 허브의 관리 API와 내 에이전트 엔드포인트는 **`127.0.0.1`에만** 연다. CLI와 로컬 에이전트는 `axpace init`이 발급한 로컬 토큰을 쓴다.
+- 허브의 관리 API와 내 에이전트 엔드포인트는 **유닉스 소켓 `~/.axpace/axpace.sock`(권한 0600)** 으로만 연다(herdr와 같은 방식). 소켓 파일 권한으로 내 계정만 접근하므로 토큰은 쓰지 않는다. TCP 포트를 열지 않으므로 브라우저의 웹페이지도 닿을 수 없다.
+- 호출한 에이전트는 `X-Axpace-Agent` 헤더로 자기 이름을 밝히고, 없으면 사용자(`local:me`)다. 이 값은 보안 장치가 아니라 기록용이다. 로컬 에이전트는 허브가 붙여 주는 MCP 도구로만 다른 에이전트를 부르므로 헤더는 허브 코드가 채운다. 허브가 실행하는 에이전트 프로세스에는 `AXPACE_SOCKET`, `AXPACE_AGENT`를 넣는다.
+- 일반 A2A 도구(A2A Inspector 등)를 위해 **루프백 TCP 입구를 옵션으로** 연다(`axpace serve --tcp 127.0.0.1:7777`, 기본 꺼짐). 이 입구는 `~/.axpace/tcp.token`의 Bearer 토큰을 요구하고(카드 조회만 예외), Host 헤더가 루프백 이름이 아니면 거절해 DNS 리바인딩 웹페이지를 막는다. 카드는 요청이 들어온 입구의 URL로 응답한다.
 - 원격 개인 에이전트로 나가는 호출은 카드의 스킴에 맞춰 API 키 또는 OAuth(`a2aclient/oauth.Manager`, `axpace agent login`)로 인증한다. 자격 증명은 OS 키체인에 저장한다.
 
 ### 7.4 외부 노출 (터널)
@@ -237,8 +239,9 @@ inbox에는 세 종류가 모인다: (1) 받은 요청 승인 대기, (2) 내 �
 ## 9. CLI 명령
 
 ```
-axpace init                                   # ~/.axpace 생성, 허브 키·로컬 토큰 발급
-axpace serve [--listen addr] [--public url]   # 허브 실행
+axpace init                                   # ~/.axpace 생성, 허브 키 발급
+axpace serve [--socket path] [--tcp 127.0.0.1:port] [--public url]   # 허브 실행
+axpace token                                  # TCP 입구용 토큰
 axpace whoami                                 # 허브 ID, 공개 URL, 공유 링크
 
 # 내 에이전트
@@ -308,6 +311,7 @@ internal/config/
 | 2026-12-11 | 외부 전송 확인 | 피어로 보내는 요청은 매번 확인. 자동 전송 없음 |
 | 2026-12-11 | 공개 에이전트 격리 | 전용 작업 폴더, 셸·네트워크 도구 기본 차단. 컨테이너 격리는 나중에 |
 | 2026-12-11 | 원격 개인 에이전트 | 프로토타입(2~4단계) 끝난 뒤 순서 결정 |
+| 2026-12-11 | 내부 연결 | 기본은 0600 유닉스 소켓, 토큰 없음 (herdr 참고). 루프백 TCP + 토큰은 옵션. 외부는 공개 리스너 + 허브 서명 그대로 |
 
 ## 참고
 
