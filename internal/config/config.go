@@ -38,6 +38,8 @@ const (
 	// SocketFile is the hub's Unix socket. Only the owner can open it (0600),
 	// which is what keeps other users and web pages out; there is no token.
 	SocketFile = "axpace.sock"
+	// TCPTokenFile holds the bearer token for the optional loopback TCP listener.
+	TCPTokenFile = "tcp.token"
 )
 
 // Agent is one agent registered on this hub.
@@ -54,7 +56,10 @@ type Agent struct {
 // Config is the content of config.yaml.
 type Config struct {
 	// Socket overrides the socket path (default: <home>/axpace.sock).
-	Socket  string  `yaml:"socket,omitempty"`
+	Socket string `yaml:"socket,omitempty"`
+	// TCP optionally opens a loopback TCP listener (e.g. 127.0.0.1:7777) for ordinary
+	// A2A tools that cannot use a Unix socket. It requires the token in tcp.token. Off by default.
+	TCP     string  `yaml:"tcp,omitempty"`
 	MaxHops int     `yaml:"maxHops,omitempty"`
 	Agents  []Agent `yaml:"agents"`
 }

@@ -27,3 +27,15 @@ func TestKeyRoundTrip(t *testing.T) {
 		t.Fatal("GenerateKey overwrote an existing key")
 	}
 }
+
+func TestLoadOrCreateToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tcp.token")
+	a, err := LoadOrCreateToken(path)
+	if err != nil || len(a) != 64 {
+		t.Fatalf("token %q, %v", a, err)
+	}
+	b, err := LoadOrCreateToken(path)
+	if err != nil || a != b {
+		t.Fatalf("second load %q, %v", b, err)
+	}
+}
