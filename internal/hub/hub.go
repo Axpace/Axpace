@@ -54,7 +54,9 @@ type Options struct {
 	AxpaceBin string
 	// LogDir receives local agent processes' stderr.
 	LogDir string
-	Logger *slog.Logger
+	// OnShutdown is called when `axpace stop` asks the hub to stop. Nil disables the request.
+	OnShutdown func()
+	Logger     *slog.Logger
 }
 
 // Hub hosts the user's agents.
@@ -113,6 +115,7 @@ func New(opts Options) (*Hub, error) {
 	h.mux.HandleFunc("GET /axpace/api/agents", h.handleAgents)
 	h.mux.HandleFunc("GET /axpace/api/tasks", h.handleTasks)
 	h.mux.HandleFunc("GET /axpace/api/tasks/{id}", h.handleTask)
+	h.mux.HandleFunc("POST /axpace/api/shutdown", h.handleShutdown)
 	return h, nil
 }
 
@@ -448,6 +451,16 @@ func (h *Hub) handleAgents(w http.ResponseWriter, r *http.Request) {
 		out = append(out, AgentInfo{Name: n, Kind: a.cfg.Kind, Description: a.card.Description, URL: h.AgentURL(n)})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *Hub) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	if h.opts.OnShutdown == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "이 허브는 원격 종료를 지원하지 않습니다"})
+		return
+	}
+	h.log.Info("종료 요청을 받았습니다")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "stopping"})
+	go h.opts.OnShutdown()
 }
 
 func (h *Hub) handleTasks(w http.ResponseWriter, r *http.Request) {

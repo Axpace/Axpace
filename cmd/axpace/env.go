@@ -5,6 +5,8 @@ import (
 	"errors"
 	"syscall"
 
+	"github.com/spf13/cobra"
+
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/hub"
 )
@@ -26,6 +28,18 @@ func loadEnv() (*env, error) {
 		return nil, err
 	}
 	return &env{home: home, cfg: cfg, socket: config.SocketPath(home, cfg)}, nil
+}
+
+// loadEnvWithHub loads the env and starts the hub in the background if it isn't running.
+func loadEnvWithHub(cmd *cobra.Command) (*env, error) {
+	e, err := loadEnv()
+	if err != nil {
+		return nil, err
+	}
+	if err := e.ensureHub(cmd.Context(), cmd.ErrOrStderr()); err != nil {
+		return nil, err
+	}
+	return e, nil
 }
 
 // admin calls the hub's admin API and decodes the JSON response into out.

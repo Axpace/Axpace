@@ -17,7 +17,7 @@ axpace init                                       # ~/.axpace 생성 (허브 키
 cd ~/work/my-game
 axpace agent add claude --preset claude --allow read,search   # 이 폴더에서 일하는 Claude Code
 axpace agent add codex --preset codex                         # 같은 폴더의 Codex
-axpace serve                                      # 다른 터미널에서 허브 실행
+axpace serve -d                                   # 허브를 백그라운드로 실행 (터미널을 닫아도 계속)
 
 axpace send claude "codex에게 테스트 실행을 맡기고 결과를 요약해줘"
 axpace inbox                                      # 에이전트가 권한을 묻거나 질문한 작업
@@ -26,6 +26,7 @@ axpace task list                                  # 누가 누구에게 보냈�
 axpace task get <task-id>
 ```
 
+- 허브는 herdr처럼 백그라운드에서 계속 돕니다. `axpace serve -d`로 띄우고, 꺼져 있을 때 `send`, `inbox`, `reply`, `task`를 쓰면 알아서 켭니다. `axpace stop`으로 끄고, 에이전트를 추가·삭제한 뒤에는 `axpace restart`로 반영합니다. 허브 로그는 `~/.axpace/logs/hub.log`. 컴퓨터를 재부팅하면 다시 켜야 합니다(다음 명령을 쓰면 자동으로 켜짐).
 - 어댑터가 설치되어 있지 않으면 `--preset`이 `npx` 명령으로 대신 등록합니다. 어댑터는 첫 요청 때 켜지고 30분 동안 일이 없으면 꺼집니다. 어댑터의 로그는 `~/.axpace/logs/<이름>.log`에 남습니다.
 - 허브는 Claude Code·Codex 세션마다 **Axpace MCP 도구**(`list_agents`, `send_message`, `get_task`, `reply`, `cancel_task`)를 붙입니다. 에이전트는 이 도구로 다른 에이전트에게 일을 맡기고 결과를 받습니다. 이 도구를 쓰는 것은 묻지 않고 허용합니다.
 - 그 밖의 권한 요청(파일 수정, 명령 실행 등)은 `--allow`/`--deny`에 적은 도구 종류(read, search, edit, execute, fetch, ...)면 자동으로 답하고, 아니면 `axpace inbox`에서 기다립니다.

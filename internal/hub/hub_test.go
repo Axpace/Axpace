@@ -191,3 +191,29 @@ func adminTasks(t *testing.T, sock string) []hub.TaskInfo {
 	}
 	return out
 }
+
+func TestShutdownRequest(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "axpace.sock")
+	ln, err := hub.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	h, err := hub.New(hub.Options{Socket: sock, DB: newDB(t), OnShutdown: func() { close(stopped) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = h.Serve(ctx, ln) }()
+	resp, err := hub.SocketHTTPClient(sock).Post(hub.InternalBase+"/axpace/api/shutdown", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnShutdown not called")
+	}
+}

@@ -246,7 +246,8 @@ inbox에는 세 종류가 모인다: (1) 받은 요청 승인 대기, (2) 내 �
 
 ```
 axpace init                                   # ~/.axpace 생성, 허브 키 발급
-axpace serve [--socket path] [--tcp 127.0.0.1:port] [--public url]   # 허브 실행
+axpace serve [-d] [--socket path] [--tcp 127.0.0.1:port] [--public url]   # 허브 실행 (-d: 백그라운드)
+axpace stop | restart                         # 백그라운드 허브 끄기 / 다시 켜기 (다른 명령은 허브가 꺼져 있으면 자동으로 켬)
 axpace token                                  # TCP 입구용 토큰
 axpace whoami                                 # 허브 ID, 공개 URL, 공유 링크
 
@@ -321,6 +322,7 @@ internal/config/
 | 2026-12-11 | 내부 연결 | 기본은 0600 유닉스 소켓, 토큰 없음 (herdr 참고). 루프백 TCP + 토큰은 옵션. 외부는 공개 리스너 + 허브 서명 그대로 |
 | 2026-12-10 | 로컬 에이전트 실행 | 에이전트마다 ACP 어댑터 프로세스 하나가 모든 대화를 맡고, 첫 요청 때 켜져 30분 쉬면 꺼진다. 어댑터가 없어도 허브는 뜨고 그 요청만 실패한다 |
 | 2026-12-10 | Axpace 도구 권한 | 에이전트가 Axpace MCP 도구를 쓸 때는 묻지 않는다. 다른 도구는 `allow`/`deny` 규칙 또는 inbox |
+| 2026-12-10 | 허브 상주 | herdr처럼 `serve -d`로 터미널과 분리된 백그라운드 프로세스로 띄운다. 허브가 필요한 명령은 꺼져 있으면 자동으로 켠다. 로그인 시 자동 시작(launchd/systemd)은 나중에 |
 | 2026-12-10 | 허브 재시작 | 태스크와 세션은 `axpace.db`에 남는다. 끝나지 않은 태스크는 다시 시작할 때 `failed`로 표시한다 |
 
 ## 참고

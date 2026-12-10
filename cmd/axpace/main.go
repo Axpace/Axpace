@@ -33,6 +33,8 @@ func newRoot() *cobra.Command {
 		newInboxCmd(),
 		newReplyCmd(),
 		newMCPCmd(),
+		newStopCmd(),
+		newRestartCmd(),
 	)
 	return root
 }

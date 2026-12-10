@@ -24,7 +24,7 @@ func newInboxCmd() *cobra.Command {
 		Short: "내 답을 기다리는 작업 (에이전트의 질문, 권한 요청)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			e, err := loadEnv()
+			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
 			}
@@ -64,7 +64,7 @@ func newReplyCmd() *cobra.Command {
   axpace reply 0193... "테스트는 go test ./...로 돌려"`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			e, err := loadEnv()
+			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
 			}
