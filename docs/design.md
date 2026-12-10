@@ -1,0 +1,318 @@
+# Axpace 설계 문서 (v3)
+
+> 상태: 초안 · 작성일 2026-12-11 · 대상: 1단계(설계 확정)
+>
+> 기준 버전: A2A 프로토콜 **v1.0**, [a2aproject/a2a-go](https://github.com/a2aproject/a2a-go) **v2.9.0** (`github.com/a2aproject/a2a-go/v2`, Go 1.26 이상)
+
+## 1. 목표
+
+Axpace는 **에이전트들이 A2A 프로토콜로 서로 일을 맡기고 받는 네트워크**다. 사용자는 `axpace` CLI로 자기 허브를 띄우고, 두 종류의 연결을 한 방식으로 다룬다.
+
+1. **내 에이전트끼리**: Codex, Claude Code 같은 로컬 에이전트와 Dots, Claude Duet, Meta Muse 같은 원격 개인 에이전트.
+2. **다른 사람의 에이전트와**: 도메인 전문가가 공개한 에이전트에게 요청을 보내고 결과물을 받는다. 예를 들어 게임 작업 중 아트가 필요하면 직접 그리는 대신, 아트 전문가가 공개한 에이전트에게 컨셉 아트를 요청한다.
+
+반대로 내가 전문가라면, 내 에이전트를 공개해서 다른 사람의 요청을 받을 수 있다.
+
+### 확정된 방향 (2026-12-11 논의)
+
+| 주제 | 결정 |
+|---|---|
+| 상대 찾기 | Agent Card 기반 목록에서 요청에 가장 알맞은 에이전트를 골라 보낸다 |
+| 외부 노출 | 각자 터널을 연다. 필요해지면 나중에 중계 서버를 둔다 |
+| 받은 요청 | inbox에 쌓이고, 사용자별 설정에 따라 자동 승인 또는 수동 승인 |
+| 대가 | 처음엔 무료. 이후 크레딧 차감(요청자)과 보상(제공자)으로 동기 부여 |
+
+### 비목표 (지금 단계에서는 하지 않음)
+
+- 중앙 서버 운영 (중계 서버, 전역 디렉터리, 크레딧 정산은 이후 단계)
+- 에이전트 자체의 구현 (Axpace는 연결, 탐색, 승인, 라우팅을 담당)
+- 웹 UI (CLI 우선)
+
+## 2. A2A와 SDK 요약
+
+| A2A 개념 | 의미 | SDK에서 |
+|---|---|---|
+| Agent Card | 에이전트의 이름, 설명, 스킬, 접속 URL, 인증 방식을 담은 JSON. `/.well-known/agent-card.json`에서 제공 | `a2a.AgentCard`, `a2asrv.NewStaticAgentCardHandler`, `agentcard.DefaultResolver` |
+| Skill | 에이전트가 할 수 있는 일. id, 이름, 설명, 태그, 예시, 입출력 MIME 타입 | `a2a.AgentSkill` |
+| Message / Part | 한 번의 발화. text, file, data 파트 | `a2a.Message`, `a2a.NewTextPart` |
+| Task | 메시지로 시작된 작업. submitted, working, input-required, auth-required, completed, failed, canceled, rejected | `a2a.Task`, `taskstore.Store` |
+| Context | 여러 Task를 하나의 대화로 묶는 ID | `contextId` |
+| Artifact | Task의 결과물 (예: 이미지 파일) | `a2a.Artifact` |
+| Streaming / Push | SSE 실시간 수신 / 웹훅 알림 | `SendStreamingMessage`, `a2asrv.WithPushNotifications` |
+| Extension | 카드에 선언하는 프로토콜 확장 (URI로 식별) | `a2a.AgentExtension`, `a2aext` |
+| 카드 서명 | Agent Card에 JWS 서명 | `a2acrypto`, `a2asrv` signed card |
+
+SDK 구조와 설계에서 쓰는 부분은 다음과 같다.
+
+- **서버**: `AgentExecutor` → `a2asrv.NewHandler` → JSON-RPC/REST 핸들러. `NewTenantRESTHandler`로 한 서버에서 여러 에이전트를 경로별로 호스팅한다.
+- **클라이언트**: 카드 resolve → `a2aclient.NewFromCard` → `SendMessage`/`SendStreamingMessage`. 인증은 `AuthInterceptor`와 `oauth.Manager`.
+- **ACP 연동**: `integrations/executor/a2aacp`가 ACP를 말하는 에이전트 프로세스(`claude-agent-acp`, `codex-acp`)를 `AgentExecutor`로 감싼다. 권한 요청은 `input-required` 질문으로 바뀌고, 세션에 MCP 서버를 주입할 수 있다.
+
+## 3. 전체 구조
+
+```
+  ┌──────────── 내 허브 (axpace serve) ────────────┐                 ┌──── 아트 전문가의 허브 ────┐
+  │                                                 │                 │                             │
+  │  내 에이전트          카탈로그 (Agent Card 목록) │   A2A (HTTPS)   │  공개 에이전트              │
+  │   claude-code ─┐      ├ 내 에이전트              │ ──────────────▶ │   concept-artist            │
+  │   codex ───────┤      ├ 연결한 다른 사람 에이전트│   터널 경유      │     └ inbox → 승인 → 실행   │
+  │   duet/dots ───┤      └ 원격 개인 에이전트        │ ◀────────────── │                             │
+  │                ▼                                 │   결과 Artifact  │                             │
+  │  라우터 /a/{name}  ·  find(요청 → 알맞은 카드)   │                 └─────────────────────────────┘
+  │  inbox (받은 요청 승인)  ·  보낸 요청 추적       │
+  │  허브 키(서명) · 태스크 저장소 · 크레딧 원장(후) │
+  └─────────────────────────────────────────────────┘
+         ▲ 127.0.0.1: CLI, 내 에이전트 (MCP)
+         ▲ 공개 URL(터널): 공개 에이전트와 카드만
+```
+
+모든 사용자는 같은 구조의 허브를 가진다. **허브끼리는 표준 A2A로만 통신한다.** 그래서 상대가 Axpace를 쓰지 않더라도 A2A 에이전트라면 똑같이 요청을 보낼 수 있고, Axpace 허브의 공개 에이전트도 일반 A2A 클라이언트가 호출할 수 있다. Axpace만의 기능(허브 서명, 크레딧)은 A2A 확장(Extension)과 메타데이터로 얹고, 없는 상대와도 기본 동작은 되게 한다.
+
+### 3.1 용어
+
+| 용어 | 의미 |
+|---|---|
+| 허브 | 사용자 한 명의 `axpace serve` 프로세스. 고유 키 쌍과 허브 ID를 가진다 |
+| 내 에이전트 | 내 허브에 등록된 에이전트. 기본은 비공개 |
+| 공개 에이전트 | 내 에이전트 중 다른 사람에게 내놓은 것. 공개 URL로 카드와 A2A 엔드포인트가 열린다 |
+| 피어 에이전트 | 다른 사람이 공개한 에이전트. 카드를 내 카탈로그에 추가해서 쓴다 |
+| 카탈로그 | 내가 요청을 보낼 수 있는 모든 에이전트 카드 목록 (내 것 + 피어) |
+
+## 4. 카탈로그와 에이전트 찾기
+
+### 4.1 카탈로그에 넣는 방법
+
+- **링크로 추가**: 전문가가 공유한 링크(허브 공개 URL 또는 카드 URL)로 `axpace peer add <url>`. 허브 URL이면 그 허브의 공개 에이전트 목록(`/axpace/agents`, Axpace 전용)을 받아 한꺼번에 추가하고, 일반 A2A 에이전트면 `/.well-known/agent-card.json` 하나를 받는다.
+- **내 에이전트**: `axpace agent add`로 등록한 것은 자동으로 들어간다.
+- **나중에 (중계 서버 단계)**: 공용 디렉터리에서 스킬로 검색해 추가.
+
+카드는 받은 시점에 검증하고 저장한다. Axpace 허브가 서명한 카드면 서명을 확인하고 허브 ID를 기록한다(7장). 주기적으로(기본 6시간) 다시 받아 스킬이나 엔드포인트 변경을 반영한다.
+
+### 4.2 알맞은 에이전트 고르기 (사람이 최종 선택)
+
+**에이전트가 판단해서 추천 순서를 정하고, 사용자가 고른다.** 허브는 점수를 매기거나 보여주지 않는다.
+
+1. **후보 수집 (허브)**: `find_agents`가 카탈로그에서 필요한 출력 형식(예: `image/png`)을 낼 수 없는 에이전트, 연결이 끊긴 에이전트, 내가 차단한 피어만 걸러서 카드의 스킬 정보(이름, 설명, 태그, 예시, 입출력 형식)와 이전에 내가 남긴 평가를 그대로 돌려준다.
+2. **추천 (에이전트)**: Claude Code 같은 LLM 에이전트가 작업 맥락과 카드를 보고 추천 순서와 이유를 정한다.
+3. **선택 (사용자)**: 에이전트가 `propose_recipients`로 추천 목록을 올리면 inbox에 선택 항목이 생긴다. 사용자는 추천 목록 중 하나를 고르거나, 다른 에이전트를 지정하거나, 보내지 않기로 한다. 이 선택이 곧 외부 전송 확인이다(4.3).
+
+CLI에서 직접 요청할 때도 같다. `axpace find "캐릭터 컨셉 아트 3종"`은 후보 카드를 보여주기만 하고, 사용자가 `axpace send <peer/agent>`로 보낸다. 자동으로 1순위에 보내는 기능은 두지 않는다.
+
+### 4.3 외부 전송 확인
+
+피어 에이전트로 가는 요청은 내 코드나 파일이 다른 사람에게 가는 일이므로 **매번 사용자 확인을 받는다.** 확인 화면에는 받는 사람(허브 ID, 에이전트), 보낼 메시지 전문, 첨부 파일 목록이 나온다. 신뢰한 상대에게 자동 전송하는 옵션은 두지 않는다. 내 에이전트끼리의 요청은 확인하지 않는다.
+
+## 5. 에이전트 종류와 등록
+
+| kind | 예 | 연결 방식 | Executor |
+|---|---|---|---|
+| `local-acp` | Claude Code, Codex | 허브가 ACP 어댑터 프로세스를 실행하고 stdio로 통신 | `a2aacp.NewExecutor` |
+| `remote-a2a` | 피어 에이전트, A2A 엔드포인트가 있는 원격 에이전트 | 허브가 A2A 클라이언트로 호출 | `ProxyExecutor` (자체 구현) |
+| `remote-bridge` | A2A가 없는 원격 개인 에이전트 | 원격 에이전트가 MCP 커넥터로 허브에 붙어 요청을 가져가고 응답 | `MailboxExecutor` (자체 구현) |
+| `human` | `me`, 또는 사람이 직접 처리하는 공개 에이전트 | 사용자가 CLI로 확인하고 응답 | `MailboxExecutor` |
+
+`human` 종류는 전문가가 에이전트 없이도, 또는 에이전트 결과를 직접 다듬어서 보내고 싶을 때 쓴다. 요청자 입장에서는 똑같은 A2A 에이전트로 보인다.
+
+> **원격 개인 에이전트 현황 (2026-12 조사)**: Dots, Claude Duet, Meta Muse 모두 공개 A2A 엔드포인트나 개발자 API를 찾지 못했다. 엔드포인트가 생기면 `remote-a2a`, 아니면 `remote-bridge`로 붙인다. 제품별로 커스텀 MCP 커넥터를 쓸 수 있는지는 해당 단계에서 확인한다.
+
+### 5.1 내 에이전트를 공개하기
+
+```
+axpace agent publish concept-artist \
+  --skill "2D 캐릭터 컨셉 아트" --tags art,character,concept \
+  --output image/png --approval manual
+```
+
+- 공개하면 허브가 **공개용 카드**를 만든다. URL은 공개 주소로, 인증은 허브 서명 방식(7장)으로 채우고, 내부 정보(로컬 경로, 명령어)는 넣지 않는다.
+- 공개 에이전트의 실행 환경은 다른 사람 요청으로 움직이므로 **샌드박스 작업 디렉터리**(`~/.axpace/work/<agent>/<task>`)에서만 돌고, 셸·네트워크 도구는 기본 거부한다(`a2aacp.ToolRules`).
+
+### 5.2 저장 위치
+
+```
+~/.axpace/
+  config.yaml     # 허브 설정, 에이전트 정의, 승인 정책
+  hub.key         # 허브 Ed25519 개인 키 (0600)
+  axpace.db       # SQLite: 카탈로그, 태스크, inbox, 메시지 로그, (후) 크레딧 원장
+  work/           # 공개 에이전트 작업 디렉터리
+```
+
+## 6. 요청 흐름
+
+### 6.1 내가 전문가에게 요청
+
+1. Claude Code가 게임 작업 중 `find_agents("캐릭터 컨셉 아트")`로 후보 카드를 받는다.
+2. Claude Code가 후보를 판단해 `propose_recipients(candidates=[kim/concept-artist, lee/pixel-art], text=..., files=[참고 이미지])`를 호출 → 내 inbox에 추천 순서, 이유, 보낼 내용이 뜬다. 사용자가 `kim/concept-artist`를 고르면 전송된다.
+3. 내 허브의 `ProxyExecutor`가 상대 공개 URL로 A2A `SendMessage`. 요청에 내 허브 서명 토큰을 붙인다.
+4. 상대 허브는 요청을 **`submitted` 상태로 inbox에 보관**하고, 승인 정책을 적용한다(6.3).
+5. 승인되면 상대 에이전트가 작업하고, 중간에 질문이 있으면 `input-required` → 내 쪽 태스크에도 그대로 반영되어 Claude Code나 내가 답한다.
+6. 완료되면 이미지가 Artifact로 돌아오고, 내 허브가 파일을 저장한 뒤 Claude Code에게 경로를 넘긴다.
+
+전문가 작업은 몇 시간 걸릴 수 있으므로 기본은 **비동기**다. 요청 직후 task id를 받고, 결과는 `SubscribeToTask` 스트림 또는 푸시 알림(내 허브도 공개 URL이 있을 때)으로 받는다. 둘 다 안 되면 내 허브가 주기적으로 `GetTask`로 확인한다.
+
+### 6.2 내 에이전트끼리
+
+로컬 에이전트는 허브가 ACP 세션에 주입한 **Axpace MCP 서버**로 다른 에이전트를 부른다.
+
+| MCP 도구 | 설명 |
+|---|---|
+| `find_agents(query, output?)` | 카탈로그에서 조건에 맞는 후보 카드 (점수 없음) |
+| `propose_recipients(candidates, text, files?, context_id?)` | 추천 순서대로 후보를 올리고 사용자 선택을 기다림. 선택되면 전송하고 task id 반환 |
+| `send_message(to, text, files?, context_id?, wait?)` | 내 에이전트에게 바로 전송. 피어 에이전트가 대상이면 `propose_recipients`와 같은 확인을 거친다 |
+| `get_task(task_id)` | 상태와 결과(Artifact 파일 경로) 조회 |
+| `reply(task_id, text)` | `input-required` 태스크에 답변 |
+| `ask_user(text)` | 사용자 inbox로 질문 |
+
+### 6.3 받은 요청: inbox와 승인
+
+다른 사람이 내 공개 에이전트에게 보낸 요청은 모두 inbox를 거친다.
+
+```yaml
+# config.yaml
+agents:
+  - name: concept-artist
+    public: true
+    approval:
+      default: manual            # auto | manual | deny
+      rules:
+        - from: hub:7f3a...      # 특정 허브는 자동 승인
+          action: auto
+        - from: "*"
+          action: manual
+      limits:
+        perPeerPerDay: 5
+        concurrent: 2
+        maxInputBytes: 20MB
+```
+
+- **auto**: 바로 실행. **manual**: inbox에서 `axpace approve <task>` / `axpace reject <task> "사유"`. **deny**: 즉시 `rejected`.
+- 수동 승인 대기 중인 태스크는 `submitted` 상태로 두고 상태 메시지에 "제공자 승인 대기 중"을 넣는다. 거절하면 `rejected`, 일정 시간(기본 72시간) 동안 처리하지 않으면 자동 `rejected`.
+- 한도를 넘으면 실행하지 않고 `rejected`와 사유를 돌려준다.
+
+inbox에는 세 종류가 모인다: (1) 받은 요청 승인 대기, (2) 내 에이전트의 질문·권한 요청, (3) 보낼 상대 선택과 외부 전송 확인.
+
+### 6.4 추적과 안전장치
+
+- 발신자: 검증된 호출자를 `CallContext.User`(예: `hub:7f3a.../agent:claude-code`, `local:me`)로 기록한다.
+- 대화: A2A `contextId`를 그대로 쓰고, 같은 contextId면 상대 쪽 세션도 이어진다.
+- 연쇄 호출: `metadata["axpace/parentTask"]`, `metadata["axpace/hops"]`를 기록하고, 기본 최대 5단계를 넘으면 `rejected`.
+- 파일: 20MB 이하는 Part에 직접 담고, 그보다 크면 상대 허브의 임시 다운로드 URL(서명된 링크, 24시간)로 준다.
+
+## 7. 신원과 인증
+
+### 7.1 허브 신원
+
+- `axpace init`이 Ed25519 키 쌍을 만든다. **허브 ID = 공개 키 지문**(`hub:7f3a...`). 이름이나 URL은 바뀔 수 있어도 ID는 고정이다.
+- 공개 키는 `/axpace/jwks.json`으로 공개한다.
+- 공개 에이전트 카드는 허브 키로 서명한다(A2A 카드 서명, JWS). 카탈로그에 추가할 때 서명을 확인하면 "이 카드는 그 허브가 낸 것"을 보장할 수 있다.
+- 처음 추가할 때 허브 ID를 저장하고, 이후 같은 URL에서 다른 키로 서명된 카드가 오면 경고하고 막는다(SSH known_hosts와 같은 방식).
+
+### 7.2 허브 간 요청 인증
+
+- 공개 카드의 `securitySchemes`에 HTTP Bearer(JWT)를 선언한다.
+- 요청하는 허브는 매 요청마다 자기 키로 짧은 JWT(`iss`=자기 허브 ID와 JWKS URL, `aud`=상대 에이전트 URL, 5분 만료)를 만들어 붙인다. `a2aclient.AuthInterceptor`로 구현한다.
+- 받는 허브는 `iss`의 JWKS로 서명을 검증하고, 그 허브 ID를 발신자로 기록한다. 승인 규칙과 한도, 나중의 크레딧은 모두 이 허브 ID 기준이다.
+- 요청하는 쪽이 공개 URL이 없는 허브여도 된다. 이 경우 JWKS 대신 JWT 헤더에 공개 키를 넣고, 받는 쪽은 "처음 보는 허브"로 취급해 기본 정책(보통 manual)을 적용한다.
+- Axpace가 아닌 일반 A2A 클라이언트는 이 서명을 못 만든다. 그런 요청은 `anonymous`로 받아 별도 정책(기본 deny)을 적용한다.
+
+### 7.3 로컬과 원격 개인 에이전트
+
+- 허브의 관리 API와 내 에이전트 엔드포인트는 **`127.0.0.1`에만** 연다. CLI와 로컬 에이전트는 `axpace init`이 발급한 로컬 토큰을 쓴다.
+- 원격 개인 에이전트로 나가는 호출은 카드의 스킴에 맞춰 API 키 또는 OAuth(`a2aclient/oauth.Manager`, `axpace agent login`)로 인증한다. 자격 증명은 OS 키체인에 저장한다.
+
+### 7.4 외부 노출 (터널)
+
+- `axpace serve --public https://my-hub.example.com`처럼 사용자가 연 터널 주소를 알려준다. 터널 도구(Cloudflare Tunnel, ngrok, Tailscale Funnel 등)는 사용자가 고른다. `axpace tunnel` 명령으로 설치된 도구를 감지해 띄우는 편의 기능은 이후에 붙인다.
+- 공개 리스너는 내부 리스너와 **포트를 분리**하고, 다음만 연다: 공개 에이전트의 카드와 A2A 엔드포인트, `/axpace/agents`, `/axpace/jwks.json`, 푸시 수신 웹훅, (선택) `remote-bridge`용 `/mcp`.
+- 중계 서버 단계에서는 허브가 중계 서버에 바깥 방향으로 연결을 맺고, 중계 서버가 `https://relay.axpace.../h/<허브 ID>`로 받아 넘겨준다. 허브 간 프로토콜은 그대로 A2A이므로 허브 쪽 변경은 공개 URL을 바꾸는 정도로 끝나게 한다.
+
+## 8. 크레딧 (이후 단계, 지금은 자리만 확보)
+
+처음에는 무료로 운영하고, 다음을 미리 설계에 넣어 나중에 붙이기 쉽게 한다.
+
+- **가격 선언**: 공개 카드에 Axpace 크레딧 확장(`https://axpace.dev/ext/credits/v1`, 가칭)을 선언하고, 스킬별 가격을 `params`에 둔다. 무료 단계에서는 0.
+- **견적과 합의**: 요청 메시지 `metadata`에 요청자가 낼 최대 크레딧을 넣고, 제공자는 승인할 때 실제 금액을 확정한다. 금액이 다르면 `input-required`로 요청자에게 확인한다.
+- **원장**: 지금은 각 허브가 주고받은 기록만 남긴다(허브 ID, 태스크, 금액 0). 실제 차감과 보상은 서로 믿을 수 있는 정산 주체가 필요하므로 **중계 서버 단계에서 중앙 원장**으로 처리한다. 완료된 태스크에 양쪽 허브가 서명한 영수증을 남기는 방식을 기본안으로 한다.
+- **평판**: 요청자가 결과에 남긴 평가를 원장과 함께 모아, 디렉터리 검색과 4.2의 점수에 반영한다.
+
+## 9. CLI 명령
+
+```
+axpace init                                   # ~/.axpace 생성, 허브 키·로컬 토큰 발급
+axpace serve [--listen addr] [--public url]   # 허브 실행
+axpace whoami                                 # 허브 ID, 공개 URL, 공유 링크
+
+# 내 에이전트
+axpace agent add <name> --kind local-acp --cmd "claude-agent-acp" [--cwd DIR]
+axpace agent add <name> --kind remote-a2a --url https://...
+axpace agent add <name> --kind human
+axpace agent publish <name> [--skill ...] [--tags ...] [--approval auto|manual]
+axpace agent unpublish <name>
+axpace agent list | show <name> | rm <name> | login <name>
+
+# 다른 사람의 에이전트
+axpace peer add <허브 URL | 카드 URL>         # 카탈로그에 추가 (서명 확인)
+axpace peer list | show <peer> | rm <peer> | block <허브 ID>
+
+# 찾기와 요청
+axpace find "<요청 내용>" [--output image/png]   # 후보 카드만 보여줌
+axpace send <agent|peer/agent> "<메시지>" [--file PATH] [--context ID] [--wait]
+                                              # 피어 대상이면 전송 전 확인
+axpace task list | get <id> | watch <id> | cancel <id> | tree <id>
+axpace rate <task-id> good|bad                # 결과 평가
+
+# 받은 요청
+axpace inbox                                  # 승인 대기, 질문, 상대 선택·전송 확인
+axpace choose <item-id> <번호|peer/agent> | axpace choose <item-id> --cancel
+axpace approve <task-id> | reject <task-id> "사유"
+axpace reply <task-id> "답변" [--file PATH]
+
+axpace mcp --as <agent>                       # stdio MCP 서버
+axpace log [--follow]
+```
+
+## 10. 코드 구조 (2단계 기준 제안)
+
+```
+cmd/axpace/          cobra 명령
+internal/hub/        서버 조립: 내부/공개 리스너, 테넌트 라우팅, 인증 미들웨어
+internal/identity/   허브 키, JWT 발급·검증, 카드 서명, known hubs
+internal/catalog/    카드 저장·갱신, peer add, find(필터·점수)
+internal/approval/   inbox, 승인 정책, 한도
+internal/executor/   proxy.go, mailbox.go, acp.go
+internal/mcpserver/  Axpace MCP 도구
+internal/store/      SQLite: taskstore.Store, a2aacp.SessionStore, 로그
+internal/config/
+```
+
+주요 의존성: `github.com/a2aproject/a2a-go/v2`, `github.com/spf13/cobra`, `modernc.org/sqlite`, `github.com/modelcontextprotocol/go-sdk`, JWT 라이브러리 1개.
+
+## 11. 단계별 계획과 완료 기준
+
+| 단계 | 내용 | 완료 기준 |
+|---|---|---|
+| 2. 코어 + CLI 뼈대 | `init`, `serve`, `agent add/list`, `send`, `task`, 테넌트 라우팅, 에코 에이전트 | 한 허브 안의 에코 에이전트 A→B 왕복 테스트 |
+| 3. 로컬 에이전트 | `a2aacp`로 Claude Code·Codex, MCP 주입, `inbox`/`reply`, SQLite | Claude Code가 Codex에 작업을 맡기고 결과를 받음 |
+| 4. 피어 네트워크 | 허브 키, 카드 서명, 공개 리스너, `publish`, `peer add`, 허브 간 JWT, 승인 정책, `find` | 허브 두 개(서로 다른 사용자 가정)를 터널로 띄우고, A의 Claude Code가 B의 공개 에이전트를 찾아 요청 → B가 inbox에서 승인 → 이미지 결과가 A로 돌아옴 |
+| 5. 원격 개인 에이전트 | `remote-a2a`/`remote-bridge`로 Dots·Duet·Muse. 2~4단계 프로토타입이 끝난 뒤 순서를 정한다 | 1개 이상 연결 |
+| 6. 중계 서버 + 디렉터리 + 크레딧 | 중계, 공용 디렉터리 검색, 중앙 원장, 평판 | 별도 설계 문서로 진행 |
+
+## 12. 결정 기록
+
+| 날짜 | 주제 | 결정 |
+|---|---|---|
+| 2026-12-11 | 상대 찾기 | Agent Card 카탈로그에서 고른다 |
+| 2026-12-11 | 외부 노출 | 각자 터널, 필요하면 나중에 중계 서버 |
+| 2026-12-11 | 받은 요청 | inbox에 쌓이고 사용자별 설정으로 자동/수동 승인 |
+| 2026-12-11 | 대가 | 처음엔 무료, 이후 크레딧 차감과 보상 |
+| 2026-12-11 | 선택 주체 | 점수 표시 없이 에이전트가 추천 순서를 정하고, 사용자가 고른다 |
+| 2026-12-11 | 외부 전송 확인 | 피어로 보내는 요청은 매번 확인. 자동 전송 없음 |
+| 2026-12-11 | 공개 에이전트 격리 | 전용 작업 폴더, 셸·네트워크 도구 기본 차단. 컨테이너 격리는 나중에 |
+| 2026-12-11 | 원격 개인 에이전트 | 프로토타입(2~4단계) 끝난 뒤 순서 결정 |
+
+## 참고
+
+- A2A 프로토콜: https://a2a-protocol.org
+- A2A Go SDK: https://github.com/a2aproject/a2a-go (v2.9.0, 2026-11-17)
+- ACP 실행기: SDK의 `integrations/executor/a2aacp`
+- Agent Client Protocol: https://agentclientprotocol.com
+- Codex ACP 어댑터: https://github.com/zed-industries/codex-acp
