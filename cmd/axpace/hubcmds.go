@@ -55,9 +55,10 @@ func newInitCmd() *cobra.Command {
 
 func newServeCmd() *cobra.Command {
 	var socket, tcp string
+	var background bool
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "허브 실행",
+		Short: "허브 실행 (-d: 백그라운드로 띄우고 터미널을 닫아도 계속)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			e, err := loadEnv()
@@ -66,6 +67,22 @@ func newServeCmd() *cobra.Command {
 			}
 			if socket != "" {
 				e.socket = socket
+			}
+			if background {
+				if e.hubRunning(cmd.Context()) {
+					fmt.Fprintf(cmd.OutOrStdout(), "허브가 이미 실행 중입니다: %s\n", e.socket)
+					return nil
+				}
+				var extra []string
+				if tcp != "" {
+					extra = append(extra, "--tcp", tcp)
+				}
+				if err := e.startDaemon(cmd.Context(), extra...); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "허브를 백그라운드로 켰습니다: %s\n로그: %s\n끄기: axpace stop\n",
+					e.socket, filepath.Join(e.home, config.LogDir, HubLogFile))
+				return nil
 			}
 			if tcp != "" {
 				e.cfg.TCP = tcp
@@ -120,8 +137,12 @@ func newServeCmd() *cobra.Command {
 				closeListeners()
 				return err
 			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			// The terminal closing (SIGHUP) doesn't stop a hub started with -d; it has no terminal.
 			h, err := hub.New(hub.Options{
-				Socket: e.socket, HubID: hubID,
+				OnShutdown: stop,
+				Socket:     e.socket, HubID: hubID,
 				MaxHops: e.cfg.MaxHops, Agents: e.cfg.Agents,
 				DB: db, AxpaceBin: bin, LogDir: filepath.Join(e.home, config.LogDir),
 				Logger: logger,
@@ -148,8 +169,6 @@ func newServeCmd() *cobra.Command {
 				fmt.Fprintln(out, "  (등록된 에이전트 없음: axpace agent add claude --preset claude)")
 			}
 
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
 			if tcpLn == nil {
 				return h.Serve(ctx, ln)
 			}
@@ -162,6 +181,7 @@ func newServeCmd() *cobra.Command {
 			return errors.Join(<-errc, <-errc)
 		},
 	}
+	cmd.Flags().BoolVarP(&background, "detach", "d", false, "백그라운드로 실행 (herdr처럼 터미널을 닫아도 계속 돎)")
 	cmd.Flags().StringVar(&socket, "socket", "", "유닉스 소켓 경로 (기본: ~/.axpace/axpace.sock)")
 	cmd.Flags().StringVar(&tcp, "tcp", "", "일반 A2A 도구용 TCP 입구도 열기, 예: 127.0.0.1:7777 (토큰 필요, 루프백만, 기본 꺼짐)")
 	return cmd

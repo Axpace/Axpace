@@ -30,7 +30,7 @@ func newSendCmd() *cobra.Command {
   axpace send alpha "@beta 안녕"   # echo 에이전트 alpha가 beta에게 전달`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			e, err := loadEnv()
+			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
 			}
@@ -93,7 +93,7 @@ func newTaskListCmd() *cobra.Command {
 		Short:   "최근 작업 목록",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			e, err := loadEnv()
+			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
 			}
@@ -119,7 +119,7 @@ func newTaskGetCmd() *cobra.Command {
 		Short: "작업 상세",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			e, err := loadEnv()
+			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
 			}
@@ -161,7 +161,7 @@ func newTaskCancelCmd() *cobra.Command {
 		Short: "작업 취소",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			e, err := loadEnv()
+			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
 			}

@@ -87,7 +87,7 @@ func newAgentAddCmd() *cobra.Command {
 			if a.Kind == config.KindLocalACP {
 				fmt.Fprintf(out, "  명령: %s\n  작업 폴더: %s\n", a.Cmd, a.Cwd)
 			}
-			fmt.Fprintln(out, "허브가 실행 중이면 다시 시작해야 반영됩니다.")
+			fmt.Fprintln(out, "허브가 실행 중이면 axpace restart로 반영하세요.")
 			return nil
 		},
 	}
@@ -152,7 +152,7 @@ func newAgentRmCmd() *cobra.Command {
 			if err := config.Save(e.home, e.cfg); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "삭제했습니다: %s (허브 재시작 후 반영)\n", args[0])
+			fmt.Fprintf(cmd.OutOrStdout(), "삭제했습니다: %s (axpace restart로 반영)\n", args[0])
 			return nil
 		},
 	}
