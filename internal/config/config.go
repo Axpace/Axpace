@@ -31,14 +31,13 @@ var PlannedKinds = map[string]string{
 	KindHuman:        "3단계",
 }
 
-// DefaultListen is the internal listener address. It must stay on loopback.
-const DefaultListen = "127.0.0.1:7777"
-
 // File names inside the home directory.
 const (
 	ConfigFile = "config.yaml"
-	TokenFile  = "local.token"
 	KeyFile    = "hub.key"
+	// SocketFile is the hub's Unix socket. Only the owner can open it (0600),
+	// which is what keeps other users and web pages out; there is no token.
+	SocketFile = "axpace.sock"
 )
 
 // Agent is one agent registered on this hub.
@@ -54,7 +53,8 @@ type Agent struct {
 
 // Config is the content of config.yaml.
 type Config struct {
-	Listen  string  `yaml:"listen"`
+	// Socket overrides the socket path (default: <home>/axpace.sock).
+	Socket  string  `yaml:"socket,omitempty"`
 	MaxHops int     `yaml:"maxHops,omitempty"`
 	Agents  []Agent `yaml:"agents"`
 }
@@ -74,6 +74,18 @@ func Home() (string, error) {
 	return filepath.Join(u, ".axpace"), nil
 }
 
+// SocketPath returns where the hub listens: $AXPACE_SOCKET, then config, then <home>/axpace.sock.
+// Agent processes started by the hub get AXPACE_SOCKET in their environment.
+func SocketPath(home string, c *Config) string {
+	if s := os.Getenv("AXPACE_SOCKET"); s != "" {
+		return s
+	}
+	if c != nil && c.Socket != "" {
+		return c.Socket
+	}
+	return filepath.Join(home, SocketFile)
+}
+
 // ErrNotInitialized is returned when config.yaml does not exist.
 var ErrNotInitialized = errors.New("axpace가 초기화되지 않았습니다. 먼저 `axpace init`을 실행하세요")
 
@@ -89,9 +101,6 @@ func Load(home string) (*Config, error) {
 	var c Config
 	if err := yaml.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", ConfigFile, err)
-	}
-	if c.Listen == "" {
-		c.Listen = DefaultListen
 	}
 	if c.MaxHops <= 0 {
 		c.MaxHops = DefaultMaxHops

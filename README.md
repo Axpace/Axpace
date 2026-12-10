@@ -11,10 +11,10 @@ Go 1.26 이상이 필요합니다.
 ```sh
 go install ./cmd/axpace
 
-axpace init                          # ~/.axpace 생성 (허브 키, 로컬 토큰, config.yaml)
+axpace init                          # ~/.axpace 생성 (허브 키, config.yaml)
 axpace agent add alpha               # 테스트용 echo 에이전트
 axpace agent add beta
-axpace serve                         # 127.0.0.1:7777에서 허브 실행 (다른 터미널)
+axpace serve                         # ~/.axpace/axpace.sock에서 허브 실행 (다른 터미널)
 
 axpace send alpha "안녕"             # → [alpha] 안녕
 axpace send alpha "@beta 안녕"       # alpha가 허브를 거쳐 beta에게 요청 → [alpha] beta의 답: [beta] 안녕
@@ -22,8 +22,9 @@ axpace task list                     # 보낸 쪽(local:me, agent:alpha)과 상�
 axpace task get <task-id>
 ```
 
-- 에이전트마다 `http://127.0.0.1:7777/a/<이름>`에 A2A(HTTP+JSON) 엔드포인트가 열리고, 같은 주소에서 Agent Card를 줍니다.
-- A2A 호출에는 로컬 토큰(`~/.axpace/local.token`)이 필요합니다. 허브 안의 에이전트끼리는 허브가 발급한 에이전트별 토큰으로 호출하고, 받는 쪽 작업에 `axpace/from`, `axpace/parentTask`, `axpace/hops`가 기록됩니다.
-- `AXPACE_HOME`으로 홈 디렉터리를 바꿀 수 있습니다.
+- 허브는 TCP 포트가 아니라 유닉스 소켓(`~/.axpace/axpace.sock`, 권한 0600)으로 열립니다. 내 계정만 열 수 있으므로 토큰이 없습니다(herdr와 같은 방식).
+- 에이전트마다 소켓 안의 `/a/<이름>` 경로에 A2A(HTTP+JSON) 엔드포인트와 Agent Card가 있습니다.
+- 에이전트가 다른 에이전트를 부를 때는 `X-Axpace-Agent: <자기 이름>` 헤더로 자신을 밝히고, 받는 쪽 작업에 `axpace/from`, `axpace/parentTask`, `axpace/hops`가 기록됩니다.
+- `AXPACE_HOME`으로 홈 디렉터리를, `AXPACE_SOCKET`으로 소켓 경로를 바꿀 수 있습니다.
 
 설계는 [docs/design.md](docs/design.md)를 보세요.

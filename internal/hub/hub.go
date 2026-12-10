@@ -1,5 +1,5 @@
 // Package hub assembles the Axpace hub: one A2A endpoint per agent under /a/{name},
-// local token authentication, and a small admin API for the CLI.
+// owner-only Unix socket access, and a small admin API for the CLI.
 package hub
 
 import (
@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -20,7 +19,6 @@ import (
 
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
-	"github.com/axpace/axpace/internal/identity"
 )
 
 // Caller identities recorded in a2asrv.CallContext.User.
@@ -29,15 +27,22 @@ const (
 	agentPrefix = "agent:"
 )
 
+// InternalBase is the host used in URLs of agents on the local socket.
+// Requests to it are dialed over the Unix socket, never over TCP.
+const InternalBase = "http://axpace"
+
+// AgentHeader names the agent making a call. Without it the caller is the user (local:me).
+// Like herdr's HERDR_PANE_ID, it is self-declared: anyone who can open the socket is the user anyway.
+const AgentHeader = "X-Axpace-Agent"
+
 // Options configures a Hub.
 type Options struct {
-	// BaseURL is how agents on this hub are reached, e.g. http://127.0.0.1:7777.
-	BaseURL    string
-	LocalToken string
-	HubID      string
-	MaxHops    int
-	Agents     []config.Agent
-	Logger     *slog.Logger
+	// Socket is the Unix socket path the hub serves on (used by agents calling each other).
+	Socket  string
+	HubID   string
+	MaxHops int
+	Agents  []config.Agent
+	Logger  *slog.Logger
 }
 
 // Hub hosts the user's agents.
@@ -45,23 +50,19 @@ type Hub struct {
 	opts   Options
 	log    *slog.Logger
 	agents map[string]*agent
-	// tokens maps bearer token → caller identity.
-	tokens map[string]string
 	mux    *http.ServeMux
 }
 
 type agent struct {
-	cfg     config.Agent
-	card    *a2a.AgentCard
-	store   taskstore.Store
-	handler http.Handler
-	token   string
+	cfg   config.Agent
+	card  *a2a.AgentCard
+	store taskstore.Store
 }
 
 // New builds a hub with the given agents.
 func New(opts Options) (*Hub, error) {
-	if opts.BaseURL == "" || opts.LocalToken == "" {
-		return nil, errors.New("hub: BaseURL와 LocalToken이 필요합니다")
+	if opts.Socket == "" {
+		return nil, errors.New("hub: Socket이 필요합니다")
 	}
 	if opts.MaxHops <= 0 {
 		opts.MaxHops = config.DefaultMaxHops
@@ -73,7 +74,6 @@ func New(opts Options) (*Hub, error) {
 		opts:   opts,
 		log:    opts.Logger,
 		agents: map[string]*agent{},
-		tokens: map[string]string{opts.LocalToken: UserMe},
 		mux:    http.NewServeMux(),
 	}
 	for _, ac := range opts.Agents {
@@ -81,10 +81,10 @@ func New(opts Options) (*Hub, error) {
 			return nil, fmt.Errorf("에이전트 %s: %w", ac.Name, err)
 		}
 	}
-	h.mux.HandleFunc("GET /axpace/api/hub", h.requireMe(h.handleHub))
-	h.mux.HandleFunc("GET /axpace/api/agents", h.requireMe(h.handleAgents))
-	h.mux.HandleFunc("GET /axpace/api/tasks", h.requireMe(h.handleTasks))
-	h.mux.HandleFunc("GET /axpace/api/tasks/{id}", h.requireMe(h.handleTask))
+	h.mux.HandleFunc("GET /axpace/api/hub", h.handleHub)
+	h.mux.HandleFunc("GET /axpace/api/agents", h.handleAgents)
+	h.mux.HandleFunc("GET /axpace/api/tasks", h.handleTasks)
+	h.mux.HandleFunc("GET /axpace/api/tasks/{id}", h.handleTask)
 	return h, nil
 }
 
@@ -99,11 +99,6 @@ func (h *Hub) mount(ac config.Agent) error {
 	if err != nil {
 		return err
 	}
-	token, err := identity.NewToken()
-	if err != nil {
-		return err
-	}
-
 	url := h.AgentURL(ac.Name)
 	desc := ac.Description
 	if desc == "" {
@@ -146,14 +141,13 @@ func (h *Hub) mount(ac config.Agent) error {
 	h.mux.Handle(prefix+a2asrv.WellKnownAgentCardPath, cardHandler)
 	h.mux.Handle(prefix+"/", h.authenticate(rest))
 
-	h.agents[ac.Name] = &agent{cfg: ac, card: card, store: store, handler: rest, token: token}
-	h.tokens[token] = agentPrefix + ac.Name
+	h.agents[ac.Name] = &agent{cfg: ac, card: card, store: store}
 	return nil
 }
 
 // AgentURL is the A2A base URL of an agent on this hub.
 func (h *Hub) AgentURL(name string) string {
-	return strings.TrimRight(h.opts.BaseURL, "/") + "/a/" + name
+	return InternalBase + "/a/" + name
 }
 
 // Handler returns the hub's HTTP handler.
@@ -177,14 +171,13 @@ func (h *Hub) Serve(ctx context.Context, ln net.Listener) error {
 
 // Send implements executor.Caller: agent `from` sends msg to agent `to` through the hub's A2A endpoint.
 func (h *Hub) Send(ctx context.Context, from, to string, msg *a2a.Message) (a2a.SendMessageResult, error) {
-	src, ok := h.agents[from]
-	if !ok {
+	if _, ok := h.agents[from]; !ok {
 		return nil, fmt.Errorf("알 수 없는 발신 에이전트 %q", from)
 	}
 	if _, ok := h.agents[to]; !ok {
 		return nil, fmt.Errorf("이 허브에 %q 에이전트가 없습니다", to)
 	}
-	client, err := NewClient(ctx, h.AgentURL(to), src.token)
+	client, err := NewClient(ctx, h.opts.Socket, to, from)
 	if err != nil {
 		return nil, err
 	}
@@ -192,25 +185,37 @@ func (h *Hub) Send(ctx context.Context, from, to string, msg *a2a.Message) (a2a.
 	return client.SendMessage(ctx, &a2a.SendMessageRequest{Message: msg})
 }
 
-// NewClient returns an A2A client for an agent URL on a hub, authenticated with token.
-func NewClient(ctx context.Context, agentURL, token string) (*a2aclient.Client, error) {
+// NewClient returns an A2A client for agent `to` on the hub at socket.
+// asAgent names the calling agent; empty means the user.
+func NewClient(ctx context.Context, socket, to, asAgent string) (*a2aclient.Client, error) {
 	return a2aclient.NewFromEndpoints(ctx,
-		[]*a2a.AgentInterface{a2a.NewAgentInterface(agentURL, a2a.TransportProtocolHTTPJSON)},
-		a2aclient.WithCallInterceptors(BearerToken(token)),
+		[]*a2a.AgentInterface{a2a.NewAgentInterface(InternalBase+"/a/"+to, a2a.TransportProtocolHTTPJSON)},
+		a2aclient.WithRESTTransport(SocketHTTPClient(socket)),
+		a2aclient.WithCallInterceptors(asCaller(asAgent)),
 	)
 }
 
-// BearerToken is an a2aclient.CallInterceptor that adds "Authorization: Bearer <token>".
-func BearerToken(token string) a2aclient.CallInterceptor { return bearer(token) }
+// SocketHTTPClient returns an http.Client that sends every request to the Unix socket.
+// It has no overall timeout: callers bound waits with their context.
+func SocketHTTPClient(socket string) *http.Client {
+	var d net.Dialer
+	return &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, "unix", socket)
+		},
+	}}
+}
 
-type bearer string
+type asCaller string
 
-func (b bearer) Before(ctx context.Context, req *a2aclient.Request) (context.Context, any, error) {
-	req.ServiceParams.Append("Authorization", "Bearer "+string(b))
+func (a asCaller) Before(ctx context.Context, req *a2aclient.Request) (context.Context, any, error) {
+	if a != "" {
+		req.ServiceParams.Append(AgentHeader, string(a))
+	}
 	return ctx, nil, nil
 }
 
-func (bearer) After(context.Context, *a2aclient.Response) error { return nil }
+func (asCaller) After(context.Context, *a2aclient.Response) error { return nil }
 
 // --- authentication ---
 
@@ -221,37 +226,28 @@ func callerFrom(ctx context.Context) string {
 	return s
 }
 
-func (h *Hub) identify(r *http.Request) (string, bool) {
-	auth := r.Header.Get("Authorization")
-	tok, ok := strings.CutPrefix(auth, "Bearer ")
-	if !ok {
-		return "", false
+// identify names the caller. Reaching the socket at all means the request comes from the
+// hub owner's account (the socket is 0600), so the only question is which agent, if any.
+func (h *Hub) identify(r *http.Request) (string, error) {
+	name := r.Header.Get(AgentHeader)
+	if name == "" {
+		return UserMe, nil
 	}
-	who, ok := h.tokens[strings.TrimSpace(tok)]
-	return who, ok
+	if _, ok := h.agents[name]; !ok {
+		return "", fmt.Errorf("알 수 없는 에이전트 %q", name)
+	}
+	return agentPrefix + name, nil
 }
 
 func (h *Hub) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		who, ok := h.identify(r)
-		if !ok {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, "unauthenticated", http.StatusUnauthorized)
+		who, err := h.identify(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, who)))
 	})
-}
-
-func (h *Hub) requireMe(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		who, ok := h.identify(r)
-		if !ok || who != UserMe {
-			http.Error(w, "unauthenticated", http.StatusUnauthorized)
-			return
-		}
-		next(w, r)
-	}
 }
 
 // callerInterceptor puts the authenticated caller into the A2A CallContext,
@@ -304,7 +300,7 @@ type TaskInfo struct {
 // HubInfo is returned by GET /axpace/api/hub.
 type HubInfo struct {
 	HubID  string   `json:"hubId"`
-	URL    string   `json:"url"`
+	Socket string   `json:"socket"`
 	Agents []string `json:"agents"`
 }
 
@@ -318,7 +314,7 @@ func (h *Hub) names() []string {
 }
 
 func (h *Hub) handleHub(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, HubInfo{HubID: h.opts.HubID, URL: h.opts.BaseURL, Agents: h.names()})
+	writeJSON(w, http.StatusOK, HubInfo{HubID: h.opts.HubID, Socket: h.opts.Socket, Agents: h.names()})
 }
 
 func (h *Hub) handleAgents(w http.ResponseWriter, r *http.Request) {

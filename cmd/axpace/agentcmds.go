@@ -41,7 +41,7 @@ func newAgentAddCmd() *cobra.Command {
 			if err := config.Save(e.home, e.cfg); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "등록했습니다: %s (%s) → %s\n", a.Name, a.Kind, e.agentURL(a.Name))
+			fmt.Fprintf(cmd.OutOrStdout(), "등록했습니다: %s (%s)\n", a.Name, a.Kind)
 			fmt.Fprintln(cmd.OutOrStdout(), "허브가 실행 중이면 다시 시작해야 반영됩니다.")
 			return nil
 		},
@@ -70,7 +70,7 @@ func newAgentListCmd() *cobra.Command {
 				isLive[r.Name] = true
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "이름\t종류\t상태\tURL")
+			fmt.Fprintln(w, "이름\t종류\t상태\t설명")
 			for _, a := range e.cfg.Agents {
 				state := "중지됨"
 				if isLive[a.Name] {
@@ -78,7 +78,7 @@ func newAgentListCmd() *cobra.Command {
 				} else if live {
 					state = "재시작 필요"
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", a.Name, a.Kind, state, e.agentURL(a.Name))
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", a.Name, a.Kind, state, a.Description)
 			}
 			return w.Flush()
 		},
