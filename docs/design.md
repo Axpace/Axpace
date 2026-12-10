@@ -1,4 +1,4 @@
-# Axpace 설계 문서 (초안 v2)
+# Axpace 설계 문서 (v3)
 
 > 상태: 초안 · 작성일 2026-12-11 · 대상: 1단계(설계 확정)
 >
@@ -88,17 +88,19 @@ SDK 구조와 설계에서 쓰는 부분은 다음과 같다.
 
 카드는 받은 시점에 검증하고 저장한다. Axpace 허브가 서명한 카드면 서명을 확인하고 허브 ID를 기록한다(7장). 주기적으로(기본 6시간) 다시 받아 스킬이나 엔드포인트 변경을 반영한다.
 
-### 4.2 알맞은 에이전트 고르기
+### 4.2 알맞은 에이전트 고르기 (사람이 최종 선택)
 
-요청 문장과 카드의 스킬 정보(이름, 설명, 태그, 예시, 입출력 MIME 타입)를 비교해 후보를 고른다.
+**에이전트가 판단해서 추천 순서를 정하고, 사용자가 고른다.** 허브는 점수를 매기거나 보여주지 않는다.
 
-1. **필터**: 필요한 출력 형식(예: `image/png`)을 낼 수 없는 에이전트, 연결이 끊긴 에이전트, 내가 차단한 피어를 뺀다.
-2. **점수**: 처음에는 스킬 텍스트와 요청의 키워드/임베딩 유사도로 점수를 매긴다. 이전에 같은 에이전트에게 맡긴 결과에 내가 준 평가(👍/👎)가 있으면 가산한다.
-3. **선택**:
-   - CLI: `axpace find "캐릭터 컨셉 아트 3종"` → 후보와 이유를 보여주고, `axpace send --auto "..."`는 1순위로 보낸다.
-   - 내 에이전트(Claude Code 등): MCP 도구 `find_agents`로 후보를 받고, 에이전트가 직접 판단해 `send_message`로 보낸다. 판단을 LLM인 에이전트에게 맡기는 것이 가장 자연스럽다.
+1. **후보 수집 (허브)**: `find_agents`가 카탈로그에서 필요한 출력 형식(예: `image/png`)을 낼 수 없는 에이전트, 연결이 끊긴 에이전트, 내가 차단한 피어만 걸러서 카드의 스킬 정보(이름, 설명, 태그, 예시, 입출력 형식)와 이전에 내가 남긴 평가를 그대로 돌려준다.
+2. **추천 (에이전트)**: Claude Code 같은 LLM 에이전트가 작업 맥락과 카드를 보고 추천 순서와 이유를 정한다.
+3. **선택 (사용자)**: 에이전트가 `propose_recipients`로 추천 목록을 올리면 inbox에 선택 항목이 생긴다. 사용자는 추천 목록 중 하나를 고르거나, 다른 에이전트를 지정하거나, 보내지 않기로 한다. 이 선택이 곧 외부 전송 확인이다(4.3).
 
-외부로 나가는 요청은 내 코드나 파일이 다른 사람에게 가는 일이므로, **보내기 전 확인 정책**을 둔다(기본: 피어 에이전트로 가는 요청은 사용자에게 확인. 내 에이전트끼리는 확인 없음).
+CLI에서 직접 요청할 때도 같다. `axpace find "캐릭터 컨셉 아트 3종"`은 후보 카드를 보여주기만 하고, 사용자가 `axpace send <peer/agent>`로 보낸다. 자동으로 1순위에 보내는 기능은 두지 않는다.
+
+### 4.3 외부 전송 확인
+
+피어 에이전트로 가는 요청은 내 코드나 파일이 다른 사람에게 가는 일이므로 **매번 사용자 확인을 받는다.** 확인 화면에는 받는 사람(허브 ID, 에이전트), 보낼 메시지 전문, 첨부 파일 목록이 나온다. 신뢰한 상대에게 자동 전송하는 옵션은 두지 않는다. 내 에이전트끼리의 요청은 확인하지 않는다.
 
 ## 5. 에이전트 종류와 등록
 
@@ -138,8 +140,8 @@ axpace agent publish concept-artist \
 
 ### 6.1 내가 전문가에게 요청
 
-1. Claude Code가 게임 작업 중 `find_agents("캐릭터 컨셉 아트")` → 카탈로그에서 `kim/concept-artist`가 1순위.
-2. `send_message(to="kim/concept-artist", text=..., files=[참고 이미지])` → 보내기 전 확인 정책에 따라 내 inbox에 "외부 전송 확인"이 뜨고, 승인하면 진행.
+1. Claude Code가 게임 작업 중 `find_agents("캐릭터 컨셉 아트")`로 후보 카드를 받는다.
+2. Claude Code가 후보를 판단해 `propose_recipients(candidates=[kim/concept-artist, lee/pixel-art], text=..., files=[참고 이미지])`를 호출 → 내 inbox에 추천 순서, 이유, 보낼 내용이 뜬다. 사용자가 `kim/concept-artist`를 고르면 전송된다.
 3. 내 허브의 `ProxyExecutor`가 상대 공개 URL로 A2A `SendMessage`. 요청에 내 허브 서명 토큰을 붙인다.
 4. 상대 허브는 요청을 **`submitted` 상태로 inbox에 보관**하고, 승인 정책을 적용한다(6.3).
 5. 승인되면 상대 에이전트가 작업하고, 중간에 질문이 있으면 `input-required` → 내 쪽 태스크에도 그대로 반영되어 Claude Code나 내가 답한다.
@@ -153,8 +155,9 @@ axpace agent publish concept-artist \
 
 | MCP 도구 | 설명 |
 |---|---|
-| `find_agents(query, output?)` | 카탈로그에서 후보 목록과 점수, 이유 |
-| `send_message(to, text, files?, context_id?, wait?)` | 내 에이전트 또는 피어 에이전트에게 전송 |
+| `find_agents(query, output?)` | 카탈로그에서 조건에 맞는 후보 카드 (점수 없음) |
+| `propose_recipients(candidates, text, files?, context_id?)` | 추천 순서대로 후보를 올리고 사용자 선택을 기다림. 선택되면 전송하고 task id 반환 |
+| `send_message(to, text, files?, context_id?, wait?)` | 내 에이전트에게 바로 전송. 피어 에이전트가 대상이면 `propose_recipients`와 같은 확인을 거친다 |
 | `get_task(task_id)` | 상태와 결과(Artifact 파일 경로) 조회 |
 | `reply(task_id, text)` | `input-required` 태스크에 답변 |
 | `ask_user(text)` | 사용자 inbox로 질문 |
@@ -185,7 +188,7 @@ agents:
 - 수동 승인 대기 중인 태스크는 `submitted` 상태로 두고 상태 메시지에 "제공자 승인 대기 중"을 넣는다. 거절하면 `rejected`, 일정 시간(기본 72시간) 동안 처리하지 않으면 자동 `rejected`.
 - 한도를 넘으면 실행하지 않고 `rejected`와 사유를 돌려준다.
 
-inbox에는 세 종류가 모인다: (1) 받은 요청 승인 대기, (2) 내 에이전트의 질문·권한 요청, (3) 외부로 보낼 요청 확인.
+inbox에는 세 종류가 모인다: (1) 받은 요청 승인 대기, (2) 내 에이전트의 질문·권한 요청, (3) 보낼 상대 선택과 외부 전송 확인.
 
 ### 6.4 추적과 안전장치
 
@@ -251,14 +254,15 @@ axpace peer add <허브 URL | 카드 URL>         # 카탈로그에 추가 (서�
 axpace peer list | show <peer> | rm <peer> | block <허브 ID>
 
 # 찾기와 요청
-axpace find "<요청 내용>" [--output image/png]
+axpace find "<요청 내용>" [--output image/png]   # 후보 카드만 보여줌
 axpace send <agent|peer/agent> "<메시지>" [--file PATH] [--context ID] [--wait]
-axpace send --auto "<메시지>"                 # find 1순위로 전송
+                                              # 피어 대상이면 전송 전 확인
 axpace task list | get <id> | watch <id> | cancel <id> | tree <id>
 axpace rate <task-id> good|bad                # 결과 평가
 
 # 받은 요청
-axpace inbox                                  # 승인 대기, 질문, 외부 전송 확인
+axpace inbox                                  # 승인 대기, 질문, 상대 선택·전송 확인
+axpace choose <item-id> <번호|peer/agent> | axpace choose <item-id> --cancel
 axpace approve <task-id> | reject <task-id> "사유"
 axpace reply <task-id> "답변" [--file PATH]
 
@@ -289,15 +293,21 @@ internal/config/
 | 2. 코어 + CLI 뼈대 | `init`, `serve`, `agent add/list`, `send`, `task`, 테넌트 라우팅, 에코 에이전트 | 한 허브 안의 에코 에이전트 A→B 왕복 테스트 |
 | 3. 로컬 에이전트 | `a2aacp`로 Claude Code·Codex, MCP 주입, `inbox`/`reply`, SQLite | Claude Code가 Codex에 작업을 맡기고 결과를 받음 |
 | 4. 피어 네트워크 | 허브 키, 카드 서명, 공개 리스너, `publish`, `peer add`, 허브 간 JWT, 승인 정책, `find` | 허브 두 개(서로 다른 사용자 가정)를 터널로 띄우고, A의 Claude Code가 B의 공개 에이전트를 찾아 요청 → B가 inbox에서 승인 → 이미지 결과가 A로 돌아옴 |
-| 5. 원격 개인 에이전트 | `remote-a2a`/`remote-bridge`로 Dots·Duet·Muse | 1개 이상 연결 |
+| 5. 원격 개인 에이전트 | `remote-a2a`/`remote-bridge`로 Dots·Duet·Muse. 2~4단계 프로토타입이 끝난 뒤 순서를 정한다 | 1개 이상 연결 |
 | 6. 중계 서버 + 디렉터리 + 크레딧 | 중계, 공용 디렉터리 검색, 중앙 원장, 평판 | 별도 설계 문서로 진행 |
 
-## 12. 아직 열려 있는 것
+## 12. 결정 기록
 
-1. **찾기의 판단 주체**: CLI의 `find`는 단순 점수로 하고, 실제 선택은 LLM 에이전트(MCP `find_agents`)에게 맡기는 기본안으로 괜찮은지.
-2. **외부 전송 확인 기본값**: 피어 에이전트로 보내는 요청을 매번 확인할지, 신뢰한 피어는 자동으로 보낼지.
-3. **공개 에이전트 샌드박스 수준**: 작업 디렉터리 제한만 할지, 컨테이너 격리까지 갈지.
-4. **원격 개인 에이전트 우선순위**: 5단계에서 Dots, Duet, Muse 중 무엇부터 붙일지.
+| 날짜 | 주제 | 결정 |
+|---|---|---|
+| 2026-12-11 | 상대 찾기 | Agent Card 카탈로그에서 고른다 |
+| 2026-12-11 | 외부 노출 | 각자 터널, 필요하면 나중에 중계 서버 |
+| 2026-12-11 | 받은 요청 | inbox에 쌓이고 사용자별 설정으로 자동/수동 승인 |
+| 2026-12-11 | 대가 | 처음엔 무료, 이후 크레딧 차감과 보상 |
+| 2026-12-11 | 선택 주체 | 점수 표시 없이 에이전트가 추천 순서를 정하고, 사용자가 고른다 |
+| 2026-12-11 | 외부 전송 확인 | 피어로 보내는 요청은 매번 확인. 자동 전송 없음 |
+| 2026-12-11 | 공개 에이전트 격리 | 전용 작업 폴더, 셸·네트워크 도구 기본 차단. 컨테이너 격리는 나중에 |
+| 2026-12-11 | 원격 개인 에이전트 | 프로토타입(2~4단계) 끝난 뒤 순서 결정 |
 
 ## 참고
 
