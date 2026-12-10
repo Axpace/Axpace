@@ -74,6 +74,30 @@ axpace rate <task-id> good                               # 다음에 찾을 때 
 - 같은 주소에서 처음과 다른 허브 키가 오면(SSH known_hosts처럼) 막고 알려 줍니다. 카탈로그는 6시간마다 다시 받습니다(`axpace peer refresh`).
 - 크레딧은 자리만 있습니다: 공개 카드에 가격 0의 크레딧 확장, 요청에 `axpace/credits/maxSpend: 0`, 주고받은 기록(원장)은 금액 0으로 남습니다.
 
+### 링크 없이 찾기: 중앙 디렉터리
+
+`peer add`로 링크를 주고받지 않아도, 디렉터리(허브들의 전화번호부)에 올라온 에이전트 중에서 찾아 보낼 수 있습니다. 디렉터리는 "누가 어떤 에이전트를 공개했는지"만 알고, 요청과 결과는 지금처럼 허브끼리 바로 오갑니다.
+
+```sh
+# 디렉터리 운영자 (여러 사람이 닿는 곳에 한 번 띄움)
+axpace directory serve --url https://directory.example.com --listen 127.0.0.1:7790
+
+# 모든 허브
+axpace directory use https://directory.example.com      # 공개 에이전트를 올리고, find에서 함께 찾음
+axpace directory use https://directory.example.com --unlisted   # 찾기만, 내 허브는 올리지 않음
+axpace directory                                         # 등록 상태
+axpace directory off
+
+# 쓰는 쪽: peer add 없이
+axpace find "캐릭터 컨셉 아트" --output image/png        # kim/artist (디렉터리에서 찾음: https://kim-hub...)
+axpace send kim/artist "주인공 컨셉 아트 3종"            # 확인 화면에 "디렉터리에서 찾음"이 나오고, 고르면 kim 허브를 자동 추가
+```
+
+- 공개 입구가 열려 있고 공개한 에이전트가 있는 허브만 올라갑니다. 켜질 때, 에이전트를 공개·삭제할 때, 6시간마다 다시 올리고, 24시간 소식이 없으면 검색에서 빠집니다.
+- 디렉터리는 허브가 서명한 등록 요청을 받으면 그 주소에 직접 접속해서, 그 주소의 허브 키가 서명한 허브와 같을 때만 올립니다. 남의 주소를 자기 것이라고 올릴 수 없습니다.
+- 반대로 디렉터리가 틀린 정보를 줘도, 고를 때 내 허브가 그 주소의 허브 키를 다시 확인하고 다르면 보내지 않습니다.
+- 공식 디렉터리 주소는 아직 없습니다. 중계 서버와 크레딧 정산은 이후 단계입니다.
+
 ### 연결 구조
 
 - 허브는 TCP 포트가 아니라 유닉스 소켓(`~/.axpace/axpace.sock`, 권한 0600)으로 열립니다. 내 계정만 열 수 있으므로 토큰이 없습니다(herdr와 같은 방식).

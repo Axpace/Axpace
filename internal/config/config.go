@@ -262,8 +262,20 @@ type Config struct {
 	TCP     string `yaml:"tcp,omitempty"`
 	MaxHops int    `yaml:"maxHops,omitempty"`
 	// Public is the public entrance for published agents (step 4).
-	Public Public  `yaml:"public,omitempty"`
-	Agents []Agent `yaml:"agents"`
+	Public Public `yaml:"public,omitempty"`
+	// Directory is the central directory of hubs (design §7.5).
+	Directory Directory `yaml:"directory,omitempty"`
+	Agents    []Agent   `yaml:"agents"`
+}
+
+// Directory configures the central directory: a phone book of hubs and their published agents,
+// so finding other people's agents needs no link. The hub registers its published agents there
+// (when the public entrance is open) and find also searches it.
+type Directory struct {
+	// URL is the directory's address (e.g. https://directory.example.com). Empty: not used.
+	URL string `yaml:"url,omitempty"`
+	// Unlisted keeps this hub out of the directory while still searching it.
+	Unlisted bool `yaml:"unlisted,omitempty"`
 }
 
 // DefaultMaxHops limits how deep agent-to-agent call chains can go.

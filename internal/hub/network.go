@@ -52,6 +52,8 @@ func (h *Hub) networkRoutes() {
 	m.HandleFunc("GET /axpace/api/approvals", h.handleApprovals)
 	m.HandleFunc("POST /axpace/api/approvals/{task}/{action}", h.handleDecide)
 	m.HandleFunc("POST /axpace/api/rate", h.handleRate)
+	m.HandleFunc("GET /axpace/api/directory", h.handleDirStatus)
+	m.HandleFunc("POST /axpace/api/directory/register", h.handleDirectoryRegister)
 }
 
 // --- other people's agents on the socket: /p/<peer>/<agent> ---
@@ -206,6 +208,11 @@ func (h *Hub) AddPeer(ctx context.Context, url, name string) (store.Peer, error)
 	if err != nil {
 		return store.Peer{}, err
 	}
+	return h.addFetched(ctx, p, name)
+}
+
+// addFetched adds a fetched hub to the catalog under name (empty: a name from the hub).
+func (h *Hub) addFetched(ctx context.Context, p store.Peer, name string) (store.Peer, error) {
 	if p.HubID != "" && p.HubID == h.opts.HubID {
 		return store.Peer{}, errors.New("내 허브입니다")
 	}
@@ -291,8 +298,9 @@ func (h *Hub) RefreshPeers(ctx context.Context) []store.Peer {
 	return out
 }
 
-// Background runs periodic work (catalog refresh) until ctx ends.
+// Background runs periodic work (catalog refresh, directory listing) until ctx ends.
 func (h *Hub) Background(ctx context.Context) {
+	go h.directoryLoop(ctx)
 	every := h.opts.RefreshEvery
 	if every == 0 {
 		every = 6 * time.Hour
@@ -390,7 +398,11 @@ func (h *Hub) handleUnblock(w http.ResponseWriter, r *http.Request) {
 // agent judges which fits best, and the user picks (design §4.2).
 type Candidate struct {
 	// Agent is what to pass as recipient: a name of the user's agent, or peer/agent.
-	Agent       string   `json:"agent"`
+	Agent string `json:"agent"`
+	// Source is where the candidate was found: mine, catalog (axpace peer add) or directory.
+	Source string `json:"source"`
+	// Hub is the address of a directory candidate's hub (added to the catalog when chosen).
+	Hub         string   `json:"hub,omitempty"`
 	Mine        bool     `json:"mine,omitempty"`
 	HubID       string   `json:"hubId,omitempty"`
 	Signed      bool     `json:"signed"`
@@ -411,16 +423,32 @@ type Skill struct {
 	Examples    []string `json:"examples,omitempty"`
 }
 
+// Where a candidate was found.
+const (
+	SourceMine      = "mine"
+	SourceCatalog   = "catalog"
+	SourceDirectory = "directory"
+)
+
+// FindResult is the answer of GET /axpace/api/find.
+type FindResult struct {
+	Candidates []Candidate `json:"candidates"`
+	// Directory is the directory searched, if any; DirectoryError why it failed.
+	Directory      string `json:"directory,omitempty"`
+	DirectoryError string `json:"directoryError,omitempty"`
+}
+
 // MaxCandidates caps a find result.
 const MaxCandidates = 30
 
 // Find lists candidates for a request: the user's agents (except `exclude`) and catalog agents that
 // can produce `output` (if given), are reachable and not blocked. Agents whose card mentions words
 // of the query come first; nothing is scored or hidden for not matching.
-func (h *Hub) Find(ctx context.Context, query, output, exclude string) ([]Candidate, error) {
+func (h *Hub) Find(ctx context.Context, query, output, exclude string) (FindResult, error) {
+	res := FindResult{Directory: h.dir.config().URL}
 	ratings, err := h.opts.DB.Ratings(ctx)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	var all []Candidate
 	for _, n := range h.names() {
@@ -429,12 +457,12 @@ func (h *Hub) Find(ctx context.Context, query, output, exclude string) ([]Candid
 			continue
 		}
 		c := cardCandidate(n, a.card)
-		c.Mine, c.Signed = true, true
+		c.Mine, c.Signed, c.Source = true, true, SourceMine
 		all = append(all, c)
 	}
 	peers, err := h.opts.DB.Peers(ctx)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	for _, p := range peers {
 		if p.Blocked || p.Error != "" {
@@ -446,13 +474,20 @@ func (h *Hub) Find(ctx context.Context, query, output, exclude string) ([]Candid
 				continue
 			}
 			c := cardCandidate(pa.Ref(), card)
-			c.HubID, c.Signed = p.HubID, p.HubID != ""
+			c.HubID, c.Signed, c.Source = p.HubID, p.HubID != "", SourceCatalog
 			all = append(all, c)
 		}
 	}
+	// The directory finds hubs without a link; its candidates are filtered by output there.
+	dir, err := h.searchDirectory(ctx, query, output)
+	if err != nil {
+		res.DirectoryError = err.Error()
+		h.log.Warn("디렉터리 검색 실패", "directory", res.Directory, "err", err)
+	}
+	all = append(all, dir...)
 	var out []Candidate
 	for _, c := range all {
-		if output != "" && !producesType(c.Output, output) {
+		if output != "" && !catalog.ProducesType(c.Output, output) {
 			continue
 		}
 		r := ratings[c.Agent]
@@ -477,7 +512,8 @@ func (h *Hub) Find(ctx context.Context, query, output, exclude string) ([]Candid
 	if out == nil {
 		out = []Candidate{}
 	}
-	return out, nil
+	res.Candidates = out
+	return res, nil
 }
 
 func cardCandidate(ref string, card *a2a.AgentCard) Candidate {
@@ -487,20 +523,6 @@ func cardCandidate(ref string, card *a2a.AgentCard) Candidate {
 		c.Output = append(c.Output, s.OutputModes...)
 	}
 	return c
-}
-
-// producesType reports whether one of the modes covers want (image/png matches image/png, image/*, */*).
-func producesType(modes []string, want string) bool {
-	want = strings.ToLower(want)
-	wantMain, _, _ := strings.Cut(want, "/")
-	for _, m := range modes {
-		m = strings.ToLower(m)
-		main, sub, _ := strings.Cut(m, "/")
-		if m == want || m == "*/*" || (sub == "*" && main == wantMain) || strings.HasSuffix(want, "/*") && main == wantMain {
-			return true
-		}
-	}
-	return false
 }
 
 func (h *Hub) handleFind(w http.ResponseWriter, r *http.Request) {
@@ -545,10 +567,17 @@ func (h *Hub) Propose(ctx context.Context, req ProposeRequest) (*store.Proposal,
 	if len(req.Candidates) == 0 {
 		return nil, errors.New("받을 후보(candidates)가 하나 이상 필요합니다")
 	}
-	for _, c := range req.Candidates {
-		if _, _, err := h.opts.DB.PeerAgent(ctx, c.Agent); err != nil {
-			return nil, fmt.Errorf("후보 %s: %w (axpace peer list로 확인)", c.Agent, err)
+	for i, c := range req.Candidates {
+		req.Candidates[i].URL, req.Candidates[i].HubID = "", ""
+		if _, _, err := h.opts.DB.PeerAgent(ctx, c.Agent); err == nil {
+			continue
 		}
+		// Found in the directory: remember its hub so choosing it can add it to the catalog.
+		hit, ok := h.directoryHit(c.Agent)
+		if !ok {
+			return nil, fmt.Errorf("후보 %s: 모르는 에이전트입니다 (find_agents / axpace find로 먼저 찾으세요)", c.Agent)
+		}
+		req.Candidates[i].URL, req.Candidates[i].HubID = hit.URL, hit.HubID
 	}
 	var total int64
 	for i, f := range req.Files {
@@ -587,17 +616,36 @@ func (h *Hub) Choose(ctx context.Context, id, choice string) (*store.Proposal, *
 		return p, nil, fmt.Errorf("이미 처리된 확인 요청입니다 (%s)", p.Status)
 	}
 	target := choice
+	var picked store.Candidate
 	if n, err := strconv.Atoi(choice); err == nil {
 		if n < 1 || n > len(p.Candidates) {
 			return p, nil, fmt.Errorf("후보 번호는 1부터 %d까지입니다", len(p.Candidates))
 		}
-		target = p.Candidates[n-1].Agent
+		picked = p.Candidates[n-1]
+		target = picked.Agent
+	} else {
+		for _, c := range p.Candidates {
+			if c.Agent == target {
+				picked = c
+			}
+		}
 	}
 	if p.ReplyTo != "" && target != p.Candidates[0].Agent {
 		return p, nil, errors.New("질문에 대한 답은 그 작업의 에이전트에게만 보낼 수 있습니다")
 	}
 	if _, _, err := h.opts.DB.PeerAgent(ctx, target); err != nil {
-		return p, nil, fmt.Errorf("%s: %w", target, err)
+		// A candidate found in the directory: add its hub to the catalog now, the user chose it.
+		if picked.URL == "" {
+			if hit, ok := h.directoryHit(target); ok {
+				picked = store.Candidate{Agent: target, URL: hit.URL, HubID: hit.HubID}
+			}
+		}
+		if picked.URL == "" || picked.HubID == "" {
+			return p, nil, fmt.Errorf("%s: %w", target, err)
+		}
+		if err := h.adoptFromDirectory(ctx, target, picked.URL, picked.HubID); err != nil {
+			return p, nil, err
+		}
 	}
 	msg := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(p.Text))
 	for _, f := range p.Files {

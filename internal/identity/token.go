@@ -170,3 +170,6 @@ func unb64JSON(s string, v any) error {
 	}
 	return json.Unmarshal(b, v)
 }
+
+// PrivateKey is a hub key.
+type PrivateKey = ed25519.PrivateKey

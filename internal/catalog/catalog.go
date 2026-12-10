@@ -211,3 +211,38 @@ func getJSON(ctx context.Context, client *http.Client, u string, out any) error 
 	}
 	return json.Unmarshal(b, out)
 }
+
+// ProducesType reports whether one of the modes covers want (image/png matches image/png, image/*, */*).
+func ProducesType(modes []string, want string) bool {
+	want = strings.ToLower(want)
+	wantMain, _, _ := strings.Cut(want, "/")
+	for _, m := range modes {
+		m = strings.ToLower(m)
+		main, sub, _ := strings.Cut(m, "/")
+		if m == want || m == "*/*" || (sub == "*" && main == wantMain) || strings.HasSuffix(want, "/*") && main == wantMain {
+			return true
+		}
+	}
+	return false
+}
+
+// CardOutputs lists every output type a card declares (default and per skill).
+func CardOutputs(c *a2a.AgentCard) []string {
+	out := append([]string{}, c.DefaultOutputModes...)
+	for _, s := range c.Skills {
+		out = append(out, s.OutputModes...)
+	}
+	return out
+}
+
+// Mentions reports whether the text mentions any word of the query (case-insensitive).
+// It only orders results: nothing is hidden for not matching.
+func Mentions(text, query string) bool {
+	text = strings.ToLower(text)
+	for _, w := range strings.Fields(strings.ToLower(query)) {
+		if strings.Contains(text, w) {
+			return true
+		}
+	}
+	return false
+}
