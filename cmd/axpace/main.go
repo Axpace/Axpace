@@ -30,6 +30,9 @@ func newRoot() *cobra.Command {
 		newAgentCmd(),
 		newSendCmd(),
 		newTaskCmd(),
+		newInboxCmd(),
+		newReplyCmd(),
+		newMCPCmd(),
 	)
 	return root
 }

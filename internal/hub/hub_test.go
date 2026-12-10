@@ -15,6 +15,7 @@ import (
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/hub"
+	"github.com/axpace/axpace/internal/store"
 )
 
 func startHub(t *testing.T, agents ...config.Agent) string {
@@ -24,7 +25,7 @@ func startHub(t *testing.T, agents ...config.Agent) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := hub.New(hub.Options{Socket: sock, HubID: "hub:test", MaxHops: 2, Agents: agents})
+	h, err := hub.New(hub.Options{Socket: sock, HubID: "hub:test", MaxHops: 2, Agents: agents, DB: newDB(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,13 +36,23 @@ func startHub(t *testing.T, agents ...config.Agent) string {
 	return sock
 }
 
+func newDB(t *testing.T) *store.DB {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "axpace.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
 func echo(name string) config.Agent { return config.Agent{Name: name, Kind: config.KindEcho} }
 
 func send(t *testing.T, sock, to, text string) *a2a.Task {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c, err := hub.NewClient(ctx, sock, to, "")
+	c, err := hub.NewClient(ctx, sock, to, hub.Identity{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,9 +168,13 @@ func TestCardAndUnknownAgentHeader(t *testing.T) {
 }
 
 func TestUnknownKindRejected(t *testing.T) {
-	_, err := hub.New(hub.Options{Socket: "/tmp/x.sock", Agents: []config.Agent{{Name: "c", Kind: config.KindLocalACP}}})
-	if err == nil || !strings.Contains(err.Error(), "3단계") {
+	_, err := hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Agents: []config.Agent{{Name: "c", Kind: config.KindRemoteA2A}}})
+	if err == nil || !strings.Contains(err.Error(), "4단계") {
 		t.Fatalf("err = %v", err)
+	}
+	_, err = hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), AxpaceBin: "axpace", Agents: []config.Agent{{Name: "c", Kind: config.KindLocalACP}}})
+	if err == nil || !strings.Contains(err.Error(), "cmd") {
+		t.Fatalf("local-acp without cmd: err = %v", err)
 	}
 }
 
