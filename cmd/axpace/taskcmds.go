@@ -36,7 +36,7 @@ func newSendCmd() *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
-			client, err := hub.NewClient(ctx, e.agentURL(args[0]), e.token)
+			client, err := hub.NewClient(ctx, e.socket, args[0], "")
 			if err != nil {
 				return err
 			}
@@ -169,7 +169,7 @@ func newTaskCancelCmd() *cobra.Command {
 			if err := e.admin(cmd.Context(), "/axpace/api/tasks/"+args[0], &ti); err != nil {
 				return err
 			}
-			client, err := hub.NewClient(cmd.Context(), e.agentURL(ti.Agent), e.token)
+			client, err := hub.NewClient(cmd.Context(), e.socket, ti.Agent, "")
 			if err != nil {
 				return err
 			}

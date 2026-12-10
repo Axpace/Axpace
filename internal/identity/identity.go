@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 )
 
 // GenerateKey creates a new hub key and writes it to path as PKCS#8 PEM (0600).
@@ -61,39 +60,6 @@ func LoadKey(path string) (ed25519.PrivateKey, error) {
 func HubID(pub ed25519.PublicKey) string {
 	sum := sha256.Sum256(pub)
 	return "hub:" + hex.EncodeToString(sum[:8])
-}
-
-// NewToken returns a random 256-bit token as hex.
-func NewToken() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
-}
-
-// WriteToken writes a token file (0600), refusing to overwrite.
-func WriteToken(path, token string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.WriteString(token + "\n")
-	return err
-}
-
-// ReadToken reads a token file.
-func ReadToken(path string) (string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	t := strings.TrimSpace(string(b))
-	if t == "" {
-		return "", fmt.Errorf("%s가 비어 있습니다", path)
-	}
-	return t, nil
 }
 
 // HubIDOf returns the hub ID for a private key.

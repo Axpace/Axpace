@@ -6,21 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/axpace/axpace/internal/config"
-	"github.com/axpace/axpace/internal/identity"
+	"github.com/axpace/axpace/internal/hub"
 )
 
-// env is what most commands need: the home dir, config and local token.
+// env is what most commands need: the home dir, config and the hub's socket.
 type env struct {
-	home  string
-	cfg   *config.Config
-	token string
+	home   string
+	cfg    *config.Config
+	socket string
 }
 
 func loadEnv() (*env, error) {
@@ -32,25 +30,18 @@ func loadEnv() (*env, error) {
 	if err != nil {
 		return nil, err
 	}
-	token, err := identity.ReadToken(filepath.Join(home, config.TokenFile))
-	if err != nil {
-		return nil, err
-	}
-	return &env{home: home, cfg: cfg, token: token}, nil
+	return &env{home: home, cfg: cfg, socket: config.SocketPath(home, cfg)}, nil
 }
-
-func (e *env) hubURL() string { return "http://" + e.cfg.Listen }
-
-func (e *env) agentURL(name string) string { return e.hubURL() + "/a/" + name }
 
 // admin calls the hub's admin API and decodes the JSON response into out.
 func (e *env) admin(ctx context.Context, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.hubURL()+path, nil)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hub.InternalBase+path, nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+e.token)
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := hub.SocketHTTPClient(e.socket).Do(req)
 	if err != nil {
 		return hubDown(err)
 	}
@@ -66,10 +57,9 @@ func (e *env) admin(ctx context.Context, path string, out any) error {
 	return json.Unmarshal(body, out)
 }
 
-// hubDown turns "connection refused" into a hint to start the hub.
+// hubDown turns "no socket" / "connection refused" into a hint to start the hub.
 func hubDown(err error) error {
-	var op *net.OpError
-	if errors.As(err, &op) && errors.Is(err, syscall.ECONNREFUSED) {
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) {
 		return errors.New("허브에 연결할 수 없습니다. `axpace serve`가 실행 중인지 확인하세요")
 	}
 	return err

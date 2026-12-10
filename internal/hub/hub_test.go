@@ -3,30 +3,28 @@ package hub_test
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
-	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
 
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/hub"
 )
 
-const token = "test-token"
-
 func startHub(t *testing.T, agents ...config.Agent) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	sock := filepath.Join(t.TempDir(), "axpace.sock")
+	ln, err := hub.Listen(sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := "http://" + ln.Addr().String()
-	h, err := hub.New(hub.Options{BaseURL: base, LocalToken: token, HubID: "hub:test", MaxHops: 2, Agents: agents})
+	h, err := hub.New(hub.Options{Socket: sock, HubID: "hub:test", MaxHops: 2, Agents: agents})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,16 +32,16 @@ func startHub(t *testing.T, agents ...config.Agent) string {
 	done := make(chan struct{})
 	go func() { _ = h.Serve(ctx, ln); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
-	return base
+	return sock
 }
 
 func echo(name string) config.Agent { return config.Agent{Name: name, Kind: config.KindEcho} }
 
-func send(t *testing.T, base, to, text string) *a2a.Task {
+func send(t *testing.T, sock, to, text string) *a2a.Task {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c, err := hub.NewClient(ctx, base+"/a/"+to, token)
+	c, err := hub.NewClient(ctx, sock, to, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,40 +112,60 @@ func TestHopLimit(t *testing.T) {
 	}
 }
 
-func TestAuthRequired(t *testing.T) {
-	base := startHub(t, echo("alpha"))
-
-	// Agent card is readable without a token.
-	card, err := agentcard.DefaultResolver.Resolve(context.Background(), base+"/a/alpha")
+func TestSocketIsOwnerOnly(t *testing.T) {
+	sock := startHub(t, echo("alpha"))
+	fi, err := os.Stat(sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if card.Name != "alpha" || card.SupportedInterfaces[0].URL != base+"/a/alpha" {
+	if perm := fi.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("socket mode = %o, want 600", perm)
+	}
+	// A second hub on the same socket refuses to start.
+	if _, err := hub.Listen(sock); err == nil {
+		t.Fatal("second Listen succeeded")
+	}
+}
+
+func TestCardAndUnknownAgentHeader(t *testing.T) {
+	sock := startHub(t, echo("alpha"))
+	c := hub.SocketHTTPClient(sock)
+
+	resp, err := c.Get(hub.InternalBase + "/a/alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var card a2a.AgentCard
+	if err := json.NewDecoder(resp.Body).Decode(&card); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if card.Name != "alpha" {
 		t.Fatalf("card = %+v", card)
 	}
 
-	resp, err := http.Post(base+"/a/alpha/message:send", "application/json", strings.NewReader(`{}`))
+	req, _ := http.NewRequest(http.MethodPost, hub.InternalBase+"/a/alpha/message:send", strings.NewReader(`{}`))
+	req.Header.Set(hub.AgentHeader, "ghost")
+	resp, err = c.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", resp.StatusCode)
 	}
 }
 
 func TestUnknownKindRejected(t *testing.T) {
-	_, err := hub.New(hub.Options{BaseURL: "http://x", LocalToken: "t", Agents: []config.Agent{{Name: "c", Kind: config.KindLocalACP}}})
+	_, err := hub.New(hub.Options{Socket: "/tmp/x.sock", Agents: []config.Agent{{Name: "c", Kind: config.KindLocalACP}}})
 	if err == nil || !strings.Contains(err.Error(), "3단계") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-func adminTasks(t *testing.T, base string) []hub.TaskInfo {
+func adminTasks(t *testing.T, sock string) []hub.TaskInfo {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodGet, base+"/axpace/api/tasks", nil)
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := hub.SocketHTTPClient(sock).Get(hub.InternalBase + "/axpace/api/tasks")
 	if err != nil {
 		t.Fatal(err)
 	}
