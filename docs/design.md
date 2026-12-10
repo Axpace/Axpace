@@ -162,6 +162,12 @@ axpace agent publish concept-artist \
 | `reply(task_id, text)` | `input-required` 태스크에 답변 |
 | `ask_user(text)` | 사용자 inbox로 질문 |
 
+**3단계 구현 상태**: `list_agents`(내 에이전트 목록), `send_message`, `get_task`, `reply`, `cancel_task`가 있다. `find_agents`, `propose_recipients`, `ask_user`는 피어가 생기는 4단계에서 붙인다.
+
+- 허브는 로컬 에이전트의 ACP 세션마다 `axpace mcp --as <에이전트>`를 stdio MCP 서버로 넣고, 환경 변수로 소켓(`AXPACE_SOCKET`)과 대화 ID(`AXPACE_CONTEXT`)를 준다. 허브는 에이전트가 지금 그 대화에서 어떤 태스크를 하고 있는지 알고 있으므로(`a2aacp` `Turn` 훅), MCP로 들어온 호출의 `parentTask`와 `hops`를 호출한 쪽이 아니라 허브가 채운다.
+- 에이전트가 Axpace 도구 자체를 쓰는 권한 요청(`mcp__axpace__*`)은 허브가 묻지 않고 허용한다. 내 에이전트끼리의 요청은 확인하지 않는다는 4.3의 원칙과 같다. 그 밖의 권한 요청은 `--allow`/`--deny` 규칙(도구 종류: read, edit, execute 등)에 맞으면 자동으로 답하고, 아니면 `input-required`로 inbox에 남는다.
+- `send_message`는 기본 10분까지 결과를 기다리고, 그보다 오래 걸리면 task id를 돌려준다. 받는 에이전트가 질문하면(`input-required`) 보낸 에이전트가 `reply`로 답하거나 사용자에게 넘긴다.
+
 ### 6.3 받은 요청: inbox와 승인
 
 다른 사람이 내 공개 에이전트에게 보낸 요청은 모두 inbox를 거친다.
@@ -240,12 +246,14 @@ inbox에는 세 종류가 모인다: (1) 받은 요청 승인 대기, (2) 내 �
 
 ```
 axpace init                                   # ~/.axpace 생성, 허브 키 발급
-axpace serve [--socket path] [--tcp 127.0.0.1:port] [--public url]   # 허브 실행
+axpace serve [-d] [--socket path] [--tcp 127.0.0.1:port] [--public url]   # 허브 실행 (-d: 백그라운드)
+axpace stop | restart                         # 백그라운드 허브 끄기 / 다시 켜기 (다른 명령은 허브가 꺼져 있으면 자동으로 켬)
 axpace token                                  # TCP 입구용 토큰
 axpace whoami                                 # 허브 ID, 공개 URL, 공유 링크
 
 # 내 에이전트
 axpace agent add <name> --kind local-acp --cmd "claude-agent-acp" [--cwd DIR]
+axpace agent add <name> --preset claude|codex [--cwd DIR] [--allow read,search] [--deny execute]
 axpace agent add <name> --kind remote-a2a --url https://...
 axpace agent add <name> --kind human
 axpace agent publish <name> [--skill ...] [--tags ...] [--approval auto|manual]
@@ -294,7 +302,7 @@ internal/config/
 | 단계 | 내용 | 완료 기준 |
 |---|---|---|
 | 2. 코어 + CLI 뼈대 | `init`, `serve`, `agent add/list`, `send`, `task`, 테넌트 라우팅, 에코 에이전트 | 한 허브 안의 에코 에이전트 A→B 왕복 테스트 |
-| 3. 로컬 에이전트 | `a2aacp`로 Claude Code·Codex, MCP 주입, `inbox`/`reply`, SQLite | Claude Code가 Codex에 작업을 맡기고 결과를 받음 |
+| 3. 로컬 에이전트 | `a2aacp`로 Claude Code·Codex, MCP 주입, `inbox`/`reply`, SQLite | Claude Code가 Codex에 작업을 맡기고 결과를 받음 (가짜 ACP 에이전트로 자동 테스트) |
 | 4. 피어 네트워크 | 허브 키, 카드 서명, 공개 리스너, `publish`, `peer add`, 허브 간 JWT, 승인 정책, `find` | 허브 두 개(서로 다른 사용자 가정)를 터널로 띄우고, A의 Claude Code가 B의 공개 에이전트를 찾아 요청 → B가 inbox에서 승인 → 이미지 결과가 A로 돌아옴 |
 | 5. 원격 개인 에이전트 | `remote-a2a`/`remote-bridge`로 Dots·Duet·Muse. 2~4단계 프로토타입이 끝난 뒤 순서를 정한다 | 1개 이상 연결 |
 | 6. 중계 서버 + 디렉터리 + 크레딧 | 중계, 공용 디렉터리 검색, 중앙 원장, 평판 | 별도 설계 문서로 진행 |
@@ -312,6 +320,12 @@ internal/config/
 | 2026-12-11 | 공개 에이전트 격리 | 전용 작업 폴더, 셸·네트워크 도구 기본 차단. 컨테이너 격리는 나중에 |
 | 2026-12-11 | 원격 개인 에이전트 | 프로토타입(2~4단계) 끝난 뒤 순서 결정 |
 | 2026-12-11 | 내부 연결 | 기본은 0600 유닉스 소켓, 토큰 없음 (herdr 참고). 루프백 TCP + 토큰은 옵션. 외부는 공개 리스너 + 허브 서명 그대로 |
+| 2026-12-10 | 로컬 에이전트 실행 | 에이전트마다 ACP 어댑터 프로세스 하나가 모든 대화를 맡고, 첫 요청 때 켜져 30분 쉬면 꺼진다. 어댑터가 없어도 허브는 뜨고 그 요청만 실패한다 |
+| 2026-12-10 | Axpace 도구 권한 | 에이전트가 Axpace MCP 도구를 쓸 때는 묻지 않는다. 다른 도구는 `allow`/`deny` 규칙 또는 inbox |
+| 2026-12-10 | 허브 상주 | herdr처럼 `serve -d`로 터미널과 분리된 백그라운드 프로세스로 띄운다. 허브가 필요한 명령은 꺼져 있으면 자동으로 켠다. 로그인 시 자동 시작(launchd/systemd)은 나중에 |
+| 2026-12-10 | 에이전트 추가·삭제 | `agent add`/`rm`은 실행 중인 허브에 바로 반영한다 (`/axpace/api/reload`). 빠진 에이전트의 진행 중 작업은 1분 동안 마무리할 시간을 준다 |
+| 2026-12-10 | 내 Claude에게 시키기 | 사용자가 대화하는 Claude는 `skills/axpace` 스킬을 보고 CLI(`send --async`, `task get`, `reply`)로 맡긴다. 에이전트의 질문은 사용자에게 묻고 전달한다. "나"로서 쓰는 MCP 연결은 두지 않는다 (사용자 결정) |
+| 2026-12-10 | 허브 재시작 | 태스크와 세션은 `axpace.db`에 남는다. 끝나지 않은 태스크는 다시 시작할 때 `failed`로 표시한다 |
 
 ## 참고
 

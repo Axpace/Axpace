@@ -15,6 +15,7 @@ import (
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/hub"
+	"github.com/axpace/axpace/internal/store"
 )
 
 func startHub(t *testing.T, agents ...config.Agent) string {
@@ -24,7 +25,7 @@ func startHub(t *testing.T, agents ...config.Agent) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := hub.New(hub.Options{Socket: sock, HubID: "hub:test", MaxHops: 2, Agents: agents})
+	h, err := hub.New(hub.Options{Socket: sock, HubID: "hub:test", MaxHops: 2, Agents: agents, DB: newDB(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,13 +36,23 @@ func startHub(t *testing.T, agents ...config.Agent) string {
 	return sock
 }
 
+func newDB(t *testing.T) *store.DB {
+	t.Helper()
+	db, err := store.Open(filepath.Join(t.TempDir(), "axpace.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
 func echo(name string) config.Agent { return config.Agent{Name: name, Kind: config.KindEcho} }
 
 func send(t *testing.T, sock, to, text string) *a2a.Task {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c, err := hub.NewClient(ctx, sock, to, "")
+	c, err := hub.NewClient(ctx, sock, to, hub.Identity{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,9 +168,13 @@ func TestCardAndUnknownAgentHeader(t *testing.T) {
 }
 
 func TestUnknownKindRejected(t *testing.T) {
-	_, err := hub.New(hub.Options{Socket: "/tmp/x.sock", Agents: []config.Agent{{Name: "c", Kind: config.KindLocalACP}}})
-	if err == nil || !strings.Contains(err.Error(), "3단계") {
+	_, err := hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Agents: []config.Agent{{Name: "c", Kind: config.KindRemoteA2A}}})
+	if err == nil || !strings.Contains(err.Error(), "4단계") {
 		t.Fatalf("err = %v", err)
+	}
+	_, err = hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), AxpaceBin: "axpace", Agents: []config.Agent{{Name: "c", Kind: config.KindLocalACP}}})
+	if err == nil || !strings.Contains(err.Error(), "cmd") {
+		t.Fatalf("local-acp without cmd: err = %v", err)
 	}
 }
 
@@ -175,4 +190,72 @@ func adminTasks(t *testing.T, sock string) []hub.TaskInfo {
 		t.Fatal(err)
 	}
 	return out
+}
+
+func TestShutdownRequest(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "axpace.sock")
+	ln, err := hub.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	h, err := hub.New(hub.Options{Socket: sock, DB: newDB(t), OnShutdown: func() { close(stopped) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = h.Serve(ctx, ln) }()
+	resp, err := hub.SocketHTTPClient(sock).Post(hub.InternalBase+"/axpace/api/shutdown", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnShutdown not called")
+	}
+}
+
+// Agents added or removed while the hub runs are served or gone right away, without a restart.
+func TestSetAgentsWhileRunning(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "axpace.sock")
+	ln, err := hub.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := hub.New(hub.Options{Socket: sock, DB: newDB(t), Agents: []config.Agent{echo("alpha")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = h.Serve(ctx, ln) }()
+
+	ch := h.SetAgents([]config.Agent{echo("alpha"), echo("beta")})
+	if len(ch.Added) != 1 || ch.Added[0] != "beta" || len(ch.Removed) != 0 || len(ch.Updated) != 0 {
+		t.Fatalf("changes = %+v", ch)
+	}
+	if got := executor.ResultText(send(t, sock, "alpha", "@beta 안녕")); got != "[alpha] beta의 답: [beta] 안녕" {
+		t.Fatalf("reply = %q", got)
+	}
+
+	ch = h.SetAgents([]config.Agent{echo("beta")})
+	if len(ch.Removed) != 1 || ch.Removed[0] != "alpha" {
+		t.Fatalf("changes = %+v", ch)
+	}
+	resp, err := hub.SocketHTTPClient(sock).Get(hub.InternalBase + "/a/alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("removed agent card status = %d", resp.StatusCode)
+	}
+
+	ch = h.SetAgents([]config.Agent{{Name: "beta", Kind: config.KindEcho, Description: "바뀜"}, {Name: "bad", Kind: config.KindRemoteA2A}})
+	if len(ch.Updated) != 1 || ch.Failed["bad"] == "" {
+		t.Fatalf("changes = %+v", ch)
+	}
 }

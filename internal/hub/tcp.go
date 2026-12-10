@@ -49,7 +49,7 @@ func (h *Hub) isCardPath(p string) bool {
 		return false
 	}
 	name, tail, _ := strings.Cut(rest, "/")
-	if _, ok := h.agents[name]; !ok {
+	if _, ok := h.agent(name); !ok {
 		return false
 	}
 	return tail == "" || "/"+tail == a2asrv.WellKnownAgentCardPath
