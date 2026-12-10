@@ -6,9 +6,6 @@ import (
 	"fmt"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
-	"github.com/a2aproject/a2a-go/v2/a2asrv"
-
-	"github.com/axpace/axpace/internal/config"
 )
 
 // Metadata keys Axpace sets on messages (design §6.4).
@@ -22,16 +19,6 @@ const (
 // The hub implements it; the call goes through the hub's A2A endpoint like any other request.
 type Caller interface {
 	Send(ctx context.Context, from, to string, msg *a2a.Message) (a2a.SendMessageResult, error)
-}
-
-// New returns the executor for an agent's kind.
-func New(agent config.Agent, caller Caller) (a2asrv.AgentExecutor, error) {
-	switch agent.Kind {
-	case config.KindEcho:
-		return &Echo{Name: agent.Name, Caller: caller}, nil
-	default:
-		return nil, config.ValidateKind(agent.Kind)
-	}
 }
 
 // Hops reads the hop count from message metadata. JSON numbers decode as float64.

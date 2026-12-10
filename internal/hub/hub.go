@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
+	"github.com/axpace/axpace/internal/store"
 )
 
 // Caller identities recorded in a2asrv.CallContext.User.
@@ -35,6 +37,10 @@ const InternalBase = "http://axpace"
 // Like herdr's HERDR_PANE_ID, it is self-declared: anyone who can open the socket is the user anyway.
 const AgentHeader = "X-Axpace-Agent"
 
+// ContextHeader names the conversation (A2A context) of the calling agent. With it the hub knows
+// which of the caller's tasks the call belongs to, and records it as the parent task (design §6.4).
+const ContextHeader = "X-Axpace-Context"
+
 // Options configures a Hub.
 type Options struct {
 	// Socket is the Unix socket path the hub serves on (used by agents calling each other).
@@ -42,7 +48,13 @@ type Options struct {
 	HubID   string
 	MaxHops int
 	Agents  []config.Agent
-	Logger  *slog.Logger
+	// DB stores tasks and agent sessions. Required.
+	DB *store.DB
+	// AxpaceBin is the axpace executable local agents run as their MCP server.
+	AxpaceBin string
+	// LogDir receives local agent processes' stderr.
+	LogDir string
+	Logger *slog.Logger
 }
 
 // Hub hosts the user's agents.
@@ -51,18 +63,32 @@ type Hub struct {
 	log    *slog.Logger
 	agents map[string]*agent
 	mux    *http.ServeMux
+
+	mu    sync.Mutex
+	turns map[turnKey]turn // what each agent is working on, per conversation
 }
 
 type agent struct {
 	cfg   config.Agent
 	card  *a2a.AgentCard
 	store taskstore.Store
+	exec  a2asrv.AgentExecutor
+}
+
+type turnKey struct{ agent, contextID string }
+
+type turn struct {
+	task a2a.TaskID
+	hops int
 }
 
 // New builds a hub with the given agents.
 func New(opts Options) (*Hub, error) {
 	if opts.Socket == "" {
 		return nil, errors.New("hub: Socket이 필요합니다")
+	}
+	if opts.DB == nil {
+		return nil, errors.New("hub: DB가 필요합니다")
 	}
 	if opts.MaxHops <= 0 {
 		opts.MaxHops = config.DefaultMaxHops
@@ -75,9 +101,11 @@ func New(opts Options) (*Hub, error) {
 		log:    opts.Logger,
 		agents: map[string]*agent{},
 		mux:    http.NewServeMux(),
+		turns:  map[turnKey]turn{},
 	}
 	for _, ac := range opts.Agents {
 		if err := h.mount(ac); err != nil {
+			h.Close(context.Background())
 			return nil, fmt.Errorf("에이전트 %s: %w", ac.Name, err)
 		}
 	}
@@ -95,7 +123,17 @@ func (h *Hub) mount(ac config.Agent) error {
 	if _, dup := h.agents[ac.Name]; dup {
 		return errors.New("이름이 중복됩니다")
 	}
-	exec, err := executor.New(ac, h)
+	ts := h.opts.DB.Tasks(ac.Name)
+	exec, err := executor.New(ac, executor.Deps{
+		Caller:    h,
+		Socket:    h.opts.Socket,
+		AxpaceBin: h.opts.AxpaceBin,
+		LogDir:    h.opts.LogDir,
+		Sessions:  h.opts.DB.Sessions(ac.Name),
+		Turn:      h.turnTracker(ac.Name),
+		Abandoned: h.abandoned(ts),
+		Logger:    h.log.With("agent", ac.Name),
+	})
 	if err != nil {
 		return err
 	}
@@ -120,13 +158,8 @@ func (h *Hub) mount(ac config.Agent) error {
 		}},
 	}
 
-	// Every task on this hub belongs to the hub's owner, so one owner name is used for the store.
-	// Per-caller ownership comes with the public listener in step 4.
-	store := taskstore.NewInMemory(&taskstore.InMemoryStoreConfig{
-		Authenticator: func(context.Context) (string, error) { return "hub", nil },
-	})
 	rh := a2asrv.NewHandler(exec,
-		a2asrv.WithTaskStore(store),
+		a2asrv.WithTaskStore(ts),
 		a2asrv.WithExtendedAgentCard(card),
 		a2asrv.WithLogger(h.log.With("agent", ac.Name)),
 		a2asrv.WithCallInterceptors(&callerInterceptor{hub: h}),
@@ -141,8 +174,66 @@ func (h *Hub) mount(ac config.Agent) error {
 	h.mux.Handle(prefix+a2asrv.WellKnownAgentCardPath, cardHandler)
 	h.mux.Handle(prefix+"/", h.authenticate(rest))
 
-	h.agents[ac.Name] = &agent{cfg: ac, card: card, store: store}
+	h.agents[ac.Name] = &agent{cfg: ac, card: card, store: ts, exec: exec}
 	return nil
+}
+
+// turnTracker records which task an agent is working on in each conversation, so that calls the
+// agent makes through its MCP tools can be linked to that task.
+func (h *Hub) turnTracker(name string) func(context.Context, *a2asrv.ExecutorContext) func() {
+	return func(_ context.Context, ec *a2asrv.ExecutorContext) func() {
+		k := turnKey{name, ec.ContextID}
+		h.mu.Lock()
+		h.turns[k] = turn{task: ec.TaskID, hops: executor.Hops(ec.Message)}
+		h.mu.Unlock()
+		return func() {
+			h.mu.Lock()
+			if h.turns[k].task == ec.TaskID {
+				delete(h.turns, k)
+			}
+			h.mu.Unlock()
+		}
+	}
+}
+
+func (h *Hub) currentTurn(agent, contextID string) (turn, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t, ok := h.turns[turnKey{agent, contextID}]
+	return t, ok
+}
+
+// abandoned stores the final status of a task whose agent stopped while it waited for an answer.
+func (h *Hub) abandoned(st taskstore.Store) func(context.Context, *a2a.TaskStatusUpdateEvent) {
+	return func(ctx context.Context, ev *a2a.TaskStatusUpdateEvent) {
+		ctx = context.WithoutCancel(ctx)
+		for range 3 {
+			cur, err := st.Get(ctx, ev.TaskID)
+			if err != nil || cur.Task.Status.State.Terminal() {
+				return
+			}
+			t := *cur.Task
+			t.Status = ev.Status
+			_, err = st.Update(ctx, &taskstore.UpdateRequest{Task: &t, Event: ev, PrevTask: cur.Task, PrevVersion: cur.Version})
+			if !errors.Is(err, taskstore.ErrConcurrentModification) {
+				if err != nil {
+					h.log.Warn("중단된 작업 상태 저장 실패", "task", ev.TaskID, "err", err)
+				}
+				return
+			}
+		}
+	}
+}
+
+// Close stops local agent processes, waiting up to ctx for running tasks.
+func (h *Hub) Close(ctx context.Context) error {
+	var errs []error
+	for _, a := range h.agents {
+		if s, ok := a.exec.(interface{ Shutdown(context.Context) error }); ok {
+			errs = append(errs, s.Shutdown(ctx))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // AgentURL is the A2A base URL of an agent on this hub.
@@ -186,7 +277,7 @@ func (h *Hub) Send(ctx context.Context, from, to string, msg *a2a.Message) (a2a.
 	if _, ok := h.agents[to]; !ok {
 		return nil, fmt.Errorf("이 허브에 %q 에이전트가 없습니다", to)
 	}
-	client, err := NewClient(ctx, h.opts.Socket, to, from)
+	client, err := NewClient(ctx, h.opts.Socket, to, Identity{Agent: from})
 	if err != nil {
 		return nil, err
 	}
@@ -194,13 +285,20 @@ func (h *Hub) Send(ctx context.Context, from, to string, msg *a2a.Message) (a2a.
 	return client.SendMessage(ctx, &a2a.SendMessageRequest{Message: msg})
 }
 
+// Identity says who is calling the hub. The zero value is the user.
+type Identity struct {
+	// Agent is the calling agent's name.
+	Agent string
+	// Context is the calling agent's conversation, which links the call to the task it works on.
+	Context string
+}
+
 // NewClient returns an A2A client for agent `to` on the hub at socket.
-// asAgent names the calling agent; empty means the user.
-func NewClient(ctx context.Context, socket, to, asAgent string) (*a2aclient.Client, error) {
+func NewClient(ctx context.Context, socket, to string, as Identity) (*a2aclient.Client, error) {
 	return a2aclient.NewFromEndpoints(ctx,
 		[]*a2a.AgentInterface{a2a.NewAgentInterface(InternalBase+"/a/"+to, a2a.TransportProtocolHTTPJSON)},
 		a2aclient.WithRESTTransport(SocketHTTPClient(socket)),
-		a2aclient.WithCallInterceptors(asCaller(asAgent)),
+		a2aclient.WithCallInterceptors(as),
 	)
 }
 
@@ -215,37 +313,46 @@ func SocketHTTPClient(socket string) *http.Client {
 	}}
 }
 
-type asCaller string
-
-func (a asCaller) Before(ctx context.Context, req *a2aclient.Request) (context.Context, any, error) {
-	if a != "" {
-		req.ServiceParams.Append(AgentHeader, string(a))
+// Before implements a2aclient.CallInterceptor.
+func (id Identity) Before(ctx context.Context, req *a2aclient.Request) (context.Context, any, error) {
+	if id.Agent != "" {
+		req.ServiceParams.Append(AgentHeader, id.Agent)
+		if id.Context != "" {
+			req.ServiceParams.Append(ContextHeader, id.Context)
+		}
 	}
 	return ctx, nil, nil
 }
 
-func (asCaller) After(context.Context, *a2aclient.Response) error { return nil }
+// After implements a2aclient.CallInterceptor.
+func (Identity) After(context.Context, *a2aclient.Response) error { return nil }
 
 // --- authentication ---
 
 type callerKey struct{}
 
-func callerFrom(ctx context.Context) string {
-	s, _ := ctx.Value(callerKey{}).(string)
-	return s
+type caller struct {
+	who     string // local:me or agent:<name>
+	agent   string // the agent's name, if an agent calls
+	context string // the calling agent's conversation, if it said
+}
+
+func callerFrom(ctx context.Context) caller {
+	c, _ := ctx.Value(callerKey{}).(caller)
+	return c
 }
 
 // identify names the caller. Reaching the socket at all means the request comes from the
 // hub owner's account (the socket is 0600), so the only question is which agent, if any.
-func (h *Hub) identify(r *http.Request) (string, error) {
+func (h *Hub) identify(r *http.Request) (caller, error) {
 	name := r.Header.Get(AgentHeader)
 	if name == "" {
-		return UserMe, nil
+		return caller{who: UserMe}, nil
 	}
 	if _, ok := h.agents[name]; !ok {
-		return "", fmt.Errorf("알 수 없는 에이전트 %q", name)
+		return caller{}, fmt.Errorf("알 수 없는 에이전트 %q", name)
 	}
-	return agentPrefix + name, nil
+	return caller{who: agentPrefix + name, agent: name, context: r.Header.Get(ContextHeader)}, nil
 }
 
 func (h *Hub) authenticate(next http.Handler) http.Handler {
@@ -268,21 +375,29 @@ type callerInterceptor struct {
 
 func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallContext, req *a2asrv.Request) (context.Context, any, error) {
 	who := callerFrom(ctx)
-	if who == "" {
+	if who.who == "" {
 		return ctx, nil, a2a.ErrUnauthenticated
 	}
-	callCtx.User = a2asrv.NewAuthenticatedUser(who, nil)
+	callCtx.User = a2asrv.NewAuthenticatedUser(who.who, nil)
 	if send, ok := req.Payload.(*a2a.SendMessageRequest); ok && send.Message != nil {
-		if hops := executor.Hops(send.Message); hops > c.hub.opts.MaxHops {
-			return ctx, nil, fmt.Errorf("연쇄 호출이 %d단계를 넘었습니다: %w", c.hub.opts.MaxHops, a2a.ErrInvalidRequest)
-		}
 		// Copy before changing: interceptors must not modify the caller's payload.
 		m := *send.Message
-		m.Metadata = make(map[string]any, len(send.Message.Metadata)+1)
+		m.Metadata = make(map[string]any, len(send.Message.Metadata)+3)
 		for k, v := range send.Message.Metadata {
 			m.Metadata[k] = v
 		}
-		m.Metadata[executor.MetaFrom] = who
+		m.Metadata[executor.MetaFrom] = who.who
+		// A local agent calling through its MCP tools names its conversation; the hub knows which
+		// task it works on there, so the parent task and depth come from the hub, not the caller.
+		if who.agent != "" && who.context != "" && send.Message.TaskID == "" {
+			if t, ok := c.hub.currentTurn(who.agent, who.context); ok {
+				m.Metadata[executor.MetaParentTask] = string(t.task)
+				m.Metadata[executor.MetaHops] = t.hops + 1
+			}
+		}
+		if hops := executor.Hops(&m); hops > c.hub.opts.MaxHops {
+			return ctx, nil, fmt.Errorf("연쇄 호출이 %d단계를 넘었습니다: %w", c.hub.opts.MaxHops, a2a.ErrInvalidRequest)
+		}
 		cp := *send
 		cp.Message = &m
 		req.Payload = &cp
@@ -336,40 +451,28 @@ func (h *Hub) handleAgents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) handleTasks(w http.ResponseWriter, r *http.Request) {
-	only := r.URL.Query().Get("agent")
-	out := []TaskInfo{}
-	for _, n := range h.names() {
-		if only != "" && n != only {
-			continue
-		}
-		resp, err := h.agents[n].store.List(r.Context(), &a2a.ListTasksRequest{PageSize: 100})
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		for _, t := range resp.Tasks {
-			out = append(out, TaskInfo{Agent: n, Task: t})
-		}
+	q := store.Query{Agent: r.URL.Query().Get("agent"), State: a2a.TaskState(r.URL.Query().Get("state"))}
+	found, err := h.opts.DB.Find(r.Context(), q)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
 	}
-	sort.Slice(out, func(i, j int) bool { return taskTime(out[i].Task).After(taskTime(out[j].Task)) })
+	out := make([]TaskInfo, 0, len(found))
+	for _, at := range found {
+		out = append(out, TaskInfo{Agent: at.Agent, Task: at.Task})
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *Hub) handleTask(w http.ResponseWriter, r *http.Request) {
-	id := a2a.TaskID(r.PathValue("id"))
-	for _, n := range h.names() {
-		st, err := h.agents[n].store.Get(r.Context(), id)
-		if err == nil {
-			writeJSON(w, http.StatusOK, TaskInfo{Agent: n, Task: st.Task})
-			return
-		}
+	at, err := h.opts.DB.Get(r.Context(), a2a.TaskID(r.PathValue("id")))
+	if errors.Is(err, a2a.ErrTaskNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "task not found"})
+		return
 	}
-	writeJSON(w, http.StatusNotFound, map[string]string{"error": "task not found"})
-}
-
-func taskTime(t *a2a.Task) time.Time {
-	if t.Status.Timestamp != nil {
-		return *t.Status.Timestamp
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
 	}
-	return time.Time{}
+	writeJSON(w, http.StatusOK, TaskInfo{Agent: at.Agent, Task: at.Task})
 }

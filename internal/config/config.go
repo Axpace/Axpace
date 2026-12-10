@@ -11,7 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Agent kinds. Only KindEcho runs in step 2; the others are reserved for later steps.
+// Agent kinds. KindEcho and KindLocalACP run now; the others are reserved for later steps.
 const (
 	KindEcho         = "echo"
 	KindLocalACP     = "local-acp"
@@ -21,14 +21,13 @@ const (
 )
 
 // SupportedKinds lists the kinds the hub can run now.
-var SupportedKinds = []string{KindEcho}
+var SupportedKinds = []string{KindEcho, KindLocalACP}
 
 // PlannedKinds lists kinds from the design that are not implemented yet, with the step that adds them.
 var PlannedKinds = map[string]string{
-	KindLocalACP:     "3단계",
 	KindRemoteA2A:    "4단계",
 	KindRemoteBridge: "5단계",
-	KindHuman:        "3단계",
+	KindHuman:        "4단계",
 }
 
 // File names inside the home directory.
@@ -40,6 +39,10 @@ const (
 	SocketFile = "axpace.sock"
 	// TCPTokenFile holds the bearer token for the optional loopback TCP listener.
 	TCPTokenFile = "tcp.token"
+	// DBFile is the SQLite database with tasks and agent sessions.
+	DBFile = "axpace.db"
+	// LogDir holds the stderr of local agent processes, one file per agent.
+	LogDir = "logs"
 )
 
 // Agent is one agent registered on this hub.
@@ -47,10 +50,81 @@ type Agent struct {
 	Name        string `yaml:"name"`
 	Kind        string `yaml:"kind"`
 	Description string `yaml:"description,omitempty"`
-	// Later steps: command for local-acp, URL for remote-a2a.
+	// Cmd starts a local-acp agent's ACP adapter, e.g. "claude-agent-acp" or "codex-acp".
+	// Arguments are split on spaces; quote an argument with ' or " to keep spaces in it.
 	Cmd string `yaml:"cmd,omitempty"`
+	// Cwd is the folder a local-acp agent works in.
 	Cwd string `yaml:"cwd,omitempty"`
+	// Allow and Deny answer a local-acp agent's permission requests by tool kind
+	// (read, edit, delete, move, search, execute, think, fetch, other; * matches anything).
+	// Deny wins. Requests matching neither wait in the inbox for the user.
+	Allow []string `yaml:"allow,omitempty"`
+	Deny  []string `yaml:"deny,omitempty"`
+	// URL of a remote-a2a agent (step 4).
 	URL string `yaml:"url,omitempty"`
+}
+
+// Preset is a ready-made local-acp agent.
+type Preset struct {
+	Description string
+	// Cmd is used when Bin is on PATH; otherwise NpxCmd runs the adapter through npx.
+	Bin    string
+	Cmd    string
+	NpxCmd string
+	// Install tells the user how to install the adapter.
+	Install string
+}
+
+// Presets are the local agents Axpace knows how to start.
+var Presets = map[string]Preset{
+	"claude": {
+		Description: "Claude Code (ACP 어댑터 claude-agent-acp)",
+		Bin:         "claude-agent-acp",
+		Cmd:         "claude-agent-acp",
+		NpxCmd:      "npx -y @agentclientprotocol/claude-agent-acp",
+		Install:     "npm i -g @agentclientprotocol/claude-agent-acp",
+	},
+	"codex": {
+		Description: "OpenAI Codex (ACP 어댑터 codex-acp)",
+		Bin:         "codex-acp",
+		Cmd:         "codex-acp",
+		NpxCmd:      "npx -y @zed-industries/codex-acp",
+		Install:     "npm i -g @zed-industries/codex-acp (또는 brew install codex-acp)",
+	},
+}
+
+// SplitCmd splits a command line on spaces, keeping quoted parts ('...' or "...") together.
+func SplitCmd(s string) ([]string, error) {
+	var out []string
+	var cur []rune
+	inArg := false
+	var quote rune
+	for _, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur = append(cur, r)
+			}
+		case r == '\'' || r == '"':
+			quote, inArg = r, true
+		case r == ' ' || r == '\t' || r == '\n':
+			if inArg {
+				out = append(out, string(cur))
+				cur, inArg = cur[:0], false
+			}
+		default:
+			cur, inArg = append(cur, r), true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("명령의 따옴표가 닫히지 않았습니다: %s", s)
+	}
+	if inArg {
+		out = append(out, string(cur))
+	}
+	return out, nil
 }
 
 // Config is the content of config.yaml.

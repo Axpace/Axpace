@@ -10,12 +10,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/hub"
 	"github.com/axpace/axpace/internal/identity"
+	"github.com/axpace/axpace/internal/store"
 )
 
 func newInitCmd() *cobra.Command {
@@ -45,7 +47,7 @@ func newInitCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "초기화했습니다: %s\n", home)
 			fmt.Fprintf(out, "허브 ID: %s\n", identity.HubIDOf(priv))
-			fmt.Fprintln(out, "다음: axpace agent add <이름> --kind echo, 그리고 axpace serve")
+			fmt.Fprintln(out, "다음: axpace agent add claude --preset claude, axpace agent add codex --preset codex, 그리고 axpace serve")
 			return nil
 		},
 	}
@@ -94,18 +96,45 @@ func newServeCmd() *cobra.Command {
 					return err
 				}
 			}
-			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
-			h, err := hub.New(hub.Options{
-				Socket: e.socket, HubID: hubID,
-				MaxHops: e.cfg.MaxHops, Agents: e.cfg.Agents, Logger: logger,
-			})
-			if err != nil {
+			closeListeners := func() {
 				ln.Close()
 				if tcpLn != nil {
 					tcpLn.Close()
 				}
+			}
+			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
+			db, err := store.Open(filepath.Join(e.home, config.DBFile))
+			if err != nil {
+				closeListeners()
 				return err
 			}
+			defer db.Close()
+			if n, err := db.FailUnfinished(cmd.Context(), "허브가 다시 시작되어 중단된 작업입니다"); err != nil {
+				closeListeners()
+				return err
+			} else if n > 0 {
+				logger.Info("지난 실행에서 끝나지 않은 작업을 실패로 표시했습니다", "count", n)
+			}
+			bin, err := os.Executable()
+			if err != nil {
+				closeListeners()
+				return err
+			}
+			h, err := hub.New(hub.Options{
+				Socket: e.socket, HubID: hubID,
+				MaxHops: e.cfg.MaxHops, Agents: e.cfg.Agents,
+				DB: db, AxpaceBin: bin, LogDir: filepath.Join(e.home, config.LogDir),
+				Logger: logger,
+			})
+			if err != nil {
+				closeListeners()
+				return err
+			}
+			defer func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_ = h.Close(ctx)
+			}()
 
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "Axpace 허브 %s 실행 중: %s\n", hubID, e.socket)
@@ -113,10 +142,10 @@ func newServeCmd() *cobra.Command {
 				fmt.Fprintf(out, "TCP 입구:  http://%s (토큰 필요: axpace token)\n", tcpLn.Addr())
 			}
 			for _, a := range e.cfg.Agents {
-				fmt.Fprintf(out, "  %-16s %s\n", a.Name, a.Kind)
+				fmt.Fprintf(out, "  %-16s %-10s %s\n", a.Name, a.Kind, a.Cmd)
 			}
 			if len(e.cfg.Agents) == 0 {
-				fmt.Fprintln(out, "  (등록된 에이전트 없음: axpace agent add <이름> --kind echo)")
+				fmt.Fprintln(out, "  (등록된 에이전트 없음: axpace agent add claude --preset claude)")
 			}
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
