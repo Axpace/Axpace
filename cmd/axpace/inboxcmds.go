@@ -109,16 +109,16 @@ func newMCPCmd() *cobra.Command {
 	var as string
 	cmd := &cobra.Command{
 		Use:   "mcp",
-		Short: "에이전트용 Axpace MCP 서버 (stdio)",
-		Long: "로컬 에이전트가 다른 에이전트를 부를 때 쓰는 MCP 도구(list_agents, send_message, get_task, reply, cancel_task)를\n" +
-			"stdio로 제공합니다. 허브가 Claude Code·Codex 세션에 자동으로 붙이므로 직접 실행할 일은 거의 없습니다.",
+		Short: "Axpace MCP 서버 (stdio): 내 Claude 앱에서 에이전트에게 일 맡기기",
+		Long: "에이전트에게 일을 맡기는 MCP 도구(list_agents, send_message, get_task, reply, cancel_task)를 stdio로 제공합니다.\n\n" +
+			"--as 없이 실행하면 '나'로서 호출합니다. Claude Desktop이나 Claude Code에 연결 도구로 추가하세요:\n" +
+			"  claude mcp add axpace -- axpace mcp\n" +
+			"  Claude Desktop: claude_desktop_config.json의 mcpServers에 {\"axpace\": {\"command\": \"axpace\", \"args\": [\"mcp\"]}}\n\n" +
+			"--as <에이전트>는 허브가 로컬 에이전트 세션에 자동으로 붙일 때 씁니다.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if as == "" {
 				as = os.Getenv(executor.EnvAgent)
-			}
-			if as == "" {
-				return fmt.Errorf("--as <에이전트>가 필요합니다")
 			}
 			socket := os.Getenv(executor.EnvSocket)
 			if socket == "" {
@@ -127,6 +127,10 @@ func newMCPCmd() *cobra.Command {
 					return err
 				}
 				socket = e.socket
+				// The user's own app starts us whenever it opens; bring the hub up so the tools work.
+				if err := e.ensureHub(cmd.Context(), cmd.ErrOrStderr()); err != nil {
+					return err
+				}
 			}
 			return mcpserver.Run(cmd.Context(), &mcpserver.Server{
 				Socket:  socket,
@@ -135,7 +139,7 @@ func newMCPCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&as, "as", "", "이 이름의 에이전트로서 호출 (기본: $AXPACE_AGENT)")
+	cmd.Flags().StringVar(&as, "as", "", "이 이름의 에이전트로서 호출 (기본: $AXPACE_AGENT, 없으면 '나')")
 	return cmd
 }
 

@@ -20,14 +20,20 @@ import (
 // Version is reported to MCP clients.
 const Version = "0.3.0"
 
-// DefaultWait is how long send_message and reply wait for a result before returning the task to check later.
+// DefaultWait is how long send_message and reply wait for a result before returning the task to
+// check later, when a local agent calls. Agents run their tools without a short timeout.
 const DefaultWait = 10 * time.Minute
+
+// UserWait is the default wait when the user's own app (Claude Desktop, an interactive Claude Code)
+// calls: those apps may give up on a tool call after a minute or two.
+const UserWait = 50 * time.Second
 
 // Server holds who the tools act for.
 type Server struct {
 	// Socket is the hub's socket.
 	Socket string
 	// Agent is the agent using the tools. Every call is made in its name.
+	// Empty means the user: the tools are added to the user's own app, e.g. Claude Desktop.
 	Agent string
 	// Context is the agent's conversation, which links its calls to the task it works on.
 	Context string
@@ -35,11 +41,14 @@ type Server struct {
 
 // New returns the MCP server with Axpace's tools.
 func New(s *Server) *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "axpace", Version: Version}, &mcp.ServerOptions{
-		Instructions: "Axpace connects you with the user's other AI agents (for example Claude Code and Codex). " +
-			"Use list_agents to see who is available, send_message to hand one of them a task and get its answer, " +
-			"get_task to check on work that is still running, and reply when an agent asks a question (state input-required).",
-	})
+	instr := "Axpace connects you with the user's other AI agents (for example Claude Code and Codex). " +
+		"Use list_agents to see who is available, send_message to hand one of them a task and get its answer, " +
+		"get_task to check on work that is still running, and reply when an agent asks a question (state input-required)."
+	if s.Agent == "" {
+		instr += " You act for the user. When an agent asks for permission or a decision, ask the user and pass on their answer with reply; " +
+			"don't approve on your own. Agents work in the background and long tasks keep running: if send_message returns while the task is still working, check again with get_task(wait_seconds=50)."
+	}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "axpace", Version: Version}, &mcp.ServerOptions{Instructions: instr})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_agents",
 		Description: "List the user's other agents you can send work to, with what each one does.",
@@ -90,7 +99,7 @@ type sendIn struct {
 	To          string `json:"to" jsonschema:"name of the agent, from list_agents"`
 	Text        string `json:"text" jsonschema:"the request; include everything the agent needs, it does not see your conversation"`
 	ContextID   string `json:"context_id,omitempty" jsonschema:"continue an earlier conversation with the same agent"`
-	WaitSeconds *int   `json:"wait_seconds,omitempty" jsonschema:"how long to wait for the result (default 600, 0 returns right away)"`
+	WaitSeconds *int   `json:"wait_seconds,omitempty" jsonschema:"how long to wait for the result (default 600 for agents, 50 in the user's app; 0 returns right away)"`
 }
 
 type taskIn struct {
@@ -101,7 +110,7 @@ type taskIn struct {
 type replyIn struct {
 	TaskID      string `json:"task_id"`
 	Text        string `json:"text" jsonschema:"your answer"`
-	WaitSeconds *int   `json:"wait_seconds,omitempty" jsonschema:"how long to wait for the result (default 600)"`
+	WaitSeconds *int   `json:"wait_seconds,omitempty" jsonschema:"how long to wait for the result (default 600 for agents, 50 in the user's app)"`
 }
 
 type cancelIn struct {
@@ -144,7 +153,7 @@ func (s *Server) sendMessage(ctx context.Context, _ *mcp.CallToolRequest, in sen
 	if in.To == "" || in.Text == "" {
 		return nil, TaskOut{}, errors.New("to와 text가 필요합니다 (to and text are required)")
 	}
-	if in.To == s.Agent {
+	if s.Agent != "" && in.To == s.Agent {
 		return nil, TaskOut{}, errors.New("자기 자신에게는 보낼 수 없습니다 (you cannot send to yourself)")
 	}
 	msg := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(in.Text))
@@ -153,7 +162,7 @@ func (s *Server) sendMessage(ctx context.Context, _ *mcp.CallToolRequest, in sen
 	if err != nil {
 		return nil, TaskOut{}, err
 	}
-	out, err := s.wait(ctx, in.To, t, waitFor(in.WaitSeconds))
+	out, err := s.wait(ctx, in.To, t, s.waitFor(in.WaitSeconds))
 	return nil, out, err
 }
 
@@ -179,7 +188,7 @@ func (s *Server) reply(ctx context.Context, _ *mcp.CallToolRequest, in replyIn) 
 	if err != nil {
 		return nil, TaskOut{}, err
 	}
-	out, err := s.wait(ctx, ti.Agent, t, waitFor(in.WaitSeconds))
+	out, err := s.wait(ctx, ti.Agent, t, s.waitFor(in.WaitSeconds))
 	return nil, out, err
 }
 
@@ -202,8 +211,11 @@ func (s *Server) cancelTask(ctx context.Context, _ *mcp.CallToolRequest, in canc
 
 // --- helpers ---
 
-func waitFor(sec *int) time.Duration {
+func (s *Server) waitFor(sec *int) time.Duration {
 	if sec == nil {
+		if s.Agent == "" {
+			return UserWait
+		}
 		return DefaultWait
 	}
 	return time.Duration(max(*sec, 0)) * time.Second
