@@ -590,6 +590,7 @@ func newAgentPublishCmd() *cobra.Command {
 		Short: "내 에이전트를 다른 사람에게 공개 (공개 입구로 요청을 받음)",
 		Long: "공개한 에이전트는 다른 사람의 요청으로 움직이므로 격리됩니다: ~/.axpace/work/<이름>/<대화> 폴더에서만 일하고,\n" +
 			"셸 명령과 네트워크는 막히며(--allow-tools로 풀 수 있음), 내 다른 에이전트를 부를 수 없습니다.\n" +
+			"내가 직접 부를 때(axpace send, 내 다른 에이전트)는 격리 없이 평소처럼 돕니다.\n" +
 			"요청은 승인 방식(auto, manual, deny)에 따라 처리되고, manual이면 axpace inbox에서 승인합니다.",
 		Example: `  axpace agent publish artist --skill "2D 캐릭터 컨셉 아트" --tags art,character --output image/png
   axpace agent publish artist --approval auto --per-day 5`,

@@ -199,7 +199,7 @@ func (h *Hub) routePublic(w http.ResponseWriter, r *http.Request) {
 	}
 	limits := a.cfg.Publish.Approval.Limits.WithDefaults()
 	r.Body = http.MaxBytesReader(w, r.Body, int64(limits.MaxInputMB)<<20*4/3+1<<20) // base64 inflates files by 4/3
-	a.rest.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, who)))
+	a.pubRest.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, who)))
 }
 
 // authenticatePeer checks the hub token of a request to a published agent.

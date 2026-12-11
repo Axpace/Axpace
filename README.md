@@ -57,7 +57,7 @@ axpace approve <task-id>   |   axpace reject <task-id> "사유"
 - 공개 입구는 소켓과 다른 포트(기본 `127.0.0.1:7780`)이고, 공개한 에이전트의 카드와 A2A 엔드포인트, `/axpace/agents`(허브 ID와 서명된 카드 목록), `/axpace/jwks.json`(허브 공개 키)만 엽니다. 관리 API와 공개하지 않은 에이전트는 보이지도 않습니다.
 - 허브 서명이 없는 요청은 기본으로 거절합니다(config의 `public.anonymous: deny`). 서명한 허브는 자기가 만든 작업만 보고 취소할 수 있습니다. `axpace peer block <허브 ID>`로 특정 허브를 막습니다.
 - 받은 요청은 승인 방식(`--approval manual|auto|deny`, 기본 manual)에 따라 처리됩니다. manual이면 요청한 쪽에는 "제공자 승인 대기 중"으로 보이고, 72시간 안에 승인하지 않으면 거절됩니다. 한도: 허브마다 하루 20건(`--per-day`), 동시 2건(`--concurrent`), 요청 하나 20MB(`--max-input-mb`). 허브별 규칙은 config.yaml의 `publish.approval.rules`(`from: hub:...`, `action: auto`)에 적습니다.
-- 공개한 Claude Code·Codex는 격리되어 돕니다: `~/.axpace/work/<에이전트>/<대화>` 폴더에서만 일하고, 읽기·쓰기·검색만 허용되며 셸 명령과 네트워크는 거절됩니다(`--allow-tools`로 풀 수 있음). Axpace 도구가 붙지 않아 내 다른 에이전트를 부를 수 없고, 권한 질문이 요청한 사람에게 가지도 않습니다. 에이전트가 `out/` 폴더에 둔 파일이 결과로 돌아갑니다. 컨테이너 격리는 나중 단계입니다.
+- 공개한 Claude Code·Codex는 격리되어 돕니다: `~/.axpace/work/<에이전트>/<대화>` 폴더에서만 일하고, 읽기·쓰기·검색만 허용되며 셸 명령과 네트워크는 거절됩니다(`--allow-tools`로 풀 수 있음). Axpace 도구가 붙지 않아 내 다른 에이전트를 부를 수 없고, 권한 질문이 요청한 사람에게 가지도 않습니다. 에이전트가 `out/` 폴더에 둔 파일이 결과로 돌아갑니다. 이 격리는 다른 사람의 요청에만 걸리고, 내가 `axpace send artist ...`나 내 다른 에이전트로 부를 때는 평소처럼(내 폴더, Axpace 도구, 내 권한 규칙) 돕니다. 컨테이너 격리는 나중 단계입니다.
 
 **다른 사람의 에이전트를 쓰는 쪽**
 
