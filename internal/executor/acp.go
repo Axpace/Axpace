@@ -2,6 +2,8 @@ package executor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,7 +48,76 @@ type Deps struct {
 	Turn func(ctx context.Context, ec *a2asrv.ExecutorContext) (end func())
 	// Abandoned stores the final state of a task that waited for an answer when its agent stopped.
 	Abandoned func(ctx context.Context, ev *a2a.TaskStatusUpdateEvent)
-	Logger    *slog.Logger
+	// Sandbox runs a published agent in its own folder without the Axpace tools (design §5.1).
+	Sandbox *Sandbox
+	Logger  *slog.Logger
+}
+
+// Sandbox is where a published agent works on other people's requests: like a guest room, it gets
+// its own folder per conversation (Root/<conversation>), its results go in out/ there, it has no
+// Axpace tools (so it can't reach the user's other agents), and it may only read, edit, search and
+// think. Shell commands and network access are refused unless AllowTools lists them.
+type Sandbox struct {
+	Root       string
+	AllowTools []string
+}
+
+// SandboxTools are the tool kinds a published agent may use without asking.
+var SandboxTools = []string{"read", "edit", "search", "think"}
+
+// OutDir is the folder in a sandbox conversation whose files are returned as results.
+const OutDir = "out"
+
+// Dir returns the folder of one conversation, creating it with its out/ folder.
+func (s *Sandbox) Dir(contextID string) (string, error) {
+	dir := filepath.Join(s.Root, SafeName(contextID))
+	if err := os.MkdirAll(filepath.Join(dir, OutDir), 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// SafeName turns an ID that may come from another hub into a file name.
+func SafeName(id string) string {
+	ok := id != "" && len(id) <= 64
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			ok = false
+			break
+		}
+	}
+	if ok {
+		return id
+	}
+	sum := sha256.Sum256([]byte(id))
+	return "x" + hex.EncodeToString(sum[:12])
+}
+
+// answer decides a published agent's permission request: allowed kinds pass, everything else is
+// refused. The requester is never asked: it is the provider's computer, not theirs. Questions
+// that are not about tools (forms) go to the requester.
+func (s *Sandbox) answer(q a2aacp.Question) (a2aacp.Answer, bool) {
+	if q.Tool == nil {
+		return a2aacp.Answer{}, false
+	}
+	allowed := false
+	for _, k := range append(append([]string{}, SandboxTools...), s.AllowTools...) {
+		if k == q.Tool.Kind {
+			allowed = true
+		}
+	}
+	ids := []string{a2aacp.OptionReject, a2aacp.OptionRejectAlways, a2aacp.OptionCancel}
+	if allowed {
+		ids = []string{a2aacp.OptionOnce, a2aacp.OptionAlways}
+	}
+	for _, id := range ids {
+		for _, o := range q.Options {
+			if o == id {
+				return a2aacp.Answer{Option: id}, true
+			}
+		}
+	}
+	return a2aacp.Answer{Option: a2aacp.OptionCancel}, true
 }
 
 // New returns the executor for an agent's kind.
@@ -86,6 +157,13 @@ func NewACP(agent config.Agent, d Deps) (*ACP, error) {
 			return nil, err
 		}
 	}
+	if d.Sandbox != nil {
+		// The agent never sees the user's own folder.
+		cwd = d.Sandbox.Root
+		if err := os.MkdirAll(cwd, 0o700); err != nil {
+			return nil, err
+		}
+	}
 	if fi, err := os.Stat(cwd); err != nil || !fi.IsDir() {
 		return nil, fmt.Errorf("작업 폴더 %q가 없습니다", cwd)
 	}
@@ -94,6 +172,10 @@ func NewACP(agent config.Agent, d Deps) (*ACP, error) {
 		Argv: argv,
 		Dir:  cwd,
 		Env:  []string{EnvSocket + "=" + d.Socket, EnvAgent + "=" + agent.Name},
+	}
+	if d.Sandbox != nil {
+		// No way back to the hub from a published agent's process.
+		proc.Env = []string{EnvSocket + "=", EnvAgent + "=" + agent.Name}
 	}
 	var logFile *os.File
 	if d.LogDir != "" {
@@ -117,6 +199,13 @@ func NewACP(agent config.Agent, d Deps) (*ACP, error) {
 		StartTimeout: 2 * time.Minute,
 		SessionStore: d.Sessions,
 		Session: func(_ context.Context, ec *a2asrv.ExecutorContext) (a2aacp.SessionParams, error) {
+			if d.Sandbox != nil {
+				dir, err := d.Sandbox.Dir(ec.ContextID)
+				if err != nil {
+					return a2aacp.SessionParams{}, err
+				}
+				return a2aacp.SessionParams{Cwd: dir, MCPServers: []json.RawMessage{}}, nil
+			}
 			srv, err := MCPServerJSON(d.AxpaceBin, d.Socket, agent.Name, ec.ContextID)
 			if err != nil {
 				return a2aacp.SessionParams{}, err
@@ -124,6 +213,9 @@ func NewACP(agent config.Agent, d Deps) (*ACP, error) {
 			return a2aacp.SessionParams{Cwd: cwd, MCPServers: []json.RawMessage{srv}}, nil
 		},
 		AutoAnswer: a2aacp.AutoAnswerFunc(func(ctx context.Context, ec *a2asrv.ExecutorContext, q a2aacp.Question) (a2aacp.Answer, bool) {
+			if d.Sandbox != nil {
+				return d.Sandbox.answer(q)
+			}
 			if a, ok := rules.AutoAnswer(ctx, ec, q); ok {
 				return a, true
 			}
@@ -179,7 +271,7 @@ func allowAxpaceTools(q a2aacp.Question) (a2aacp.Answer, bool) {
 }
 
 // AxpaceTools are the tools of the Axpace MCP server (see package mcpserver).
-var AxpaceTools = []string{"list_agents", "send_message", "get_task", "reply", "cancel_task"}
+var AxpaceTools = []string{"list_agents", "find_agents", "propose_recipients", "send_message", "get_task", "reply", "cancel_task"}
 
 // isAxpaceTool reports whether a permission title names one of the Axpace MCP tools,
 // e.g. "mcp__axpace__send_message" (Claude Code) or "axpace.send_message".

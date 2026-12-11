@@ -15,7 +15,7 @@ import (
 
 func newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "agent", Short: "내 에이전트 관리"}
-	cmd.AddCommand(newAgentAddCmd(), newAgentListCmd(), newAgentRmCmd())
+	cmd.AddCommand(newAgentAddCmd(), newAgentListCmd(), newAgentRmCmd(), newAgentPublishCmd(), newAgentUnpublishCmd())
 	return cmd
 }
 
@@ -128,6 +128,9 @@ func newAgentListCmd() *cobra.Command {
 				} else if live {
 					state = "반영 안 됨 (axpace restart)"
 				}
+				if a.Publish != nil {
+					state += ", 공개 (" + orDefault(a.Publish.Approval.Default, "manual") + ")"
+				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", a.Name, a.Kind, state, a.Description)
 			}
 			return w.Flush()
@@ -155,4 +158,11 @@ func newAgentRmCmd() *cobra.Command {
 			return e.reloadHub(cmd.Context(), cmd.OutOrStdout())
 		},
 	}
+}
+
+func orDefault(s, d string) string {
+	if s == "" {
+		return d
+	}
+	return s
 }

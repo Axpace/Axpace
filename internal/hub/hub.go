@@ -4,11 +4,13 @@ package hub
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -58,10 +60,33 @@ type Options struct {
 	LogDir string
 	// OnShutdown is called when `axpace stop` asks the hub to stop. Nil disables the request.
 	OnShutdown func()
-	// Reload returns the current agent list (from config.yaml) when the CLI asks the hub to pick up
-	// added or removed agents. Nil disables the request.
-	Reload func() ([]config.Agent, error)
+	// Reload returns the current config.yaml when the CLI asks the hub to pick up added or removed
+	// agents (and directory changes). Nil disables the request.
+	Reload func() (*config.Config, error)
 	Logger *slog.Logger
+
+	// --- peer network (step 4) ---
+
+	// Key is the hub key. It signs published cards and every request to other people's hubs.
+	// Without it the hub can't talk to peers.
+	Key ed25519.PrivateKey
+	// Public configures the public entrance (tunnel URL, listen address, anonymous policy).
+	Public config.Public
+	// WorkDir holds published agents' sandbox folders; FilesDir the files received from peers.
+	WorkDir  string
+	FilesDir string
+	// HTTPClient reaches other people's hubs. Default: 30 s timeout per request.
+	HTTPClient *http.Client
+	// PollMin and PollMax bound how often a request to a peer is checked (default 1 s to 15 s).
+	PollMin, PollMax time.Duration
+	// RefreshEvery is how often the catalog is refreshed (default 6 h, negative: never).
+	RefreshEvery time.Duration
+	// Directory is the central directory to list published agents in and to search (optional).
+	Directory config.Directory
+	// RegisterEvery is how often the directory listing is renewed (default 6 h).
+	RegisterEvery time.Duration
+	// Now is the clock (tests).
+	Now func() time.Time
 }
 
 // Hub hosts the user's agents.
@@ -75,6 +100,15 @@ type Hub struct {
 
 	mu    sync.Mutex
 	turns map[turnKey]turn // what each agent is working on, per conversation
+
+	pmu   sync.Mutex
+	peers map[string]*agent // other people's agents in use, by peer/agent
+
+	gate   *gateState
+	tokens *replayCache
+	usedMu sync.Mutex
+	used   map[string]bool // proposals already spent on a request
+	dir    *dirState
 }
 
 type agent struct {
@@ -83,7 +117,17 @@ type agent struct {
 	store taskstore.Store
 	exec  a2asrv.AgentExecutor
 	cardH http.Handler // the agent's card
-	restH http.Handler // the agent's A2A endpoint, under /a/{name}/
+	restH http.Handler // the agent's A2A endpoint, under /a/{name}/, for callers on the socket
+	rest  http.Handler // the same endpoint without the socket's caller check
+	// pubExec and pubRest serve other people's requests to a published agent: a separate,
+	// sandboxed instance behind the approval gate. The user's own calls use exec.
+	pubExec a2asrv.AgentExecutor
+	pubRest http.Handler
+	// pubCardH serves the signed public card of a published agent; nil if not published.
+	pubCardH http.Handler
+	pubCard  *a2a.AgentCard
+	// peer is set for another person's agent (a proxy), e.g. kim/concept-artist.
+	peer string
 }
 
 type turnKey struct{ agent, contextID string }
@@ -107,12 +151,23 @@ func New(opts Options) (*Hub, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.HTTPClient == nil {
+		opts.HTTPClient = &http.Client{Timeout: 30 * time.Second}
+	}
 	h := &Hub{
 		opts:   opts,
 		log:    opts.Logger,
 		agents: map[string]*agent{},
 		mux:    http.NewServeMux(),
 		turns:  map[turnKey]turn{},
+		peers:  map[string]*agent{},
+		gate:   newGateState(),
+		tokens: newReplayCache(),
+		used:   map[string]bool{},
+		dir:    newDirState(opts.Directory),
 	}
 	for _, ac := range opts.Agents {
 		if _, dup := h.agents[ac.Name]; dup {
@@ -134,6 +189,8 @@ func New(opts Options) (*Hub, error) {
 	h.mux.HandleFunc("GET /axpace/api/tasks/{id}", h.handleTask)
 	h.mux.HandleFunc("POST /axpace/api/shutdown", h.handleShutdown)
 	h.mux.HandleFunc("POST /axpace/api/reload", h.handleReload)
+	h.mux.HandleFunc("/p/", h.routePeer)
+	h.networkRoutes()
 	return h, nil
 }
 
@@ -143,7 +200,7 @@ func (h *Hub) build(ac config.Agent) (*agent, error) {
 		return nil, err
 	}
 	ts := h.opts.DB.Tasks(ac.Name)
-	exec, err := executor.New(ac, executor.Deps{
+	deps := executor.Deps{
 		Caller:    h,
 		Socket:    h.opts.Socket,
 		AxpaceBin: h.opts.AxpaceBin,
@@ -152,9 +209,39 @@ func (h *Hub) build(ac config.Agent) (*agent, error) {
 		Turn:      h.turnTracker(ac.Name),
 		Abandoned: h.abandoned(ts),
 		Logger:    h.log.With("agent", ac.Name),
-	})
+	}
+	// The user's own calls (on the socket) run the agent as usual: its own folder, Axpace tools,
+	// the user's permission rules.
+	exec, err := executor.New(ac, deps)
 	if err != nil {
 		return nil, err
+	}
+	// Other people's requests (public entrance) run a separate, sandboxed instance behind the gate.
+	var pubExec a2asrv.AgentExecutor
+	if ac.Publish != nil {
+		if err := validatePublish(ac.Publish); err != nil {
+			return nil, err
+		}
+		pd := deps
+		// A published agent works for strangers: it must not reach the user's other agents.
+		pd.Caller = nil
+		pd.Sessions = h.opts.DB.Sessions(ac.Name + PublicSessionSuffix)
+		pd.Logger = h.log.With("agent", ac.Name, "for", "public")
+		var sandbox *executor.Sandbox
+		if ac.Kind == config.KindLocalACP {
+			if h.opts.WorkDir == "" {
+				shutdownExec(context.Background(), exec)
+				return nil, errors.New("공개 에이전트의 작업 폴더(WorkDir)가 정해지지 않았습니다")
+			}
+			sandbox = &executor.Sandbox{Root: filepath.Join(h.opts.WorkDir, ac.Name), AllowTools: ac.Publish.AllowTools}
+			pd.Sandbox = sandbox
+		}
+		inner, err := executor.New(ac, pd)
+		if err != nil {
+			shutdownExec(context.Background(), exec)
+			return nil, err
+		}
+		pubExec = &gate{inner: inner, hub: h, agent: ac.Name, policy: ac.Publish.Approval, sandbox: sandbox}
 	}
 	url := h.AgentURL(ac.Name)
 	desc := ac.Description
@@ -177,19 +264,29 @@ func (h *Hub) build(ac config.Agent) (*agent, error) {
 		}},
 	}
 
-	rh := a2asrv.NewHandler(exec,
-		a2asrv.WithTaskStore(ts),
-		a2asrv.WithExtendedAgentCard(card),
-		a2asrv.WithLogger(h.log.With("agent", ac.Name)),
-		a2asrv.WithCallInterceptors(&callerInterceptor{hub: h}),
-	)
-
-	prefix := "/a/" + ac.Name
-	rest := http.StripPrefix(prefix, a2asrv.NewRESTHandler(rh))
+	handler := func(e a2asrv.AgentExecutor) http.Handler {
+		rh := a2asrv.NewHandler(e,
+			a2asrv.WithTaskStore(ts),
+			a2asrv.WithExtendedAgentCard(card),
+			a2asrv.WithLogger(h.log.With("agent", ac.Name)),
+			a2asrv.WithCallInterceptors(&callerInterceptor{hub: h, agent: ac.Name}),
+		)
+		return http.StripPrefix("/a/"+ac.Name, a2asrv.NewRESTHandler(rh))
+	}
+	rest := handler(exec)
 	// The card is served at the agent URL itself (what agentcard.Resolver fetches for a URL with a path)
 	// and at the usual well-known path under it.
 	cardHandler := a2asrv.NewAgentCardHandler(cardForListener(card, ac.Name))
-	return &agent{cfg: ac, card: card, store: ts, exec: exec, cardH: cardHandler, restH: h.authenticate(rest)}, nil
+	a := &agent{cfg: ac, card: card, store: ts, exec: exec, cardH: cardHandler, restH: h.authenticate(rest), rest: rest}
+	if pubExec != nil {
+		a.pubExec, a.pubRest = pubExec, handler(pubExec)
+	}
+	if ac.Publish != nil && h.opts.Key != nil && h.opts.Public.URL != "" {
+		if a.pubCard, a.pubCardH, err = h.publicCard(ac); err != nil {
+			return nil, err
+		}
+	}
+	return a, nil
 }
 
 // routeAgent serves /a/{name} (card), /a/{name}/.well-known/agent-card.json (card) and /a/{name}/... (A2A).
@@ -272,7 +369,7 @@ func (h *Hub) SetAgents(list []config.Agent) Changes {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			if err := shutdownExec(ctx, a.exec); err != nil {
+			if err := errors.Join(shutdownExec(ctx, a.exec), shutdownExec(ctx, a.pubExec)); err != nil {
 				h.log.Warn("에이전트 정리 실패", "agent", a.cfg.Name, "err", err)
 			}
 		}()
@@ -282,11 +379,19 @@ func (h *Hub) SetAgents(list []config.Agent) Changes {
 	sort.Strings(ch.Updated)
 	if len(ch.Added)+len(ch.Removed)+len(ch.Updated) > 0 {
 		h.log.Info("에이전트 목록을 다시 읽었습니다", "added", ch.Added, "removed", ch.Removed, "updated", ch.Updated)
+		h.kickDirectory()
 	}
 	return ch
 }
 
+// PublicSessionSuffix keeps the sessions of a published agent's public instance apart from the
+// user's own sessions with it.
+const PublicSessionSuffix = "#public"
+
 func shutdownExec(ctx context.Context, e a2asrv.AgentExecutor) error {
+	if e == nil {
+		return nil
+	}
 	if s, ok := e.(interface{ Shutdown(context.Context) error }); ok {
 		return s.Shutdown(ctx)
 	}
@@ -346,15 +451,27 @@ func (h *Hub) Close(ctx context.Context) error {
 	defer h.amu.RUnlock()
 	var errs []error
 	for _, a := range h.agents {
-		errs = append(errs, shutdownExec(ctx, a.exec))
+		errs = append(errs, shutdownExec(ctx, a.exec), shutdownExec(ctx, a.pubExec))
 	}
 	return errors.Join(errs...)
 }
 
 // AgentURL is the A2A base URL of an agent on this hub.
 func (h *Hub) AgentURL(name string) string {
-	return InternalBase + "/a/" + name
+	return InternalBase + AgentPath(name)
 }
+
+// AgentPath is where an agent is served on the socket: /a/<name> for the user's agents,
+// /p/<peer>/<agent> for other people's agents.
+func AgentPath(name string) string {
+	if strings.Contains(name, "/") {
+		return "/p/" + name
+	}
+	return "/a/" + name
+}
+
+// IsPeerRef reports whether name refers to another person's agent (peer/agent).
+func IsPeerRef(name string) bool { return strings.Contains(name, "/") }
 
 // Handler returns the hub's HTTP handler.
 func (h *Hub) Handler() http.Handler { return h.mux }
@@ -408,10 +525,11 @@ type Identity struct {
 	Context string
 }
 
-// NewClient returns an A2A client for agent `to` on the hub at socket.
+// NewClient returns an A2A client for agent `to` on the hub at socket. `to` is one of the user's
+// agents (claude) or another person's agent from the catalog (kim/concept-artist).
 func NewClient(ctx context.Context, socket, to string, as Identity) (*a2aclient.Client, error) {
 	return a2aclient.NewFromEndpoints(ctx,
-		[]*a2a.AgentInterface{a2a.NewAgentInterface(InternalBase+"/a/"+to, a2a.TransportProtocolHTTPJSON)},
+		[]*a2a.AgentInterface{a2a.NewAgentInterface(InternalBase+AgentPath(to), a2a.TransportProtocolHTTPJSON)},
 		a2aclient.WithRESTTransport(SocketHTTPClient(socket)),
 		a2aclient.WithCallInterceptors(as),
 	)
@@ -447,9 +565,12 @@ func (Identity) After(context.Context, *a2aclient.Response) error { return nil }
 type callerKey struct{}
 
 type caller struct {
-	who     string // local:me or agent:<name>
-	agent   string // the agent's name, if an agent calls
+	who     string // local:me, agent:<name>, hub:<id> or anonymous
+	agent   string // the agent's name, if one of the user's agents calls
 	context string // the calling agent's conversation, if it said
+	// remote is set for callers on the public entrance (other people's hubs).
+	remote bool
+	sub    string // the calling agent on the other hub, as its token says
 }
 
 func callerFrom(ctx context.Context) caller {
@@ -482,10 +603,18 @@ func (h *Hub) authenticate(next http.Handler) http.Handler {
 }
 
 // callerInterceptor puts the authenticated caller into the A2A CallContext,
-// stamps it on incoming messages and enforces the hop limit.
+// stamps it on incoming messages and enforces the hop limit. For callers from other hubs it also
+// limits what they may do (design §7.2): only send, read, follow and cancel their own tasks.
 type callerInterceptor struct {
 	a2asrv.PassthroughCallInterceptor
-	hub *Hub
+	hub   *Hub
+	agent string // the agent this handler serves (peer/agent for another person's agent)
+	peer  bool
+}
+
+// remoteMethods are what another hub may call on a published agent.
+var remoteMethods = map[string]bool{
+	"SendMessage": true, "SendStreamingMessage": true, "GetTask": true, "CancelTask": true, "SubscribeToTask": true,
 }
 
 func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallContext, req *a2asrv.Request) (context.Context, any, error) {
@@ -494,14 +623,33 @@ func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCont
 		return ctx, nil, a2a.ErrUnauthenticated
 	}
 	callCtx.User = a2asrv.NewAuthenticatedUser(who.who, nil)
+	if who.remote {
+		if !remoteMethods[callCtx.Method()] {
+			return ctx, nil, fmt.Errorf("다른 허브는 쓸 수 없는 기능입니다: %w", a2a.ErrUnsupportedOperation)
+		}
+		if err := c.checkOwner(ctx, who, req.Payload); err != nil {
+			return ctx, nil, err
+		}
+	} else if !c.peer {
+		if err := c.checkOwnSide(ctx, req.Payload); err != nil {
+			return ctx, nil, err
+		}
+	}
 	if send, ok := req.Payload.(*a2a.SendMessageRequest); ok && send.Message != nil {
 		// Copy before changing: interceptors must not modify the caller's payload.
 		m := *send.Message
 		m.Metadata = make(map[string]any, len(send.Message.Metadata)+3)
 		for k, v := range send.Message.Metadata {
+			// Another hub can't speak for this hub: only its hop count is kept.
+			if who.remote && strings.HasPrefix(k, "axpace/") && k != executor.MetaHops {
+				continue
+			}
 			m.Metadata[k] = v
 		}
 		m.Metadata[executor.MetaFrom] = who.who
+		if who.sub != "" {
+			m.Metadata[executor.MetaFromAgent] = who.sub
+		}
 		// A local agent calling through its MCP tools names its conversation; the hub knows which
 		// task it works on there, so the parent task and depth come from the hub, not the caller.
 		if who.agent != "" && who.context != "" && send.Message.TaskID == "" {
@@ -513,11 +661,113 @@ func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCont
 		if hops := executor.Hops(&m); hops > c.hub.opts.MaxHops {
 			return ctx, nil, fmt.Errorf("연쇄 호출이 %d단계를 넘었습니다: %w", c.hub.opts.MaxHops, a2a.ErrInvalidRequest)
 		}
+		if c.peer {
+			// Nothing goes to another person's agent unless the user confirmed it (design §4.3).
+			if err := c.hub.spendProposal(ctx, c.agent, &m); err != nil {
+				return ctx, nil, err
+			}
+		}
 		cp := *send
 		cp.Message = &m
 		req.Payload = &cp
 	}
 	return ctx, nil, nil
+}
+
+// isRemoteOwner reports whether a task was started by another person (through the public entrance).
+func isRemoteOwner(o string) bool { return strings.HasPrefix(o, "hub:") || o == Anonymous }
+
+// checkOwnSide keeps the user's own calls (on the socket) out of other people's requests to a
+// published agent: those run in the separate sandboxed instance, so continuing or cancelling them
+// here would reach the wrong one. The user decides on them with approve/reject.
+func (c *callerInterceptor) checkOwnSide(ctx context.Context, payload any) error {
+	db := c.hub.opts.DB
+	remoteTask := func(id a2a.TaskID) error {
+		if o, err := db.Owner(ctx, c.agent, id); err == nil && isRemoteOwner(o) {
+			return fmt.Errorf("다른 사람이 보낸 요청입니다 (axpace approve/reject로 처리하세요): %w", a2a.ErrInvalidParams)
+		}
+		return nil
+	}
+	switch p := payload.(type) {
+	case *a2a.SendMessageRequest:
+		if p.Message == nil {
+			return nil
+		}
+		if p.Message.TaskID != "" {
+			return remoteTask(p.Message.TaskID)
+		}
+		if id := p.Message.ContextID; id != "" {
+			owners, err := db.ContextOwners(ctx, c.agent, id)
+			if err != nil {
+				return err
+			}
+			for _, o := range owners {
+				if isRemoteOwner(o) {
+					return fmt.Errorf("다른 사람의 대화입니다: %w", a2a.ErrInvalidParams)
+				}
+			}
+		}
+	case *a2a.CancelTaskRequest:
+		return remoteTask(p.ID)
+	}
+	return nil
+}
+
+// checkOwner lets another hub touch only the tasks and conversations it started itself.
+func (c *callerInterceptor) checkOwner(ctx context.Context, who caller, payload any) error {
+	db := c.hub.opts.DB
+	own := func(id a2a.TaskID) error {
+		o, err := db.Owner(ctx, c.agent, id)
+		if err != nil {
+			return err
+		}
+		if o != who.who {
+			return a2a.ErrTaskNotFound
+		}
+		return nil
+	}
+	switch p := payload.(type) {
+	case *a2a.SendMessageRequest:
+		if p.Message == nil {
+			return nil
+		}
+		if p.Message.TaskID != "" {
+			if err := own(p.Message.TaskID); err != nil {
+				return err
+			}
+			// Another hub may only answer a question; a message to a task still waiting for the
+			// provider's approval must not slip past the gate.
+			at, err := db.Get(ctx, p.Message.TaskID)
+			if err != nil {
+				return err
+			}
+			if at.Task.Status.State != a2a.TaskStateInputRequired {
+				return fmt.Errorf("이 작업은 답을 기다리지 않습니다: %w", a2a.ErrInvalidParams)
+			}
+			return nil
+		}
+		if id := p.Message.ContextID; id != "" {
+			if executor.SafeName(id) != id {
+				return fmt.Errorf("contextId에 쓸 수 없는 문자가 있습니다: %w", a2a.ErrInvalidParams)
+			}
+			owners, err := db.ContextOwners(ctx, c.agent, id)
+			if err != nil {
+				return err
+			}
+			for _, o := range owners {
+				if o != who.who {
+					return fmt.Errorf("다른 사람의 대화입니다: %w", a2a.ErrInvalidParams)
+				}
+			}
+		}
+	case *a2a.GetTaskRequest:
+		return own(p.ID)
+	case *a2a.CancelTaskRequest:
+		return own(p.ID)
+	case *a2a.SubscribeToTaskRequest:
+		return own(p.ID)
+	}
+	return nil
 }
 
 // --- admin API (CLI only) ---
@@ -528,6 +778,8 @@ type AgentInfo struct {
 	Kind        string `json:"kind"`
 	Description string `json:"description"`
 	URL         string `json:"url"`
+	// PublicURL is set for a published agent: the address other people use.
+	PublicURL string `json:"publicUrl,omitempty"`
 }
 
 // TaskInfo is returned by the task endpoints.
@@ -541,6 +793,10 @@ type HubInfo struct {
 	HubID  string   `json:"hubId"`
 	Socket string   `json:"socket"`
 	Agents []string `json:"agents"`
+	// PublicURL is the tunnel address of the public entrance, if open.
+	PublicURL string   `json:"publicUrl,omitempty"`
+	Name      string   `json:"name,omitempty"`
+	Published []string `json:"published,omitempty"`
 }
 
 func (h *Hub) names() []string {
@@ -555,7 +811,14 @@ func (h *Hub) names() []string {
 }
 
 func (h *Hub) handleHub(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, HubInfo{HubID: h.opts.HubID, Socket: h.opts.Socket, Agents: h.names()})
+	info := HubInfo{HubID: h.opts.HubID, Socket: h.opts.Socket, Agents: h.names(), Name: h.opts.Public.Name}
+	if h.PublicEnabled() {
+		info.PublicURL = strings.TrimRight(h.opts.Public.URL, "/")
+		for _, a := range h.publishedAgents() {
+			info.Published = append(info.Published, a.cfg.Name)
+		}
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
 func (h *Hub) handleAgents(w http.ResponseWriter, r *http.Request) {
@@ -565,7 +828,11 @@ func (h *Hub) handleAgents(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			continue
 		}
-		out = append(out, AgentInfo{Name: n, Kind: a.cfg.Kind, Description: a.card.Description, URL: h.AgentURL(n)})
+		info := AgentInfo{Name: n, Kind: a.cfg.Kind, Description: a.card.Description, URL: h.AgentURL(n)}
+		if a.pubCard != nil {
+			info.PublicURL = a.pubCard.SupportedInterfaces[0].URL
+		}
+		out = append(out, info)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -585,12 +852,14 @@ func (h *Hub) handleReload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "이 허브는 목록 다시 읽기를 지원하지 않습니다"})
 		return
 	}
-	list, err := h.opts.Reload()
+	c, err := h.opts.Reload()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, h.SetAgents(list))
+	ch := h.SetAgents(c.Agents)
+	h.SetDirectory(c.Directory)
+	writeJSON(w, http.StatusOK, ch)
 }
 
 func (h *Hub) handleTasks(w http.ResponseWriter, r *http.Request) {

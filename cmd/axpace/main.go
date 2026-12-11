@@ -35,6 +35,13 @@ func newRoot() *cobra.Command {
 		newMCPCmd(),
 		newStopCmd(),
 		newRestartCmd(),
+		newPeerCmd(),
+		newFindCmd(),
+		newChooseCmd(),
+		newApproveCmd(true),
+		newApproveCmd(false),
+		newRateCmd(),
+		newDirectoryCmd(),
 	)
 	return root
 }

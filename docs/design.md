@@ -1,6 +1,6 @@
 # Axpace 설계 문서 (v3)
 
-> 상태: 초안 · 작성일 2026-12-11 · 대상: 1단계(설계 확정)
+> 상태: 4단계 구현 + 중앙 디렉터리(6단계에서 앞당김) 반영 · 작성일 2026-12-11 · 갱신 2026-12-10
 >
 > 기준 버전: A2A 프로토콜 **v1.0**, [a2aproject/a2a-go](https://github.com/a2aproject/a2a-go) **v2.9.0** (`github.com/a2aproject/a2a-go/v2`, Go 1.26 이상)
 
@@ -24,7 +24,7 @@ Axpace는 **에이전트들이 A2A 프로토콜로 서로 일을 맡기고 받�
 
 ### 비목표 (지금 단계에서는 하지 않음)
 
-- 중앙 서버 운영 (중계 서버, 전역 디렉터리, 크레딧 정산은 이후 단계)
+- 중앙 서버 운영 중 중계 서버와 크레딧 정산 (이후 단계). 중앙 디렉터리는 4단계 뒤에 앞당겨 넣었다(7.5)
 - 에이전트 자체의 구현 (Axpace는 연결, 탐색, 승인, 라우팅을 담당)
 - 웹 UI (CLI 우선)
 
@@ -84,7 +84,7 @@ SDK 구조와 설계에서 쓰는 부분은 다음과 같다.
 
 - **링크로 추가**: 전문가가 공유한 링크(허브 공개 URL 또는 카드 URL)로 `axpace peer add <url>`. 허브 URL이면 그 허브의 공개 에이전트 목록(`/axpace/agents`, Axpace 전용)을 받아 한꺼번에 추가하고, 일반 A2A 에이전트면 `/.well-known/agent-card.json` 하나를 받는다.
 - **내 에이전트**: `axpace agent add`로 등록한 것은 자동으로 들어간다.
-- **나중에 (중계 서버 단계)**: 공용 디렉터리에서 스킬로 검색해 추가.
+- **중앙 디렉터리에서 찾기**: `axpace directory use <주소>`로 디렉터리를 정해 두면 `find`/`find_agents`가 디렉터리도 함께 찾는다. 링크를 주고받지 않은 사람의 에이전트도 후보로 나오고, 사용자가 고르면 그 허브를 카탈로그에 자동으로 추가한 뒤 보낸다(7.5).
 
 카드는 받은 시점에 검증하고 저장한다. Axpace 허브가 서명한 카드면 서명을 확인하고 허브 ID를 기록한다(7장). 주기적으로(기본 6시간) 다시 받아 스킬이나 엔드포인트 변경을 반영한다.
 
@@ -162,7 +162,7 @@ axpace agent publish concept-artist \
 | `reply(task_id, text)` | `input-required` 태스크에 답변 |
 | `ask_user(text)` | 사용자 inbox로 질문 |
 
-**3단계 구현 상태**: `list_agents`(내 에이전트 목록), `send_message`, `get_task`, `reply`, `cancel_task`가 있다. `find_agents`, `propose_recipients`, `ask_user`는 피어가 생기는 4단계에서 붙인다.
+**구현 상태 (4단계)**: `list_agents`(내 에이전트 목록), `find_agents`, `propose_recipients`, `send_message`, `get_task`, `reply`, `cancel_task`가 있다. `send_message`와 `reply`의 대상이 피어 에이전트면 `propose_recipients`와 같은 확인을 거친다. 사용자가 아직 고르지 않았으면 도구는 `proposal_id`를 돌려주고, 에이전트는 `get_task(proposal_id)`로 다시 기다린다. 피어가 준 파일은 `files`(로컬 경로)로 돌려준다. `ask_user`는 아직 없다.
 
 - 허브는 로컬 에이전트의 ACP 세션마다 `axpace mcp --as <에이전트>`를 stdio MCP 서버로 넣고, 환경 변수로 소켓(`AXPACE_SOCKET`)과 대화 ID(`AXPACE_CONTEXT`)를 준다. 허브는 에이전트가 지금 그 대화에서 어떤 태스크를 하고 있는지 알고 있으므로(`a2aacp` `Turn` 훅), MCP로 들어온 호출의 `parentTask`와 `hops`를 호출한 쪽이 아니라 허브가 채운다.
 - 에이전트가 Axpace 도구 자체를 쓰는 권한 요청(`mcp__axpace__*`)은 허브가 묻지 않고 허용한다. 내 에이전트끼리의 요청은 확인하지 않는다는 4.3의 원칙과 같다. 그 밖의 권한 요청은 `--allow`/`--deny` 규칙(도구 종류: read, edit, execute 등)에 맞으면 자동으로 답하고, 아니면 `input-required`로 inbox에 남는다.
@@ -174,25 +174,38 @@ axpace agent publish concept-artist \
 
 ```yaml
 # config.yaml
+public:
+  url: https://kim-hub.example.com   # 내 터널 주소 (serve --public으로도 줌)
+  listen: 127.0.0.1:7780             # 터널이 연결할 공개 입구
+  name: kim                          # 다른 허브에 보이는 내 이름 (선택)
+  anonymous: deny                    # 서명 없는 요청: deny(기본) | manual | auto
 agents:
   - name: concept-artist
-    public: true
-    approval:
-      default: manual            # auto | manual | deny
-      rules:
-        - from: hub:7f3a...      # 특정 허브는 자동 승인
-          action: auto
-        - from: "*"
-          action: manual
-      limits:
-        perPeerPerDay: 5
-        concurrent: 2
-        maxInputBytes: 20MB
+    kind: local-acp
+    publish:                         # axpace agent publish가 채움
+      skill: 2D 캐릭터 컨셉 아트
+      tags: [art, character]
+      output: [image/png]
+      approval:
+        default: manual              # auto | manual | deny
+        rules:
+          - from: hub:7f3a...        # 특정 허브는 자동 승인
+            action: auto
+          - from: anonymous
+            action: deny
+        limits:
+          perPeerPerDay: 5           # 허브마다 24시간 (기본 20)
+          concurrent: 2              # 동시 처리 (기본 2)
+          maxInputMB: 20             # 요청 하나 (기본 20)
+          pendingHours: 72           # 수동 승인 대기 (기본 72)
+      allowTools: []                 # 격리 중 추가로 허용할 도구 종류 (기본 read, edit, search, think만)
+      price: 0                       # 크레딧 (아직 차감 없음)
 ```
 
 - **auto**: 바로 실행. **manual**: inbox에서 `axpace approve <task>` / `axpace reject <task> "사유"`. **deny**: 즉시 `rejected`.
 - 수동 승인 대기 중인 태스크는 `submitted` 상태로 두고 상태 메시지에 "제공자 승인 대기 중"을 넣는다. 거절하면 `rejected`, 일정 시간(기본 72시간) 동안 처리하지 않으면 자동 `rejected`.
-- 한도를 넘으면 실행하지 않고 `rejected`와 사유를 돌려준다.
+- 한도를 넘으면 실행하지 않고 `rejected`와 사유를 돌려준다. 동시 처리 한도는 실제로 일을 시작할 때 확인한다.
+- 허브가 다시 켜지면 승인 대기 중이던 요청은 끝난 것으로 처리한다(요청자에게는 `failed`). 대기 상태를 재시작 뒤에도 이어가는 것은 이후 과제다.
 
 inbox에는 세 종류가 모인다: (1) 받은 요청 승인 대기, (2) 내 에이전트의 질문·권한 요청, (3) 보낼 상대 선택과 외부 전송 확인.
 
@@ -215,10 +228,11 @@ inbox에는 세 종류가 모인다: (1) 받은 요청 승인 대기, (2) 내 �
 ### 7.2 허브 간 요청 인증
 
 - 공개 카드의 `securitySchemes`에 HTTP Bearer(JWT)를 선언한다.
-- 요청하는 허브는 매 요청마다 자기 키로 짧은 JWT(`iss`=자기 허브 ID와 JWKS URL, `aud`=상대 에이전트 URL, 5분 만료)를 만들어 붙인다. `a2aclient.AuthInterceptor`로 구현한다.
-- 받는 허브는 `iss`의 JWKS로 서명을 검증하고, 그 허브 ID를 발신자로 기록한다. 승인 규칙과 한도, 나중의 크레딧은 모두 이 허브 ID 기준이다.
-- 요청하는 쪽이 공개 URL이 없는 허브여도 된다. 이 경우 JWKS 대신 JWT 헤더에 공개 키를 넣고, 받는 쪽은 "처음 보는 허브"로 취급해 기본 정책(보통 manual)을 적용한다.
-- Axpace가 아닌 일반 A2A 클라이언트는 이 서명을 못 만든다. 그런 요청은 `anonymous`로 받아 별도 정책(기본 deny)을 적용한다.
+- 요청하는 허브는 매 요청마다 자기 키로 짧은 JWT(EdDSA, `iss`=자기 허브 ID, `aud`=상대 에이전트 URL, `jti`=한 번만 쓰는 번호, 5분 만료)를 만들어 붙인다. `a2aclient` 호출 인터셉터로 구현했다.
+- **구현에서 정한 것**: JWT 헤더에 항상 공개 키(`jwk`)를 넣는다. 허브 ID가 그 키의 지문이므로 받는 쪽은 JWKS를 받으러 가지 않고도 "이 키 = 이 허브 ID"를 확인할 수 있다. 그래서 공개 URL이 없는 허브도 같은 방식으로 요청한다. 받는 쪽은 같은 `jti`를 두 번 받지 않는다(복사한 토큰 재사용 방지).
+- 받는 허브는 서명을 검증하고, 그 허브 ID를 발신자로 기록한다. 승인 규칙과 한도, 나중의 크레딧은 모두 이 허브 ID 기준이다. 다른 허브는 자기가 만든 작업과 대화만 보고 이어갈 수 있고, 목록 조회·푸시 설정 같은 기능은 막는다.
+- Axpace가 아닌 일반 A2A 클라이언트는 이 서명을 못 만든다. 그런 요청은 `anonymous`로 받아 별도 정책(기본 deny, HTTP 401)을 적용한다.
+- 반대로 일반 A2A 에이전트도 `peer add <카드 URL>`로 카탈로그에 넣을 수 있다. 서명이 없으므로 "서명 없음"으로 표시하고 토큰은 붙이지 않는다.
 
 ### 7.3 로컬과 원격 개인 에이전트
 
@@ -230,8 +244,19 @@ inbox에는 세 종류가 모인다: (1) 받은 요청 승인 대기, (2) 내 �
 ### 7.4 외부 노출 (터널)
 
 - `axpace serve --public https://my-hub.example.com`처럼 사용자가 연 터널 주소를 알려준다. 터널 도구(Cloudflare Tunnel, ngrok, Tailscale Funnel 등)는 사용자가 고른다. `axpace tunnel` 명령으로 설치된 도구를 감지해 띄우는 편의 기능은 이후에 붙인다.
-- 공개 리스너는 내부 리스너와 **포트를 분리**하고, 다음만 연다: 공개 에이전트의 카드와 A2A 엔드포인트, `/axpace/agents`, `/axpace/jwks.json`, 푸시 수신 웹훅, (선택) `remote-bridge`용 `/mcp`.
+- 공개 리스너는 내부 리스너와 **포트를 분리**하고(기본 `127.0.0.1:7780`, 터널이 여기로 연결), 다음만 연다: 공개 에이전트의 카드와 A2A 엔드포인트, `/axpace/agents`, `/axpace/jwks.json`. 푸시 수신 웹훅과 `remote-bridge`용 `/mcp`는 해당 단계에서 붙인다. 지금은 결과를 내 허브가 상대에게 주기적으로 물어서(1초에서 15초 간격) 받는다.
 - 중계 서버 단계에서는 허브가 중계 서버에 바깥 방향으로 연결을 맺고, 중계 서버가 `https://relay.axpace.../h/<허브 ID>`로 받아 넘겨준다. 허브 간 프로토콜은 그대로 A2A이므로 허브 쪽 변경은 공개 URL을 바꾸는 정도로 끝나게 한다.
+
+### 7.5 중앙 디렉터리
+
+허브들의 전화번호부다. 누가 어떤 에이전트를 공개했는지만 알고, 요청과 결과는 거치지 않는다(허브끼리 바로, 서명과 확인도 그대로).
+
+- **등록**: 디렉터리를 정한 허브는 공개 입구가 열려 있고 공개 에이전트가 있으면 `POST /v1/hubs {url}`로 자기 공개 주소를 알린다. 요청에는 허브 키로 서명한 토큰(aud = 디렉터리 주소, 1회용)을 붙인다. 디렉터리는 그 주소에 **직접 접속해** 서명된 카드 목록을 받고, 그 허브 ID가 토큰을 서명한 허브와 같을 때만 올린다. 그래서 남의 주소를 자기 것이라고 올릴 수 없다. 같은 주소의 예전 항목은 지운다.
+- **갱신**: 허브가 켜질 때, 에이전트를 공개·비공개·추가·삭제할 때, 그리고 6시간마다 다시 등록한다. 24시간 소식이 없으면 검색에서 빠진다. 공개 에이전트가 없거나 공개 입구가 닫혔거나 `--unlisted`면 디렉터리에서 내린다(찾기는 계속).
+- **검색**: `GET /v1/search?q=&output=`. 점수 없이 카드에 요청 단어가 들어간 것을 앞에 두고 최대 30개. 허브는 결과를 내 에이전트, 카탈로그 후보와 합쳐 보여주고, 출처(`mine`/`catalog`/`directory`)를 붙인다. 내 허브, 차단한 허브, 이미 카탈로그에 있는 에이전트는 뺀다.
+- **이름**: 디렉터리 후보는 `<허브 이름>/<에이전트>`로 부른다. 허브 이름은 `public.name` 또는 주소의 첫 부분이고, 카탈로그의 다른 허브와 겹치면 허브 ID 앞 6자를 붙인다. 카탈로그에 이미 있는 허브면 그 이름을 쓴다.
+- **고를 때**: 확인 화면에 허브 ID와 주소, "디렉터리에서 찾음"이 나온다. 사용자가 고르면 허브가 그 주소에서 카드를 다시 받아 **디렉터리가 알려 준 허브 ID와 같은지** 확인하고, 같을 때만 카탈로그에 추가하고 보낸다. 디렉터리는 길만 알려 줄 뿐, 누구인지는 허브 키가 정한다. 같은 허브가 새 주소(새 터널)로 옮겼으면 이름을 유지한 채 주소만 바꾼다.
+- **운영**: `axpace directory serve --url <공개 주소>`로 누구나 띄울 수 있다(SQLite 하나). 공식 디렉터리 주소는 아직 없다. 중계 서버, 중앙 원장, 평판 집계는 6단계에 그대로 남는다.
 
 ## 8. 크레딧 (이후 단계, 지금은 자리만 확보)
 
@@ -256,24 +281,26 @@ axpace agent add <name> --kind local-acp --cmd "claude-agent-acp" [--cwd DIR]
 axpace agent add <name> --preset claude|codex [--cwd DIR] [--allow read,search] [--deny execute]
 axpace agent add <name> --kind remote-a2a --url https://...
 axpace agent add <name> --kind human
-axpace agent publish <name> [--skill ...] [--tags ...] [--approval auto|manual]
+axpace agent publish <name> [--skill ...] [--tags ...] [--output ...] [--approval auto|manual|deny] [--per-day N]
 axpace agent unpublish <name>
 axpace agent list | show <name> | rm <name> | login <name>
 
 # 다른 사람의 에이전트
 axpace peer add <허브 URL | 카드 URL>         # 카탈로그에 추가 (서명 확인)
-axpace peer list | show <peer> | rm <peer> | block <허브 ID>
+axpace peer list | show <peer> | rm <peer> | refresh | block <허브 ID> | unblock <허브 ID>
+axpace directory use <주소> [--unlisted] | off | status   # 중앙 디렉터리 쓰기 (링크 없이 찾기)
+axpace directory serve --url <공개 주소> [--listen 127.0.0.1:7790]   # 디렉터리 서버 실행
 
 # 찾기와 요청
 axpace find "<요청 내용>" [--output image/png]   # 후보 카드만 보여줌
-axpace send <agent|peer/agent> "<메시지>" [--file PATH] [--context ID] [--wait]
+axpace send <agent|peer/agent> "<메시지>" [--file PATH] [--context ID] [--async]
                                               # 피어 대상이면 전송 전 확인
-axpace task list | get <id> | watch <id> | cancel <id> | tree <id>
+axpace task list | get <id> | cancel <id>     # (watch, tree는 이후)
 axpace rate <task-id> good|bad                # 결과 평가
 
 # 받은 요청
 axpace inbox                                  # 승인 대기, 질문, 상대 선택·전송 확인
-axpace choose <item-id> <번호|peer/agent> | axpace choose <item-id> --cancel
+axpace choose <확인 ID> <번호|peer/agent> | axpace choose <확인 ID> --cancel
 axpace approve <task-id> | reject <task-id> "사유"
 axpace reply <task-id> "답변" [--file PATH]
 
@@ -287,8 +314,9 @@ axpace log [--follow]
 cmd/axpace/          cobra 명령
 internal/hub/        서버 조립: 내부/공개 리스너, 테넌트 라우팅, 인증 미들웨어
 internal/identity/   허브 키, JWT 발급·검증, 카드 서명, known hubs
-internal/catalog/    카드 저장·갱신, peer add, find(필터·점수)
-internal/approval/   inbox, 승인 정책, 한도
+internal/catalog/    peer add 때 카드 받기와 서명 확인 (저장은 store, find는 hub)
+internal/directory/  중앙 디렉터리 서버와 허브용 클라이언트 (hub/directory.go가 등록·검색·자동 추가)
+internal/hub/        (4단계) public.go 공개 입구, gate.go 승인·한도, network.go 카탈로그·확인(proposal) API
 internal/executor/   proxy.go, mailbox.go, acp.go
 internal/mcpserver/  Axpace MCP 도구
 internal/store/      SQLite: taskstore.Store, a2aacp.SessionStore, 로그
@@ -303,9 +331,10 @@ internal/config/
 |---|---|---|
 | 2. 코어 + CLI 뼈대 | `init`, `serve`, `agent add/list`, `send`, `task`, 테넌트 라우팅, 에코 에이전트 | 한 허브 안의 에코 에이전트 A→B 왕복 테스트 |
 | 3. 로컬 에이전트 | `a2aacp`로 Claude Code·Codex, MCP 주입, `inbox`/`reply`, SQLite | Claude Code가 Codex에 작업을 맡기고 결과를 받음 (가짜 ACP 에이전트로 자동 테스트) |
-| 4. 피어 네트워크 | 허브 키, 카드 서명, 공개 리스너, `publish`, `peer add`, 허브 간 JWT, 승인 정책, `find` | 허브 두 개(서로 다른 사용자 가정)를 터널로 띄우고, A의 Claude Code가 B의 공개 에이전트를 찾아 요청 → B가 inbox에서 승인 → 이미지 결과가 A로 돌아옴 |
+| 4. 피어 네트워크 | 허브 키, 카드 서명, 공개 리스너, `publish`, `peer add`, 허브 간 JWT, 승인 정책, `find` | 허브 두 개(서로 다른 사용자 가정)를 터널로 띄우고, A의 Claude Code가 B의 공개 에이전트를 찾아 요청 → B가 inbox에서 승인 → 이미지 결과가 A로 돌아옴 (가짜 ACP 에이전트와 로컬 주소로 자동 테스트. 실제 터널과 실제 Claude는 사용자 PC에서 확인 필요) |
 | 5. 원격 개인 에이전트 | `remote-a2a`/`remote-bridge`로 Dots·Duet·Muse. 2~4단계 프로토타입이 끝난 뒤 순서를 정한다 | 1개 이상 연결 |
-| 6. 중계 서버 + 디렉터리 + 크레딧 | 중계, 공용 디렉터리 검색, 중앙 원장, 평판 | 별도 설계 문서로 진행 |
+| 4+. 중앙 디렉터리 (6단계에서 앞당김) | 허브 등록·갱신, 디렉터리 검색, 고르면 자동 추가 | 허브 B가 디렉터리에 올리고, 링크를 모르는 A가 찾아 확인 후 보내 결과를 받음. 위조 등록과 거짓 디렉터리는 거절 (자동 테스트) |
+| 6. 중계 서버 + 크레딧 | 중계, 중앙 원장, 평판 | 별도 설계 문서로 진행 |
 
 ## 12. 결정 기록
 
@@ -326,6 +355,12 @@ internal/config/
 | 2026-12-10 | 에이전트 추가·삭제 | `agent add`/`rm`은 실행 중인 허브에 바로 반영한다 (`/axpace/api/reload`). 빠진 에이전트의 진행 중 작업은 1분 동안 마무리할 시간을 준다 |
 | 2026-12-10 | 내 Claude에게 시키기 | 사용자가 대화하는 Claude는 `skills/axpace` 스킬을 보고 CLI(`send --async`, `task get`, `reply`)로 맡긴다. 에이전트의 질문은 사용자에게 묻고 전달한다. "나"로서 쓰는 MCP 연결은 두지 않는다 (사용자 결정) |
 | 2026-12-10 | 허브 재시작 | 태스크와 세션은 `axpace.db`에 남는다. 끝나지 않은 태스크는 다시 시작할 때 `failed`로 표시한다 |
+| 2026-12-10 | 허브 간 토큰 | JWT 헤더에 공개 키를 넣고 허브 ID(키 지문)로 확인한다. JWKS를 받으러 가지 않으므로 공개 URL 없는 허브도 같은 방식. `jti`는 한 번만 받는다 |
+| 2026-12-10 | 피어 에이전트 이름 | 카탈로그에서 `피어/에이전트`로 부르고, 소켓 안에서는 `/p/<피어>/<에이전트>`에 대리인(proxy)이 선다. 확인(proposal) 없이는 대리인이 요청을 받지 않는다 |
+| 2026-12-10 | 피어에게 보내는 답 | 상대 에이전트의 질문에 답하는 것도 다른 사람에게 가는 내용이므로 요청과 같이 확인한다 |
+| 2026-12-10 | 공개 에이전트 격리 | 대화마다 `~/.axpace/work/<에이전트>/<대화>` 폴더, Axpace 도구 없음, read·edit·search·think만 허용하고 나머지 권한 요청은 자동 거절(요청자에게 묻지 않음). 결과는 `out/` 폴더의 파일. 격리는 다른 사람의 요청(공개 입구)에만 걸리고, 내 소켓으로 부르는 요청은 평소처럼 돈다(공개용 실행과 내 실행을 따로 띄움, 사용자 결정 2026-12-11) |
+| 2026-12-10 | 중앙 디렉터리 | 사용자 요청으로 6단계에서 앞당김. 디렉터리는 허브 주소와 서명된 카드만 보관하고 요청은 거치지 않는다. 등록은 허브 서명 + 디렉터리가 주소에 직접 접속해 확인. 디렉터리 후보를 고르면 허브 ID를 다시 확인한 뒤 자동으로 카탈로그에 추가. 보내기 전 확인은 그대로 |
+| 2026-12-10 | 결과 받기 | 상대 작업을 주기적으로 물어서 받는다(푸시 웹훅은 이후). 받은 파일은 `~/.axpace/files/<작업>/`에 저장하고 경로를 넘긴다 |
 
 ## 참고
 

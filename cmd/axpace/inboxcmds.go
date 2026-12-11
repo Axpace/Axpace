@@ -16,39 +16,72 @@ import (
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/hub"
 	"github.com/axpace/axpace/internal/mcpserver"
+	"github.com/axpace/axpace/internal/store"
 )
 
 func newInboxCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "inbox",
-		Short: "내 답을 기다리는 작업 (에이전트의 질문, 권한 요청)",
+		Short: "내 결정을 기다리는 것: 받은 요청 승인, 보낼 요청 확인, 에이전트의 질문",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
 			}
+			ctx := cmd.Context()
+			var approvals []hub.PendingRequest
+			if err := e.admin(ctx, "/axpace/api/approvals", &approvals); err != nil {
+				return err
+			}
+			var proposals []*store.Proposal
+			if err := e.admin(ctx, "/axpace/api/proposals?status="+store.ProposalPending, &proposals); err != nil {
+				return err
+			}
 			var tasks []hub.TaskInfo
-			if err := e.admin(cmd.Context(), "/axpace/api/tasks?state="+string(a2a.TaskStateInputRequired), &tasks); err != nil {
+			if err := e.admin(ctx, "/axpace/api/tasks?state="+string(a2a.TaskStateInputRequired), &tasks); err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			if len(tasks) == 0 {
-				fmt.Fprintln(out, "기다리는 작업이 없습니다.")
+			if len(approvals)+len(proposals)+len(tasks) == 0 {
+				fmt.Fprintln(out, "기다리는 것이 없습니다.")
 				return nil
 			}
-			for i, ti := range tasks {
-				if i > 0 {
-					fmt.Fprintln(out)
+			if len(approvals) > 0 {
+				fmt.Fprintf(out, "■ 받은 요청 (승인 대기 %d건)\n", len(approvals))
+				for _, a := range approvals {
+					fmt.Fprintf(out, "task %s  %s ← %s  (%s)\n", a.TaskID, a.Agent, a.Sender, a.CreatedAt.Local().Format("01-02 15:04"))
+					fmt.Fprintf(out, "  요청: %s\n", indent(oneLine(a.Text, 300), "        "))
+					if len(a.Files) > 0 {
+						fmt.Fprintf(out, "  첨부: %s\n", strings.Join(a.Files, ", "))
+					}
 				}
-				t := ti.Task
-				fmt.Fprintf(out, "task %s  %s  (보낸 쪽 %s, %s)\n", t.ID, ti.Agent, sender(t), when(t))
-				if len(t.History) > 0 {
-					fmt.Fprintf(out, "  요청: %s\n", oneLine(executor.TextOf(t.History[0]), 100))
-				}
-				fmt.Fprintf(out, "  질문: %s\n", indent(executor.TextOf(t.Status.Message), "        "))
+				fmt.Fprintln(out, "  승인: axpace approve <task-id>   거절: axpace reject <task-id> \"사유\"")
+				fmt.Fprintln(out)
 			}
-			fmt.Fprintln(out, "\n답하기: axpace reply <task-id> <답>   (권한 요청은 once, always, reject 중 하나)")
+			if len(proposals) > 0 {
+				fmt.Fprintf(out, "■ 다른 사람에게 보낼 요청 (확인 대기 %d건)\n", len(proposals))
+				for _, p := range proposals {
+					printProposal(out, e, ctx, p)
+				}
+				fmt.Fprintln(out, "  보내기: axpace choose <확인 ID> <번호|peer/agent>   그만두기: axpace choose <확인 ID> --cancel")
+				fmt.Fprintln(out)
+			}
+			if len(tasks) > 0 {
+				fmt.Fprintf(out, "■ 에이전트의 질문 (%d건)\n", len(tasks))
+				for i, ti := range tasks {
+					if i > 0 {
+						fmt.Fprintln(out)
+					}
+					t := ti.Task
+					fmt.Fprintf(out, "task %s  %s  (보낸 쪽 %s, %s)\n", t.ID, ti.Agent, sender(t), when(t))
+					if len(t.History) > 0 {
+						fmt.Fprintf(out, "  요청: %s\n", oneLine(executor.TextOf(t.History[0]), 100))
+					}
+					fmt.Fprintf(out, "  질문: %s\n", indent(executor.TextOf(t.Status.Message), "        "))
+				}
+				fmt.Fprintln(out, "  답하기: axpace reply <task-id> <답>   (권한 요청은 once, always, reject 중 하나)")
+			}
 			return nil
 		},
 	}
@@ -74,6 +107,10 @@ func newReplyCmd() *cobra.Command {
 			}
 			if ti.Task.Status.State != a2a.TaskStateInputRequired {
 				return fmt.Errorf("이 작업은 답을 기다리지 않습니다 (상태: %s)", state(ti.Task.Status.State))
+			}
+			if hub.IsPeerRef(ti.Agent) {
+				// The answer goes to another person: confirm like the request itself.
+				return sendToPeer(cmd, e, hub.ProposeRequest{ReplyTo: args[0], Text: args[1]}, false, timeout)
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
@@ -110,7 +147,8 @@ func newMCPCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Short: "에이전트용 Axpace MCP 서버 (stdio)",
-		Long: "로컬 에이전트가 다른 에이전트를 부를 때 쓰는 MCP 도구(list_agents, send_message, get_task, reply, cancel_task)를\n" +
+		Long: "로컬 에이전트가 다른 에이전트를 부를 때 쓰는 MCP 도구(list_agents, find_agents, propose_recipients, send_message,\n" +
+			"get_task, reply, cancel_task)를 " +
 			"stdio로 제공합니다. 허브가 Claude Code·Codex 세션에 자동으로 붙이므로 직접 실행할 일은 거의 없습니다.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

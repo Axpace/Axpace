@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/hub"
+	"github.com/axpace/axpace/internal/store"
 )
 
 func newSendCmd() *cobra.Command {
@@ -21,18 +23,28 @@ func newSendCmd() *cobra.Command {
 		async     bool
 		asJSON    bool
 		timeout   time.Duration
+		files     []string
 	)
 	cmd := &cobra.Command{
 		Use:   "send <에이전트> <메시지>",
-		Short: "내 에이전트에게 메시지 보내기",
+		Short: "에이전트에게 메시지 보내기 (다른 사람의 에이전트 peer/agent는 보내기 전에 확인)",
 		Example: `  axpace send claude "README를 읽고 요약해줘"
   axpace send claude "codex에게 테스트를 맡기고 결과를 알려줘"
+  axpace send kim/artist "주인공 컨셉 아트 3종" --file ref.png   # 다른 사람의 에이전트: 확인 후 전송
   axpace send alpha "@beta 안녕"   # echo 에이전트 alpha가 beta에게 전달`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
+			}
+			if hub.IsPeerRef(args[0]) {
+				return sendToPeer(cmd, e, hub.ProposeRequest{
+					Candidates: []store.Candidate{{Agent: args[0]}}, Text: args[1], Files: files, ContextID: contextID,
+				}, async, timeout)
+			}
+			if len(files) > 0 {
+				return errors.New("--file은 아직 다른 사람의 에이전트에게 보낼 때만 쓸 수 있습니다")
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
@@ -76,6 +88,7 @@ func newSendCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&async, "async", false, "결과를 기다리지 않고 task ID만 받기")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "A2A 응답을 JSON으로 출력")
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "응답 대기 시간")
+	cmd.Flags().StringArrayVar(&files, "file", nil, "첨부 파일 (다른 사람의 에이전트에게 보낼 때, 합계 20MB)")
 	return cmd
 }
 
@@ -145,8 +158,16 @@ func newTaskGetCmd() *cobra.Command {
 			}
 			if t.Status.State == a2a.TaskStateInputRequired {
 				printQuestion(out, t)
-			} else if text := executor.ResultText(t); text != "" {
-				fmt.Fprintf(out, "결과:     %s\n", text)
+			} else {
+				if text := executor.ResultText(t); text != "" {
+					fmt.Fprintf(out, "결과:     %s\n", text)
+				}
+				for _, f := range taskFiles(t) {
+					fmt.Fprintf(out, "파일:     %s\n", f)
+				}
+				if !t.Status.State.Terminal() && t.Status.Message != nil {
+					fmt.Fprintf(out, "메모:     %s\n", executor.TextOf(t.Status.Message))
+				}
 			}
 			return nil
 		},
