@@ -53,6 +53,14 @@ func (e *env) admin(ctx context.Context, path string, out any) error {
 	return nil
 }
 
+// adminDo calls the admin API with a method and JSON body.
+func (e *env) adminDo(ctx context.Context, method, path string, body, out any) error {
+	if err := hub.AdminDo(ctx, e.socket, method, path, body, out); err != nil {
+		return hubDown(err)
+	}
+	return nil
+}
+
 // hubDown turns "no socket" / "connection refused" into a hint to start the hub.
 func hubDown(err error) error {
 	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) {

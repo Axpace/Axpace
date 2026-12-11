@@ -1,0 +1,367 @@
+package hub
+
+import (
+	"context"
+	"fmt"
+	"iter"
+	"mime"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2asrv"
+
+	"github.com/axpace/axpace/internal/config"
+	"github.com/axpace/axpace/internal/executor"
+	"github.com/axpace/axpace/internal/store"
+)
+
+// The gate stands in front of a published agent like a reception desk (design §6.3): a request
+// from another person waits there until the policy or the user lets it in. It checks the sender's
+// daily limit, the request size and how many requests already run, then
+//
+//	auto   → the agent starts right away
+//	manual → the task stays "submitted" ("제공자 승인 대기 중") until `axpace approve` or `reject`
+//	deny   → the task is rejected
+//
+// Requests from the user's own side (the socket) pass straight through.
+
+// PendingNote is the status message of a request waiting for the provider's approval.
+const PendingNote = "제공자 승인 대기 중"
+
+type decision struct {
+	approve bool
+	reason  string
+}
+
+// gateState is shared by the gates of all agents and survives agents being rebuilt.
+type gateState struct {
+	mu      sync.Mutex
+	waiting map[a2a.TaskID]chan decision
+	running map[string]int // remote requests running per agent
+	sent    map[string]map[string]bool
+}
+
+func newGateState() *gateState {
+	return &gateState{waiting: map[a2a.TaskID]chan decision{}, running: map[string]int{}, sent: map[string]map[string]bool{}}
+}
+
+type gate struct {
+	inner   a2asrv.AgentExecutor
+	hub     *Hub
+	agent   string
+	policy  config.Approval
+	sandbox *executor.Sandbox
+}
+
+var _ a2asrv.AgentExecutor = (*gate)(nil)
+
+// Shutdown lets the hub stop the inner agent.
+func (g *gate) Shutdown(ctx context.Context) error { return shutdownExec(ctx, g.inner) }
+
+func senderOf(m *a2a.Message) string {
+	if m == nil || m.Metadata == nil {
+		return ""
+	}
+	s, _ := m.Metadata[executor.MetaFrom].(string)
+	return s
+}
+
+func isRemote(sender string) bool { return sender == Anonymous || strings.HasPrefix(sender, "hub:") }
+
+// Execute implements a2asrv.AgentExecutor.
+func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+	return func(yield func(a2a.Event, error) bool) {
+		sender := senderOf(ec.Message)
+		if !isRemote(sender) || ec.StoredTask != nil {
+			// The user's own request, or the requester answering a question of a task already let in.
+			g.run(ctx, ec, sender, yield)
+			return
+		}
+		db := g.hub.opts.DB
+		task := a2a.NewSubmittedTask(ec, ec.Message)
+		reject := func(reason string) {
+			_ = db.PutApproval(context.WithoutCancel(ctx), store.Approval{TaskID: string(ec.TaskID), Agent: g.agent, Sender: sender, Status: store.ApprovalRejected, Reason: reason})
+			if !yield(task, nil) {
+				return
+			}
+			msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(reason))
+			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateRejected, msg), nil)
+		}
+
+		limits := g.policy.Limits.WithDefaults()
+		if size := messageSize(ec.Message); size > int64(limits.MaxInputMB)<<20 {
+			reject(fmt.Sprintf("요청이 너무 큽니다 (%d MB 이하만 받습니다)", limits.MaxInputMB))
+			return
+		}
+		n, err := db.CountRequests(ctx, g.agent, sender, g.hub.opts.Now().Add(-24*time.Hour))
+		if err != nil {
+			reject("요청을 확인하지 못했습니다: " + err.Error())
+			return
+		}
+		if n >= limits.PerPeerPerDay {
+			reject(fmt.Sprintf("하루 요청 한도(%d건)를 넘었습니다", limits.PerPeerPerDay))
+			return
+		}
+		action := g.policy.Decide(sender)
+		if sender == Anonymous {
+			action = stricter(action, g.hub.opts.Public.Anonymous)
+		}
+		switch action {
+		case config.ApproveDeny:
+			reject("이 에이전트는 요청을 받지 않습니다")
+			return
+		case config.ApproveAuto:
+			_ = db.PutApproval(ctx, store.Approval{TaskID: string(ec.TaskID), Agent: g.agent, Sender: sender, Status: store.ApprovalAuto})
+		default:
+			ch := make(chan decision, 1)
+			g.hub.gate.mu.Lock()
+			g.hub.gate.waiting[ec.TaskID] = ch
+			g.hub.gate.mu.Unlock()
+			defer func() {
+				g.hub.gate.mu.Lock()
+				delete(g.hub.gate.waiting, ec.TaskID)
+				g.hub.gate.mu.Unlock()
+			}()
+			if err := db.PutApproval(ctx, store.Approval{TaskID: string(ec.TaskID), Agent: g.agent, Sender: sender, Status: store.ApprovalPending}); err != nil {
+				reject("요청을 기록하지 못했습니다: " + err.Error())
+				return
+			}
+			task.Status.Message = a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(PendingNote))
+			if !yield(task, nil) {
+				return
+			}
+			g.hub.log.Info("다른 허브의 요청이 승인을 기다립니다", "agent", g.agent, "task", ec.TaskID, "from", sender)
+			timer := time.NewTimer(time.Duration(limits.PendingHours) * time.Hour)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				_ = db.PutApproval(context.WithoutCancel(ctx), store.Approval{TaskID: string(ec.TaskID), Agent: g.agent, Sender: sender, Status: store.ApprovalRejected, Reason: "승인 시간 초과"})
+				msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(fmt.Sprintf("제공자가 %d시간 안에 승인하지 않았습니다", limits.PendingHours)))
+				yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateRejected, msg), nil)
+				return
+			case d := <-ch:
+				if !d.approve {
+					reason := d.reason
+					if reason == "" {
+						reason = "제공자가 요청을 거절했습니다"
+					}
+					msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(reason))
+					yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateRejected, msg), nil)
+					return
+				}
+			}
+			ec2 := *ec
+			ec2.StoredTask = task
+			ec = &ec2
+		}
+
+		// Concurrency is checked when the work starts, so approved requests wait their turn instead of failing.
+		g.hub.gate.mu.Lock()
+		busy := g.hub.gate.running[g.agent] >= limits.Concurrent
+		if !busy {
+			g.hub.gate.running[g.agent]++
+		}
+		g.hub.gate.mu.Unlock()
+		if busy {
+			if ec.StoredTask == nil {
+				reject(fmt.Sprintf("지금은 바쁩니다 (동시에 %d건까지 처리합니다). 잠시 뒤 다시 보내세요", limits.Concurrent))
+				return
+			}
+			msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(fmt.Sprintf("지금은 바쁩니다 (동시에 %d건까지 처리합니다). 잠시 뒤 다시 보내세요", limits.Concurrent)))
+			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateRejected, msg), nil)
+			return
+		}
+		defer func() {
+			g.hub.gate.mu.Lock()
+			g.hub.gate.running[g.agent]--
+			g.hub.gate.mu.Unlock()
+		}()
+		_ = db.Record(ctx, string(ec.TaskID), store.LedgerIn, sender, g.agent, 0)
+		g.run(ctx, ec, sender, yield)
+	}
+}
+
+// run hands the task to the agent. In a sandbox, a remote request gets a note on where to put
+// results, and the files the agent leaves in out/ go back as artifacts when it finishes.
+func (g *gate) run(ctx context.Context, ec *a2asrv.ExecutorContext, sender string, yield func(a2a.Event, error) bool) {
+	if g.sandbox != nil && isRemote(sender) && ec.Message != nil {
+		ec2 := *ec
+		m := *ec.Message
+		note := a2a.NewTextPart(fmt.Sprintf("[Axpace] 이 요청은 다른 사람(%s)이 보냈습니다. 결과 파일은 현재 폴더의 %s/ 폴더에 저장하세요. "+
+			"셸 명령과 네트워크는 쓸 수 없습니다.", sender, executor.OutDir))
+		m.Parts = append([]*a2a.Part{note}, onlySafeParts(ec.Message.Parts)...)
+		ec2.Message = &m
+		ec = &ec2
+	}
+	for ev, err := range g.inner.Execute(ctx, ec) {
+		if err == nil && g.sandbox != nil {
+			if st, ok := ev.(*a2a.TaskStatusUpdateEvent); ok && st.Status.State == a2a.TaskStateCompleted {
+				for _, art := range g.outFiles(ec) {
+					if !yield(art, nil) {
+						return
+					}
+				}
+			}
+		}
+		if !yield(ev, err) {
+			return
+		}
+	}
+}
+
+// onlySafeParts drops links to local files a stranger might point the agent at (file:///etc/...).
+func onlySafeParts(parts []*a2a.Part) []*a2a.Part {
+	out := make([]*a2a.Part, 0, len(parts))
+	for _, p := range parts {
+		if u, ok := p.Content.(a2a.URL); ok {
+			s := strings.ToLower(string(u))
+			if !strings.HasPrefix(s, "https://") && !strings.HasPrefix(s, "http://") {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// outFiles returns the files in the conversation's out/ folder not returned before, as artifacts.
+func (g *gate) outFiles(ec *a2asrv.ExecutorContext) []*a2a.TaskArtifactUpdateEvent {
+	dir, err := g.sandbox.Dir(ec.ContextID)
+	if err != nil {
+		return nil
+	}
+	dir = filepath.Join(dir, executor.OutDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	key := g.agent + "/" + ec.ContextID
+	g.hub.gate.mu.Lock()
+	sent := g.hub.gate.sent[key]
+	if sent == nil {
+		sent = map[string]bool{}
+		g.hub.gate.sent[key] = sent
+	}
+	g.hub.gate.mu.Unlock()
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.Type().IsRegular() {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	var out []*a2a.TaskArtifactUpdateEvent
+	var total int64
+	for _, n := range names {
+		info, err := os.Stat(filepath.Join(dir, n))
+		if err != nil {
+			continue
+		}
+		id := fmt.Sprintf("%s:%d:%d", n, info.Size(), info.ModTime().UnixNano())
+		g.hub.gate.mu.Lock()
+		done := sent[id]
+		g.hub.gate.mu.Unlock()
+		if done || total+info.Size() > 20<<20 {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, n))
+		if err != nil {
+			continue
+		}
+		total += int64(len(b))
+		part := a2a.NewRawPart(b)
+		part.Filename = n
+		part.MediaType = mime.TypeByExtension(filepath.Ext(n))
+		if part.MediaType == "" {
+			part.MediaType = "application/octet-stream"
+		}
+		ev := a2a.NewArtifactEvent(ec, part)
+		ev.Artifact.Name = n
+		ev.LastChunk = true
+		out = append(out, ev)
+		g.hub.gate.mu.Lock()
+		sent[id] = true
+		g.hub.gate.mu.Unlock()
+	}
+	return out
+}
+
+// Cancel implements a2asrv.AgentExecutor.
+func (g *gate) Cancel(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
+	g.hub.gate.mu.Lock()
+	ch, waiting := g.hub.gate.waiting[ec.TaskID]
+	g.hub.gate.mu.Unlock()
+	if waiting {
+		select {
+		case ch <- decision{approve: false, reason: "요청자가 취소했습니다"}:
+		default:
+		}
+		_ = g.hub.opts.DB.PutApproval(ctx, store.Approval{TaskID: string(ec.TaskID), Agent: g.agent, Status: store.ApprovalRejected, Reason: "요청자가 취소함"})
+		return func(yield func(a2a.Event, error) bool) {
+			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCanceled, nil), nil)
+		}
+	}
+	return g.inner.Cancel(ctx, ec)
+}
+
+// Decide approves or rejects a request waiting at a gate.
+func (h *Hub) Decide(ctx context.Context, taskID a2a.TaskID, approve bool, reason string) error {
+	ap, err := h.opts.DB.GetApproval(ctx, string(taskID))
+	if err != nil {
+		return fmt.Errorf("승인을 기다리는 요청이 아닙니다: %s", taskID)
+	}
+	h.gate.mu.Lock()
+	ch, ok := h.gate.waiting[taskID]
+	h.gate.mu.Unlock()
+	if !ok || ap.Status != store.ApprovalPending {
+		return fmt.Errorf("승인을 기다리는 요청이 아닙니다 (상태: %s)", ap.Status)
+	}
+	status := store.ApprovalApproved
+	if !approve {
+		status = store.ApprovalRejected
+	}
+	if err := h.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: status, Reason: reason}); err != nil {
+		return err
+	}
+	select {
+	case ch <- decision{approve: approve, reason: reason}:
+	default:
+	}
+	return nil
+}
+
+func messageSize(m *a2a.Message) int64 {
+	var n int64
+	for _, p := range m.Parts {
+		switch c := p.Content.(type) {
+		case a2a.Text:
+			n += int64(len(c))
+		case a2a.Raw:
+			n += int64(len(c))
+		case a2a.URL:
+			n += int64(len(c))
+		case a2a.Data:
+			n += 1024
+		}
+	}
+	return n
+}
+
+// stricter returns the stricter of two approval actions (deny > manual > auto).
+func stricter(a, b string) string {
+	rank := map[string]int{config.ApproveAuto: 0, config.ApproveManual: 1, config.ApproveDeny: 2}
+	if b == "" {
+		b = config.ApproveDeny
+	}
+	if rank[b] > rank[a] {
+		return b
+	}
+	return a
+}

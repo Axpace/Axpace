@@ -21,7 +21,9 @@ import (
 
 const tcpToken = "tcp-test-token"
 
-type bearerTok struct{ a2aclient.PassthroughInterceptor }
+type bearerTok struct {
+	a2aclient.PassthroughInterceptor
+}
 
 func (bearerTok) Before(ctx context.Context, req *a2aclient.Request) (context.Context, any, error) {
 	req.ServiceParams.Append("Authorization", "Bearer "+tcpToken)

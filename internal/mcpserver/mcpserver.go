@@ -7,6 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -15,10 +18,11 @@ import (
 
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/hub"
+	"github.com/axpace/axpace/internal/store"
 )
 
 // Version is reported to MCP clients.
-const Version = "0.3.0"
+const Version = "0.4.0"
 
 // DefaultWait is how long send_message and reply wait for a result before returning the task to check later.
 const DefaultWait = 10 * time.Minute
@@ -36,14 +40,30 @@ type Server struct {
 // New returns the MCP server with Axpace's tools.
 func New(s *Server) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "axpace", Version: Version}, &mcp.ServerOptions{
-		Instructions: "Axpace connects you with the user's other AI agents (for example Claude Code and Codex). " +
-			"Use list_agents to see who is available, send_message to hand one of them a task and get its answer, " +
-			"get_task to check on work that is still running, and reply when an agent asks a question (state input-required).",
+		Instructions: "Axpace connects you with the user's other AI agents (for example Claude Code and Codex) and with agents " +
+			"other people published (for example an art expert's agent). Use list_agents for the user's own agents and send_message " +
+			"to hand them work. To get help from other people's agents, call find_agents, judge which candidates fit the task best, " +
+			"and call propose_recipients with them in your order of preference: the user picks one and confirms before anything is sent. " +
+			"Use get_task to check on running work and reply when an agent asks a question (state input-required).",
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_agents",
 		Description: "List the user's other agents you can send work to, with what each one does.",
 	}, s.listAgents)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "find_agents",
+		Description: "Find agents that could do a task: the user's own agents and agents other people published (named peer/agent), " +
+			"from the user's catalog and from the central directory (people the user has no link with yet). " +
+			"Returns their cards (description, skills, tags, input and output types, the user's earlier ratings). There is no score: " +
+			"read the cards and decide yourself which fit best, then use propose_recipients for other people's agents.",
+	}, s.findAgents)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "propose_recipients",
+		Description: "Ask the user to send a request to another person's agent. List the candidates from find_agents in your order " +
+			"of preference with a short reason each. The user sees the candidates, the full text and the files, picks one (or none) " +
+			"and confirms; only then is it sent. This waits for the user's choice and then for the result, like send_message. " +
+			"Never put secrets or private code in text or files unless the task needs it: it goes to another person.",
+	}, s.proposeRecipients)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "send_message",
 		Description: "Send a task or question to another of the user's agents and wait for its answer. " +
@@ -51,8 +71,9 @@ func New(s *Server) *mcp.Server {
 			"If the agent is still working when the wait ends, you get the task_id to check with get_task.",
 	}, s.sendMessage)
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "get_task",
-		Description: "Get the state and result of a task you sent. Optionally wait up to wait_seconds for it to finish.",
+		Name: "get_task",
+		Description: "Get the state and result of a task you sent (or of a proposal still waiting for the user's choice). " +
+			"Optionally wait up to wait_seconds for it to finish.",
 	}, s.getTask)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "reply",
@@ -86,8 +107,31 @@ type listAgentsOut struct {
 	Agents []AgentOut `json:"agents"`
 }
 
+type findIn struct {
+	Query  string `json:"query" jsonschema:"what you need done, e.g. 2D character concept art"`
+	Output string `json:"output,omitempty" jsonschema:"MIME type the result must have, e.g. image/png"`
+}
+
+type findOut struct {
+	Candidates []hub.Candidate `json:"candidates"`
+	Note       string          `json:"note"`
+}
+
+type candidateIn struct {
+	Agent  string `json:"agent" jsonschema:"peer/agent from find_agents"`
+	Reason string `json:"reason" jsonschema:"why this agent fits, shown to the user"`
+}
+
+type proposeIn struct {
+	Candidates  []candidateIn `json:"candidates" jsonschema:"other people's agents, best first"`
+	Text        string        `json:"text" jsonschema:"the request; include everything the agent needs, it does not see your conversation"`
+	Files       []string      `json:"files,omitempty" jsonschema:"paths of files to attach (20 MB in total)"`
+	ContextID   string        `json:"context_id,omitempty" jsonschema:"continue an earlier conversation with the same agent"`
+	WaitSeconds *int          `json:"wait_seconds,omitempty" jsonschema:"how long to wait for the user's choice and the result (default 600)"`
+}
+
 type sendIn struct {
-	To          string `json:"to" jsonschema:"name of the agent, from list_agents"`
+	To          string `json:"to" jsonschema:"name of the agent, from list_agents (or peer/agent from find_agents: the user confirms first)"`
 	Text        string `json:"text" jsonschema:"the request; include everything the agent needs, it does not see your conversation"`
 	ContextID   string `json:"context_id,omitempty" jsonschema:"continue an earlier conversation with the same agent"`
 	WaitSeconds *int   `json:"wait_seconds,omitempty" jsonschema:"how long to wait for the result (default 600, 0 returns right away)"`
@@ -110,15 +154,19 @@ type cancelIn struct {
 
 // TaskOut is what the tools report about a task.
 type TaskOut struct {
-	TaskID    string `json:"task_id"`
-	Agent     string `json:"agent"`
-	ContextID string `json:"context_id"`
+	// ProposalID is set while the user hasn't chosen a recipient yet; pass it to get_task to keep waiting.
+	ProposalID string `json:"proposal_id,omitempty"`
+	TaskID     string `json:"task_id"`
+	Agent      string `json:"agent"`
+	ContextID  string `json:"context_id"`
 	// State is submitted, working, input-required, completed, failed, canceled or rejected.
 	State string `json:"state"`
 	// Result is the agent's answer so far.
 	Result string `json:"result,omitempty"`
 	// Question is what the agent asks when State is input-required; answer it with reply.
 	Question string `json:"question,omitempty"`
+	// Files are paths of files the agent returned.
+	Files []string `json:"files,omitempty"`
 	// Note explains what to do next, if anything.
 	Note string `json:"note,omitempty"`
 }
@@ -147,6 +195,10 @@ func (s *Server) sendMessage(ctx context.Context, _ *mcp.CallToolRequest, in sen
 	if in.To == s.Agent {
 		return nil, TaskOut{}, errors.New("자기 자신에게는 보낼 수 없습니다 (you cannot send to yourself)")
 	}
+	if hub.IsPeerRef(in.To) {
+		out, err := s.propose(ctx, hub.ProposeRequest{Candidates: []store.Candidate{{Agent: in.To}}, Text: in.Text, ContextID: in.ContextID}, waitFor(in.WaitSeconds))
+		return nil, out, err
+	}
 	msg := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(in.Text))
 	msg.ContextID = in.ContextID
 	t, err := s.send(ctx, in.To, msg)
@@ -157,9 +209,100 @@ func (s *Server) sendMessage(ctx context.Context, _ *mcp.CallToolRequest, in sen
 	return nil, out, err
 }
 
+func (s *Server) findAgents(ctx context.Context, _ *mcp.CallToolRequest, in findIn) (*mcp.CallToolResult, findOut, error) {
+	q := url.Values{"q": {in.Query}, "output": {in.Output}, "exclude": {s.Agent}}
+	var res hub.FindResult
+	if err := hub.Admin(ctx, s.Socket, "/axpace/api/find?"+q.Encode(), &res); err != nil {
+		return nil, findOut{}, hubErr(err)
+	}
+	c := res.Candidates
+	note := "Decide which candidates fit best. For the user's own agents (mine) use send_message; for other people's agents " +
+		"(peer/agent, source catalog or directory) call propose_recipients with your choices in order and a reason each. " +
+		"Agents from the directory belong to people the user hasn't connected with yet; the user still confirms before sending."
+	if len(c) == 0 {
+		note = "No candidates. The user can set a directory with `axpace directory use <url>` or add other people's agents with `axpace peer add <link>`."
+	}
+	if res.DirectoryError != "" {
+		note += " (The directory could not be searched: " + res.DirectoryError + ")"
+	}
+	return nil, findOut{Candidates: c, Note: note}, nil
+}
+
+func (s *Server) proposeRecipients(ctx context.Context, _ *mcp.CallToolRequest, in proposeIn) (*mcp.CallToolResult, TaskOut, error) {
+	req := hub.ProposeRequest{Text: in.Text, ContextID: in.ContextID}
+	for _, c := range in.Candidates {
+		req.Candidates = append(req.Candidates, store.Candidate{Agent: c.Agent, Reason: c.Reason})
+	}
+	for _, f := range in.Files {
+		abs, err := filepath.Abs(f)
+		if err != nil {
+			return nil, TaskOut{}, err
+		}
+		req.Files = append(req.Files, abs)
+	}
+	out, err := s.propose(ctx, req, waitFor(in.WaitSeconds))
+	return nil, out, err
+}
+
+// propose asks the user to confirm a request to another person's agent, then follows it.
+func (s *Server) propose(ctx context.Context, req hub.ProposeRequest, d time.Duration) (TaskOut, error) {
+	req.From, req.FromContext = s.Agent, s.Context
+	var p store.Proposal
+	if err := hub.AdminDo(ctx, s.Socket, http.MethodPost, "/axpace/api/proposals", req, &p); err != nil {
+		return TaskOut{}, hubErr(err)
+	}
+	return s.waitProposal(ctx, &p, d)
+}
+
+// waitProposal waits for the user's choice and then for the task, within d in total.
+func (s *Server) waitProposal(ctx context.Context, p *store.Proposal, d time.Duration) (TaskOut, error) {
+	deadline := time.Now().Add(d)
+	delay := 500 * time.Millisecond
+	for p.Status == store.ProposalPending && time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return pendingOut(p), nil
+		case <-time.After(min(delay, time.Until(deadline))):
+		}
+		delay = min(delay*2, 3*time.Second)
+		if err := hub.Admin(ctx, s.Socket, "/axpace/api/proposals/"+p.ID, p); err != nil {
+			return TaskOut{}, hubErr(err)
+		}
+	}
+	switch p.Status {
+	case store.ProposalPending:
+		return pendingOut(p), nil
+	case store.ProposalCanceled:
+		return TaskOut{ProposalID: p.ID, State: "canceled", Note: "The user decided not to send this request."}, nil
+	case store.ProposalFailed:
+		return TaskOut{ProposalID: p.ID, State: "failed", Note: p.Error}, nil
+	}
+	if p.TaskID == "" {
+		return TaskOut{ProposalID: p.ID, State: "submitted", Note: "Being sent. Check again with get_task."}, nil
+	}
+	ti, err := s.task(ctx, p.TaskID)
+	if err != nil {
+		return TaskOut{}, err
+	}
+	out, err := s.wait(ctx, ti.Agent, ti.Task, max(time.Until(deadline), 0))
+	out.ProposalID = p.ID
+	return out, err
+}
+
+func pendingOut(p *store.Proposal) TaskOut {
+	return TaskOut{ProposalID: p.ID, State: "awaiting-user",
+		Note: "Waiting for the user to choose a recipient and confirm (`axpace inbox`, then `axpace choose " + p.ID + " <number>`). " +
+			"Tell the user, and check later with get_task(" + p.ID + ")."}
+}
+
 func (s *Server) getTask(ctx context.Context, _ *mcp.CallToolRequest, in taskIn) (*mcp.CallToolResult, TaskOut, error) {
 	ti, err := s.task(ctx, in.TaskID)
 	if err != nil {
+		var p store.Proposal
+		if perr := hub.Admin(ctx, s.Socket, "/axpace/api/proposals/"+in.TaskID, &p); perr == nil {
+			out, err := s.waitProposal(ctx, &p, time.Duration(max(in.WaitSeconds, 0))*time.Second)
+			return nil, out, err
+		}
 		return nil, TaskOut{}, err
 	}
 	out, err := s.wait(ctx, ti.Agent, ti.Task, time.Duration(max(in.WaitSeconds, 0))*time.Second)
@@ -173,6 +316,11 @@ func (s *Server) reply(ctx context.Context, _ *mcp.CallToolRequest, in replyIn) 
 	}
 	if ti.Task.Status.State != a2a.TaskStateInputRequired {
 		return nil, TaskOut{}, fmt.Errorf("작업이 답을 기다리지 않습니다: %s (the task is not waiting for an answer)", stateName(ti.Task.Status.State))
+	}
+	if hub.IsPeerRef(ti.Agent) {
+		// The answer goes to another person: the user confirms it like the request itself.
+		out, err := s.propose(ctx, hub.ProposeRequest{ReplyTo: in.TaskID, Text: in.Text}, waitFor(in.WaitSeconds))
+		return nil, out, err
 	}
 	msg := a2a.NewMessageForTask(a2a.MessageRoleUser, ti.Task, a2a.NewTextPart(in.Text))
 	t, err := s.send(ctx, ti.Agent, msg)
@@ -280,6 +428,7 @@ func settled(t *a2a.Task) bool {
 func describe(agent string, t *a2a.Task) TaskOut {
 	out := TaskOut{TaskID: string(t.ID), Agent: agent, ContextID: t.ContextID, State: stateName(t.Status.State)}
 	out.Result = artifactText(t)
+	out.Files = artifactFiles(t)
 	switch {
 	case t.Status.State == a2a.TaskStateInputRequired:
 		out.Question = executor.TextOf(t.Status.Message)
@@ -307,6 +456,21 @@ func artifactText(t *a2a.Task) string {
 		}
 	}
 	return s
+}
+
+// artifactFiles lists local paths of files in a task's artifacts (files from other people's agents are saved locally).
+func artifactFiles(t *a2a.Task) []string {
+	var out []string
+	for _, art := range t.Artifacts {
+		for _, p := range art.Parts {
+			if u, ok := p.Content.(a2a.URL); ok {
+				if pu, err := url.Parse(string(u)); err == nil && pu.Scheme == "file" {
+					out = append(out, pu.Path)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func stateName(s a2a.TaskState) string {

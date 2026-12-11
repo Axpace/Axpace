@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -54,7 +56,7 @@ func newInitCmd() *cobra.Command {
 }
 
 func newServeCmd() *cobra.Command {
-	var socket, tcp string
+	var socket, tcp, publicURL, publicListen string
 	var background bool
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -77,6 +79,12 @@ func newServeCmd() *cobra.Command {
 				if tcp != "" {
 					extra = append(extra, "--tcp", tcp)
 				}
+				if publicURL != "" {
+					extra = append(extra, "--public", publicURL)
+				}
+				if publicListen != "" {
+					extra = append(extra, "--public-listen", publicListen)
+				}
 				if err := e.startDaemon(cmd.Context(), extra...); err != nil {
 					return err
 				}
@@ -86,6 +94,20 @@ func newServeCmd() *cobra.Command {
 			}
 			if tcp != "" {
 				e.cfg.TCP = tcp
+			}
+			if publicURL != "" {
+				e.cfg.Public.URL = publicURL
+			}
+			if publicListen != "" {
+				e.cfg.Public.Listen = publicListen
+			}
+			if e.cfg.Public.URL != "" {
+				if err := checkPublicURL(e.cfg.Public.URL); err != nil {
+					return err
+				}
+				if e.cfg.Public.Listen == "" {
+					e.cfg.Public.Listen = config.DefaultPublicListen
+				}
 			}
 			var tcpToken string
 			if e.cfg.TCP != "" {
@@ -113,10 +135,23 @@ func newServeCmd() *cobra.Command {
 					return err
 				}
 			}
+			var pubLn net.Listener
+			if e.cfg.Public.URL != "" {
+				if pubLn, err = net.Listen("tcp", e.cfg.Public.Listen); err != nil {
+					ln.Close()
+					if tcpLn != nil {
+						tcpLn.Close()
+					}
+					return fmt.Errorf("공개 입구를 열 수 없습니다 (%s): %w", e.cfg.Public.Listen, err)
+				}
+			}
 			closeListeners := func() {
 				ln.Close()
 				if tcpLn != nil {
 					tcpLn.Close()
+				}
+				if pubLn != nil {
+					pubLn.Close()
 				}
 			}
 			logger := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -132,6 +167,10 @@ func newServeCmd() *cobra.Command {
 			} else if n > 0 {
 				logger.Info("지난 실행에서 끝나지 않은 작업을 실패로 표시했습니다", "count", n)
 			}
+			if err := db.ExpirePendingApprovals(cmd.Context(), "허브가 다시 시작되어 승인 대기가 끝났습니다"); err != nil {
+				closeListeners()
+				return err
+			}
 			bin, err := os.Executable()
 			if err != nil {
 				closeListeners()
@@ -142,17 +181,14 @@ func newServeCmd() *cobra.Command {
 			// The terminal closing (SIGHUP) doesn't stop a hub started with -d; it has no terminal.
 			h, err := hub.New(hub.Options{
 				OnShutdown: stop,
-				Reload: func() ([]config.Agent, error) {
-					c, err := config.Load(e.home)
-					if err != nil {
-						return nil, err
-					}
-					return c.Agents, nil
-				},
-				Socket: e.socket, HubID: hubID,
+				Reload:     func() (*config.Config, error) { return config.Load(e.home) },
+				Directory:  e.cfg.Directory,
+				Socket:     e.socket, HubID: hubID,
 				MaxHops: e.cfg.MaxHops, Agents: e.cfg.Agents,
 				DB: db, AxpaceBin: bin, LogDir: filepath.Join(e.home, config.LogDir),
 				Logger: logger,
+				Key:    priv, Public: e.cfg.Public,
+				WorkDir: filepath.Join(e.home, config.WorkDir), FilesDir: filepath.Join(e.home, config.FilesDir),
 			})
 			if err != nil {
 				closeListeners()
@@ -169,29 +205,64 @@ func newServeCmd() *cobra.Command {
 			if tcpLn != nil {
 				fmt.Fprintf(out, "TCP 입구:  http://%s (토큰 필요: axpace token)\n", tcpLn.Addr())
 			}
+			if pubLn != nil {
+				fmt.Fprintf(out, "공개 입구: %s → %s (터널이 이 주소로 연결되어야 합니다)\n", e.cfg.Public.URL, pubLn.Addr())
+				fmt.Fprintf(out, "공유 링크: %s (다른 사람은 axpace peer add %s)\n", e.cfg.Public.URL, e.cfg.Public.URL)
+			}
+			if e.cfg.Directory.URL != "" {
+				fmt.Fprintf(out, "디렉터리: %s (공개 에이전트를 올리고 find에서 함께 찾음)\n", e.cfg.Directory.URL)
+			}
 			for _, a := range e.cfg.Agents {
-				fmt.Fprintf(out, "  %-16s %-10s %s\n", a.Name, a.Kind, a.Cmd)
+				pub := ""
+				if a.Publish != nil {
+					pub = "  [공개]"
+				}
+				fmt.Fprintf(out, "  %-16s %-10s %s%s\n", a.Name, a.Kind, a.Cmd, pub)
 			}
 			if len(e.cfg.Agents) == 0 {
 				fmt.Fprintln(out, "  (등록된 에이전트 없음: axpace agent add claude --preset claude)")
 			}
 
-			if tcpLn == nil {
-				return h.Serve(ctx, ln)
-			}
-			// If either listener fails, stop both.
+			// If one listener fails, stop all.
 			ctx, cancel := context.WithCancel(ctx)
 			defer cancel()
-			errc := make(chan error, 2)
+			go h.Background(ctx)
+			errc := make(chan error, 3)
+			n := 1
 			go func() { errc <- h.Serve(ctx, ln); cancel() }()
-			go func() { errc <- h.ServeTCP(ctx, tcpLn, tcpToken); cancel() }()
-			return errors.Join(<-errc, <-errc)
+			if tcpLn != nil {
+				n++
+				go func() { errc <- h.ServeTCP(ctx, tcpLn, tcpToken); cancel() }()
+			}
+			if pubLn != nil {
+				n++
+				go func() { errc <- h.ServePublic(ctx, pubLn); cancel() }()
+			}
+			var errs []error
+			for range n {
+				errs = append(errs, <-errc)
+			}
+			return errors.Join(errs...)
 		},
 	}
 	cmd.Flags().BoolVarP(&background, "detach", "d", false, "백그라운드로 실행 (herdr처럼 터미널을 닫아도 계속 돎)")
 	cmd.Flags().StringVar(&socket, "socket", "", "유닉스 소켓 경로 (기본: ~/.axpace/axpace.sock)")
 	cmd.Flags().StringVar(&tcp, "tcp", "", "일반 A2A 도구용 TCP 입구도 열기, 예: 127.0.0.1:7777 (토큰 필요, 루프백만, 기본 꺼짐)")
+	cmd.Flags().StringVar(&publicURL, "public", "", "내 터널 주소, 예: https://my-hub.example.com (공개 입구를 엶. config의 public.url)")
+	cmd.Flags().StringVar(&publicListen, "public-listen", "", "공개 입구가 듣는 주소 (기본 127.0.0.1:7780, 터널을 여기로 연결)")
 	return cmd
+}
+
+// checkPublicURL checks the tunnel address given for the public entrance.
+func checkPublicURL(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || (u.Path != "" && u.Path != "/") {
+		return fmt.Errorf("공개 주소는 https://호스트 형태여야 합니다: %s", s)
+	}
+	if u.Scheme == "http" && !hub.IsLoopbackHost(u.Host) {
+		fmt.Fprintln(os.Stderr, "주의: 공개 주소가 https가 아닙니다. 토큰과 결과가 암호화되지 않은 채 오갑니다")
+	}
+	return nil
 }
 
 func newWhoamiCmd() *cobra.Command {
@@ -221,6 +292,20 @@ func newWhoamiCmd() *cobra.Command {
 				return nil
 			}
 			fmt.Fprintf(out, "상태:     실행 중 (에이전트 %d개)\n", len(info.Agents))
+			if info.PublicURL != "" {
+				fmt.Fprintf(out, "공개 주소: %s\n", info.PublicURL)
+				fmt.Fprintf(out, "공개 에이전트: %s\n", strings.Join(info.Published, ", "))
+				fmt.Fprintf(out, "공유 링크: axpace peer add %s\n", info.PublicURL)
+			} else {
+				fmt.Fprintln(out, "공개 입구: 닫힘 (axpace serve --public <터널 주소>)")
+			}
+			if e.cfg.Directory.URL != "" {
+				var st hub.DirectoryStatus
+				if err := e.admin(cmd.Context(), "/axpace/api/directory", &st); err == nil {
+					fmt.Fprintf(out, "디렉터리: %s\n", st.URL)
+					printDirStatus(out, st)
+				}
+			}
 			return nil
 		},
 	}

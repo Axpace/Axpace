@@ -59,6 +59,10 @@ func Open(path string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	return &DB{db: db, now: time.Now}, nil
 }
 
@@ -204,10 +208,11 @@ func (s *tasks) Create(ctx context.Context, task *a2a.Task) (taskstore.TaskVersi
 	if err != nil {
 		return taskstore.TaskVersionMissing, err
 	}
+	now := s.d.now().UnixNano()
 	res, err := s.d.db.ExecContext(ctx,
-		`INSERT INTO tasks (id, agent, context_id, state, version, updated_at, data) VALUES (?, ?, ?, ?, 1, ?, ?)
+		`INSERT INTO tasks (id, agent, context_id, state, version, updated_at, data, owner, created_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO NOTHING`,
-		string(task.ID), s.agent, task.ContextID, string(task.Status.State), s.d.now().UnixNano(), data)
+		string(task.ID), s.agent, task.ContextID, string(task.Status.State), now, data, ownerOf(task), now)
 	if err != nil {
 		return taskstore.TaskVersionMissing, err
 	}
@@ -267,9 +272,21 @@ func (s *tasks) Get(ctx context.Context, id a2a.TaskID) (*taskstore.StoredTask, 
 	return &taskstore.StoredTask{Task: t, Version: taskstore.TaskVersion(version), User: owner}, nil
 }
 
-// owner is the owner of every task: all callers of the internal socket are the hub's user.
-// Per-caller ownership comes with the public listener in step 4.
+// owner is what the task store reports as the owner of every task. Who may see a task is decided
+// by the hub (an outside hub only sees the tasks it created, see Owner), not by the SDK.
 const owner = "hub"
+
+// MetaFrom is the message metadata key with the caller (same as executor.MetaFrom).
+const MetaFrom = "axpace/from"
+
+// ownerOf is who created a task: the caller recorded on its first message.
+func ownerOf(t *a2a.Task) string {
+	if len(t.History) == 0 || t.History[0].Metadata == nil {
+		return ""
+	}
+	s, _ := t.History[0].Metadata[MetaFrom].(string)
+	return s
+}
 
 func (s *tasks) List(ctx context.Context, req *a2a.ListTasksRequest) (*a2a.ListTasksResponse, error) {
 	pageSize := req.PageSize

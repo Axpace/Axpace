@@ -98,3 +98,6 @@ type errLoopbackOnly struct{ addr string }
 func (e errLoopbackOnly) Error() string {
 	return "TCP 입구는 루프백 주소(127.0.0.1, localhost)에만 열 수 있습니다: " + e.addr
 }
+
+// IsLoopbackHost reports whether host (with or without port) is a loopback name.
+func IsLoopbackHost(host string) bool { return loopbackHost(host) }
