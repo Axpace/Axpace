@@ -474,3 +474,54 @@ func TestPendingRequestCantSkipApproval(t *testing.T) {
 		t.Fatalf("pending = %d", len(got))
 	}
 }
+
+// TestOwnerCallsAreSeparate: the owner's own calls to a published agent run apart from other
+// people's requests and can't continue or cancel them (those are decided with approve/reject).
+func TestOwnerCallsAreSeparate(t *testing.T) {
+	ctx := context.Background()
+	b := startNetHub(t, true, published("artist", config.Approval{Default: config.ApproveManual}))
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	rc := remoteClient(t, b, other, "artist")
+	res, err := rc.SendMessage(ctx, &a2a.SendMessageRequest{Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("/ask 색은?")),
+		Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs := res.(*a2a.Task)
+	var pending []hub.PendingRequest
+	for i := 0; i < 200 && len(pending) == 0; i++ {
+		pending = pendingApprovals(t, b.sock)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("pending = %+v", pending)
+	}
+	if err := b.h.Decide(ctx, a2a.TaskID(pending[0].TaskID), true, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitTask(t, b.sock, string(theirs.ID), func(t *a2a.Task) bool { return t.Status.State == a2a.TaskStateInputRequired })
+
+	own, err := hub.NewClient(ctx, b.sock, "artist", hub.Identity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer own.Destroy()
+	reply := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("빨강"))
+	reply.TaskID = theirs.ID
+	if _, err := own.SendMessage(ctx, &a2a.SendMessageRequest{Message: reply}); err == nil {
+		t.Fatal("owner answered someone else's request on the socket")
+	}
+	if _, err := own.CancelTask(ctx, &a2a.CancelTaskRequest{ID: theirs.ID}); err == nil {
+		t.Fatal("owner cancelled someone else's request on the socket")
+	}
+	res, err = own.SendMessage(ctx, &a2a.SendMessageRequest{Message: a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("안녕"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitTask(t, b.sock, string(res.(*a2a.Task).ID), terminal); got.Status.State != a2a.TaskStateCompleted {
+		t.Fatalf("owner's call: %s", got.Status.State)
+	}
+	if p := pendingApprovals(t, b.sock); len(p) != 0 {
+		t.Fatalf("owner's call went through approval: %+v", p)
+	}
+}

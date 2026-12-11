@@ -119,6 +119,10 @@ type agent struct {
 	cardH http.Handler // the agent's card
 	restH http.Handler // the agent's A2A endpoint, under /a/{name}/, for callers on the socket
 	rest  http.Handler // the same endpoint without the socket's caller check
+	// pubExec and pubRest serve other people's requests to a published agent: a separate,
+	// sandboxed instance behind the approval gate. The user's own calls use exec.
+	pubExec a2asrv.AgentExecutor
+	pubRest http.Handler
 	// pubCardH serves the signed public card of a published agent; nil if not published.
 	pubCardH http.Handler
 	pubCard  *a2a.AgentCard
@@ -206,27 +210,38 @@ func (h *Hub) build(ac config.Agent) (*agent, error) {
 		Abandoned: h.abandoned(ts),
 		Logger:    h.log.With("agent", ac.Name),
 	}
-	var sandbox *executor.Sandbox
-	if ac.Publish != nil {
-		if err := validatePublish(ac.Publish); err != nil {
-			return nil, err
-		}
-		// A published agent works for strangers: it must not reach the user's other agents.
-		deps.Caller = nil
-		if ac.Kind == config.KindLocalACP {
-			if h.opts.WorkDir == "" {
-				return nil, errors.New("공개 에이전트의 작업 폴더(WorkDir)가 정해지지 않았습니다")
-			}
-			sandbox = &executor.Sandbox{Root: filepath.Join(h.opts.WorkDir, ac.Name), AllowTools: ac.Publish.AllowTools}
-			deps.Sandbox = sandbox
-		}
-	}
+	// The user's own calls (on the socket) run the agent as usual: its own folder, Axpace tools,
+	// the user's permission rules.
 	exec, err := executor.New(ac, deps)
 	if err != nil {
 		return nil, err
 	}
+	// Other people's requests (public entrance) run a separate, sandboxed instance behind the gate.
+	var pubExec a2asrv.AgentExecutor
 	if ac.Publish != nil {
-		exec = &gate{inner: exec, hub: h, agent: ac.Name, policy: ac.Publish.Approval, sandbox: sandbox}
+		if err := validatePublish(ac.Publish); err != nil {
+			return nil, err
+		}
+		pd := deps
+		// A published agent works for strangers: it must not reach the user's other agents.
+		pd.Caller = nil
+		pd.Sessions = h.opts.DB.Sessions(ac.Name + PublicSessionSuffix)
+		pd.Logger = h.log.With("agent", ac.Name, "for", "public")
+		var sandbox *executor.Sandbox
+		if ac.Kind == config.KindLocalACP {
+			if h.opts.WorkDir == "" {
+				shutdownExec(context.Background(), exec)
+				return nil, errors.New("공개 에이전트의 작업 폴더(WorkDir)가 정해지지 않았습니다")
+			}
+			sandbox = &executor.Sandbox{Root: filepath.Join(h.opts.WorkDir, ac.Name), AllowTools: ac.Publish.AllowTools}
+			pd.Sandbox = sandbox
+		}
+		inner, err := executor.New(ac, pd)
+		if err != nil {
+			shutdownExec(context.Background(), exec)
+			return nil, err
+		}
+		pubExec = &gate{inner: inner, hub: h, agent: ac.Name, policy: ac.Publish.Approval, sandbox: sandbox}
 	}
 	url := h.AgentURL(ac.Name)
 	desc := ac.Description
@@ -249,19 +264,23 @@ func (h *Hub) build(ac config.Agent) (*agent, error) {
 		}},
 	}
 
-	rh := a2asrv.NewHandler(exec,
-		a2asrv.WithTaskStore(ts),
-		a2asrv.WithExtendedAgentCard(card),
-		a2asrv.WithLogger(h.log.With("agent", ac.Name)),
-		a2asrv.WithCallInterceptors(&callerInterceptor{hub: h, agent: ac.Name}),
-	)
-
-	prefix := "/a/" + ac.Name
-	rest := http.StripPrefix(prefix, a2asrv.NewRESTHandler(rh))
+	handler := func(e a2asrv.AgentExecutor) http.Handler {
+		rh := a2asrv.NewHandler(e,
+			a2asrv.WithTaskStore(ts),
+			a2asrv.WithExtendedAgentCard(card),
+			a2asrv.WithLogger(h.log.With("agent", ac.Name)),
+			a2asrv.WithCallInterceptors(&callerInterceptor{hub: h, agent: ac.Name}),
+		)
+		return http.StripPrefix("/a/"+ac.Name, a2asrv.NewRESTHandler(rh))
+	}
+	rest := handler(exec)
 	// The card is served at the agent URL itself (what agentcard.Resolver fetches for a URL with a path)
 	// and at the usual well-known path under it.
 	cardHandler := a2asrv.NewAgentCardHandler(cardForListener(card, ac.Name))
 	a := &agent{cfg: ac, card: card, store: ts, exec: exec, cardH: cardHandler, restH: h.authenticate(rest), rest: rest}
+	if pubExec != nil {
+		a.pubExec, a.pubRest = pubExec, handler(pubExec)
+	}
 	if ac.Publish != nil && h.opts.Key != nil && h.opts.Public.URL != "" {
 		if a.pubCard, a.pubCardH, err = h.publicCard(ac); err != nil {
 			return nil, err
@@ -350,7 +369,7 @@ func (h *Hub) SetAgents(list []config.Agent) Changes {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			if err := shutdownExec(ctx, a.exec); err != nil {
+			if err := errors.Join(shutdownExec(ctx, a.exec), shutdownExec(ctx, a.pubExec)); err != nil {
 				h.log.Warn("에이전트 정리 실패", "agent", a.cfg.Name, "err", err)
 			}
 		}()
@@ -365,7 +384,14 @@ func (h *Hub) SetAgents(list []config.Agent) Changes {
 	return ch
 }
 
+// PublicSessionSuffix keeps the sessions of a published agent's public instance apart from the
+// user's own sessions with it.
+const PublicSessionSuffix = "#public"
+
 func shutdownExec(ctx context.Context, e a2asrv.AgentExecutor) error {
+	if e == nil {
+		return nil
+	}
 	if s, ok := e.(interface{ Shutdown(context.Context) error }); ok {
 		return s.Shutdown(ctx)
 	}
@@ -425,7 +451,7 @@ func (h *Hub) Close(ctx context.Context) error {
 	defer h.amu.RUnlock()
 	var errs []error
 	for _, a := range h.agents {
-		errs = append(errs, shutdownExec(ctx, a.exec))
+		errs = append(errs, shutdownExec(ctx, a.exec), shutdownExec(ctx, a.pubExec))
 	}
 	return errors.Join(errs...)
 }
@@ -604,6 +630,10 @@ func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCont
 		if err := c.checkOwner(ctx, who, req.Payload); err != nil {
 			return ctx, nil, err
 		}
+	} else if !c.peer {
+		if err := c.checkOwnSide(ctx, req.Payload); err != nil {
+			return ctx, nil, err
+		}
 	}
 	if send, ok := req.Payload.(*a2a.SendMessageRequest); ok && send.Message != nil {
 		// Copy before changing: interceptors must not modify the caller's payload.
@@ -642,6 +672,45 @@ func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCont
 		req.Payload = &cp
 	}
 	return ctx, nil, nil
+}
+
+// isRemoteOwner reports whether a task was started by another person (through the public entrance).
+func isRemoteOwner(o string) bool { return strings.HasPrefix(o, "hub:") || o == Anonymous }
+
+// checkOwnSide keeps the user's own calls (on the socket) out of other people's requests to a
+// published agent: those run in the separate sandboxed instance, so continuing or cancelling them
+// here would reach the wrong one. The user decides on them with approve/reject.
+func (c *callerInterceptor) checkOwnSide(ctx context.Context, payload any) error {
+	db := c.hub.opts.DB
+	remoteTask := func(id a2a.TaskID) error {
+		if o, err := db.Owner(ctx, c.agent, id); err == nil && isRemoteOwner(o) {
+			return fmt.Errorf("다른 사람이 보낸 요청입니다 (axpace approve/reject로 처리하세요): %w", a2a.ErrInvalidParams)
+		}
+		return nil
+	}
+	switch p := payload.(type) {
+	case *a2a.SendMessageRequest:
+		if p.Message == nil {
+			return nil
+		}
+		if p.Message.TaskID != "" {
+			return remoteTask(p.Message.TaskID)
+		}
+		if id := p.Message.ContextID; id != "" {
+			owners, err := db.ContextOwners(ctx, c.agent, id)
+			if err != nil {
+				return err
+			}
+			for _, o := range owners {
+				if isRemoteOwner(o) {
+					return fmt.Errorf("다른 사람의 대화입니다: %w", a2a.ErrInvalidParams)
+				}
+			}
+		}
+	case *a2a.CancelTaskRequest:
+		return remoteTask(p.ID)
+	}
+	return nil
 }
 
 // checkOwner lets another hub touch only the tasks and conversations it started itself.

@@ -144,7 +144,8 @@ func TestClaudeAsksAnotherPersonsAgent(t *testing.T) {
 	}
 }
 
-// A published agent has no Axpace tools and can't run shell commands for strangers.
+// A published agent has no Axpace tools and can't run shell commands for strangers; the owner's
+// own calls to it run as usual.
 func TestPublishedAgentIsSandboxed(t *testing.T) {
 	ctx := context.Background()
 	b := startPeerHub(t, config.Agent{Name: "artist", Publish: &config.Publish{Approval: config.Approval{Default: config.ApproveAuto}}})
@@ -178,5 +179,12 @@ func TestPublishedAgentIsSandboxed(t *testing.T) {
 	}
 	if got := executor.ResultText(ask("mcp?")); got != "[artist] axpace 없음" {
 		t.Fatalf("mcp: %q", got)
+	}
+
+	// The owner's own call to the same agent is not sandboxed: it has the Axpace tools and needs
+	// no approval.
+	own := sendTo(t, b.sock, "artist", a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("mcp?")))
+	if got := executor.ResultText(own); got != "[artist] axpace 있음" {
+		t.Fatalf("owner's call: %q (%s)", got, own.Status.State)
 	}
 }
