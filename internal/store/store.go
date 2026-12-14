@@ -128,6 +128,62 @@ func (d *DB) Get(ctx context.Context, id a2a.TaskID) (AgentTask, error) {
 	return at, err
 }
 
+// Unfinished returns all non-terminal tasks (submitted, working, input-required, auth-required),
+// ordered oldest first, so the hub can recover them on startup.
+func (d *DB) Unfinished(ctx context.Context) ([]AgentTask, error) {
+	rows, err := d.db.QueryContext(ctx,
+		`SELECT agent, data FROM tasks WHERE state IN (?, ?, ?, ?) ORDER BY created_at ASC, id ASC`,
+		string(a2a.TaskStateSubmitted), string(a2a.TaskStateWorking),
+		string(a2a.TaskStateInputRequired), string(a2a.TaskStateAuthRequired))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AgentTask
+	for rows.Next() {
+		var at AgentTask
+		var data []byte
+		if err := rows.Scan(&at.Agent, &data); err != nil {
+			return nil, err
+		}
+		if at.Task, err = decode(data); err != nil {
+			return nil, err
+		}
+		out = append(out, at)
+	}
+	return out, rows.Err()
+}
+
+// SetTaskStatus updates a task's status (and appends optional artifacts) directly in SQLite.
+// Used when recovering tasks across a hub restart where no live a2asrv Execute stream exists.
+func (d *DB) SetTaskStatus(ctx context.Context, agent string, id a2a.TaskID, state a2a.TaskState, text string, artifacts ...*a2a.Artifact) error {
+	ts := d.Tasks(agent)
+	for range 3 {
+		cur, err := ts.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		t := *cur.Task
+		if len(artifacts) > 0 {
+			arts := make([]*a2a.Artifact, len(t.Artifacts), len(t.Artifacts)+len(artifacts))
+			copy(arts, t.Artifacts)
+			arts = append(arts, artifacts...)
+			t.Artifacts = arts
+		}
+		now := d.now()
+		var msg *a2a.Message
+		if text != "" {
+			msg = a2a.NewMessageForTask(a2a.MessageRoleAgent, &t, a2a.NewTextPart(text))
+		}
+		t.Status = a2a.TaskStatus{State: state, Message: msg, Timestamp: &now}
+		_, err = ts.Update(ctx, &taskstore.UpdateRequest{Task: &t, PrevTask: cur.Task, PrevVersion: cur.Version})
+		if !errors.Is(err, taskstore.ErrConcurrentModification) {
+			return err
+		}
+	}
+	return taskstore.ErrConcurrentModification
+}
+
 // FailUnfinished marks tasks that were still running when the hub stopped as failed.
 // Their agent processes are gone, so nobody would ever finish them. It returns how many it changed.
 func (d *DB) FailUnfinished(ctx context.Context, reason string) (int, error) {

@@ -105,6 +105,9 @@ type Hub struct {
 	usedMu sync.Mutex
 	used   map[string]bool // proposals already spent on a request
 	dir    *dirState
+
+	recMu          sync.Mutex
+	recoveredPeers []recoveredPeer
 }
 
 type agent struct {
@@ -214,7 +217,15 @@ func (h *Hub) build(ac config.Agent) (*agent, error) {
 		Turn:      h.turnTracker(ac.Name),
 		WorkSpace: ws,
 		FilesDir:  h.opts.FilesDir,
-		Logger:    h.log.With("agent", ac.Name),
+		Persist: func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error {
+			return h.opts.DB.SetTaskStatus(ctx, ac.Name, taskID, state, text, artifacts...)
+		},
+		Logger: h.log.With("agent", ac.Name),
+	}
+	if ws != nil {
+		deps.OutFiles = func(contextID string) []*a2a.Artifact {
+			return h.collectOutFiles(ac.Name, ws, contextID)
+		}
 	}
 	exec, err := executor.New(ac, deps)
 	if err != nil {
@@ -843,6 +854,11 @@ func (h *Hub) handleReload(w http.ResponseWriter, r *http.Request) {
 
 func (h *Hub) handleTasks(w http.ResponseWriter, r *http.Request) {
 	q := store.Query{Agent: r.URL.Query().Get("agent"), State: a2a.TaskState(r.URL.Query().Get("state"))}
+	if lim := r.URL.Query().Get("limit"); lim != "" {
+		if n, err := fmt.Sscanf(lim, "%d", &q.Limit); n != 1 || err != nil {
+			q.Limit = 0
+		}
+	}
 	found, err := h.opts.DB.Find(r.Context(), q)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

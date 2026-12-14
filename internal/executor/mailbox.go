@@ -80,9 +80,12 @@ func (a mailAction) reply(item WorkItem, err error) {
 }
 
 type mailEntry struct {
-	item WorkItem
-	ch   chan mailAction
-	done chan struct{}
+	item      WorkItem
+	ch        chan mailAction
+	done      chan struct{}
+	recovered bool
+	task      *a2a.Task
+	endTurn   func()
 }
 
 // Mailbox queues incoming A2A requests for a local agent running in its own session.
@@ -94,6 +97,8 @@ type Mailbox struct {
 	workSpace *WorkSpace
 	filesDir  string
 	turn      func(context.Context, *a2asrv.ExecutorContext) func()
+	persist   func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error
+	outFiles  func(contextID string) []*a2a.Artifact
 	log       *slog.Logger
 
 	mu       sync.Mutex
@@ -117,6 +122,8 @@ func NewMailbox(agent config.Agent, d Deps) *Mailbox {
 		workSpace: d.WorkSpace,
 		filesDir:  d.FilesDir,
 		turn:      d.Turn,
+		persist:   d.Persist,
+		outFiles:  d.OutFiles,
 		log:       log,
 		items:     map[a2a.TaskID]*mailEntry{},
 		waiters:   map[chan struct{}]struct{}{},
@@ -295,7 +302,17 @@ func (m *Mailbox) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.
 func (m *Mailbox) Cancel(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
 	m.mu.Lock()
 	e := m.items[ec.TaskID]
+	var end func()
+	if e != nil && e.recovered {
+		delete(m.items, ec.TaskID)
+		end = e.endTurn
+		e.endTurn = nil
+		e = nil
+	}
 	m.mu.Unlock()
+	if end != nil {
+		end()
+	}
 	if e != nil {
 		_, _ = m.sendAction(ctx, e, mailAction{kind: actionCancel})
 	}
@@ -304,13 +321,89 @@ func (m *Mailbox) Cancel(ctx context.Context, ec *a2asrv.ExecutorContext) iter.S
 	}
 }
 
+// Restore puts an unfinished task loaded from SQLite (after a hub restart or late approval) back
+// into the mailbox so the agent can watch, claim and finish it without losing state.
+func (m *Mailbox) Restore(task *a2a.Task) error {
+	if task == nil || task.ID == "" {
+		return errors.New("복구할 작업이 비어 있습니다")
+	}
+	var firstMsg, lastUser *a2a.Message
+	if len(task.History) > 0 {
+		firstMsg = task.History[0]
+		for i := len(task.History) - 1; i >= 0; i-- {
+			if task.History[i].Role == a2a.MessageRoleUser {
+				lastUser = task.History[i]
+				break
+			}
+		}
+	}
+	if lastUser == nil {
+		lastUser = firstMsg
+	}
+	from := metaString(firstMsg, MetaFrom)
+	remote := isRemoteSender(from)
+	workDir := m.cwd
+	outDir := ""
+	if remote && m.workSpace != nil {
+		dir, err := m.workSpace.Dir(task.ContextID)
+		if err != nil {
+			return err
+		}
+		workDir = dir
+		outDir = filepath.Join(dir, OutDir)
+	}
+	created := time.Now()
+	if task.Status.Timestamp != nil {
+		created = *task.Status.Timestamp
+	}
+	ec := &a2asrv.ExecutorContext{TaskID: task.ID, ContextID: task.ContextID, Message: lastUser}
+	files := m.extractIncomingFiles(ec, remote, workDir)
+	entry := &mailEntry{
+		item: WorkItem{
+			TaskID:     string(task.ID),
+			Agent:      m.agent,
+			ContextID:  task.ContextID,
+			From:       from,
+			ParentTask: metaString(firstMsg, MetaParentTask),
+			Hops:       Hops(firstMsg),
+			Remote:     remote,
+			Status:     WorkPending,
+			Text:       TextOf(lastUser),
+			Files:      files,
+			WorkDir:    workDir,
+			OutDir:     outDir,
+			FollowUp:   len(task.History) > 1,
+			CreatedAt:  created,
+		},
+		recovered: true,
+		task:      task,
+	}
+	m.mu.Lock()
+	if _, exists := m.items[task.ID]; !exists {
+		m.items[task.ID] = entry
+		m.notifyLocked()
+	}
+	m.mu.Unlock()
+	return nil
+}
+
 // Shutdown wakes all waiting tasks and watchers when the hub stops or the agent is removed.
 func (m *Mailbox) Shutdown(context.Context) error {
 	m.stopOnce.Do(func() {
+		var ends []func()
 		m.mu.Lock()
+		for _, e := range m.items {
+			if e.recovered && e.endTurn != nil {
+				ends = append(ends, e.endTurn)
+				e.endTurn = nil
+			}
+		}
 		close(m.stopCh)
 		m.notifyLocked()
 		m.mu.Unlock()
+		for _, fn := range ends {
+			fn()
+		}
 	})
 	return nil
 }
@@ -392,6 +485,9 @@ func (m *Mailbox) Claim(ctx context.Context, taskID a2a.TaskID) (WorkItem, error
 	if e == nil {
 		return WorkItem{}, ErrWorkNotFound
 	}
+	if e.recovered {
+		return m.claimRecovered(ctx, e)
+	}
 	res, err := m.sendAction(ctx, e, mailAction{kind: actionClaim})
 	return res.item, err
 }
@@ -401,6 +497,9 @@ func (m *Mailbox) Complete(ctx context.Context, taskID a2a.TaskID, text string, 
 	e := m.entry(taskID)
 	if e == nil {
 		return ErrWorkNotFound
+	}
+	if e.recovered {
+		return m.completeRecovered(ctx, e, text, files)
 	}
 	_, err := m.sendAction(ctx, e, mailAction{kind: actionDone, text: text, files: files})
 	return err
@@ -412,6 +511,9 @@ func (m *Mailbox) Ask(ctx context.Context, taskID a2a.TaskID, question string) e
 	if e == nil {
 		return ErrWorkNotFound
 	}
+	if e.recovered {
+		return m.askRecovered(ctx, e, question)
+	}
 	_, err := m.sendAction(ctx, e, mailAction{kind: actionAsk, text: question})
 	return err
 }
@@ -422,8 +524,117 @@ func (m *Mailbox) Fail(ctx context.Context, taskID a2a.TaskID, reason string) er
 	if e == nil {
 		return ErrWorkNotFound
 	}
+	if e.recovered {
+		return m.failRecovered(ctx, e, reason)
+	}
 	_, err := m.sendAction(ctx, e, mailAction{kind: actionFail, text: reason})
 	return err
+}
+
+func (m *Mailbox) claimRecovered(ctx context.Context, e *mailEntry) (WorkItem, error) {
+	m.mu.Lock()
+	if m.items[e.task.ID] != e {
+		m.mu.Unlock()
+		return WorkItem{}, ErrWorkNotFound
+	}
+	if e.item.Status == WorkClaimed {
+		cur := e.item
+		m.mu.Unlock()
+		return cur, errors.New("이미 처리 중인 작업입니다")
+	}
+	e.item.Status = WorkClaimed
+	cur := e.item
+	m.mu.Unlock()
+
+	if m.persist != nil {
+		if err := m.persist(ctx, e.task.ID, a2a.TaskStateWorking, "", nil); err != nil {
+			m.mu.Lock()
+			if m.items[e.task.ID] == e {
+				e.item.Status = WorkPending
+			}
+			m.mu.Unlock()
+			return WorkItem{}, err
+		}
+	}
+	if m.turn != nil {
+		var firstMsg *a2a.Message
+		if len(e.task.History) > 0 {
+			firstMsg = e.task.History[0]
+		}
+		end := m.turn(ctx, &a2asrv.ExecutorContext{TaskID: e.task.ID, ContextID: e.task.ContextID, Message: firstMsg})
+		m.mu.Lock()
+		if m.items[e.task.ID] == e {
+			e.endTurn = end
+		} else if end != nil {
+			m.mu.Unlock()
+			end()
+			return cur, nil
+		}
+		m.mu.Unlock()
+	}
+	return cur, nil
+}
+
+func (m *Mailbox) completeRecovered(ctx context.Context, e *mailEntry, text string, files []string) error {
+	parts, err := buildResultParts(text, files, e.item.Remote)
+	if err != nil {
+		return err
+	}
+	var arts []*a2a.Artifact
+	if len(parts) > 0 {
+		arts = append(arts, &a2a.Artifact{ID: a2a.NewArtifactID(), Name: "reply", Parts: parts})
+	}
+	if e.item.Remote && m.outFiles != nil {
+		arts = append(arts, m.outFiles(e.task.ContextID)...)
+	}
+	if m.persist != nil {
+		if err := m.persist(ctx, e.task.ID, a2a.TaskStateCompleted, text, arts); err != nil {
+			return err
+		}
+	}
+	m.finishRecovered(e)
+	return nil
+}
+
+func (m *Mailbox) askRecovered(ctx context.Context, e *mailEntry, question string) error {
+	if strings.TrimSpace(question) == "" {
+		return errors.New("질문 내용이 비어 있습니다")
+	}
+	if m.persist != nil {
+		if err := m.persist(ctx, e.task.ID, a2a.TaskStateInputRequired, question, nil); err != nil {
+			return err
+		}
+	}
+	m.finishRecovered(e)
+	return nil
+}
+
+func (m *Mailbox) failRecovered(ctx context.Context, e *mailEntry, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "에이전트가 작업을 실패로 보고했습니다"
+	}
+	if m.persist != nil {
+		if err := m.persist(ctx, e.task.ID, a2a.TaskStateFailed, reason, nil); err != nil {
+			return err
+		}
+	}
+	m.finishRecovered(e)
+	return nil
+}
+
+func (m *Mailbox) finishRecovered(e *mailEntry) {
+	m.mu.Lock()
+	var end func()
+	if m.items[e.task.ID] == e {
+		delete(m.items, e.task.ID)
+		end = e.endTurn
+		e.endTurn = nil
+	}
+	m.mu.Unlock()
+	if end != nil {
+		end()
+	}
 }
 
 func (m *Mailbox) entry(taskID a2a.TaskID) *mailEntry {

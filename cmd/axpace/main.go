@@ -36,6 +36,8 @@ func newRoot() *cobra.Command {
 		newMCPCmd(),
 		newStopCmd(),
 		newRestartCmd(),
+		newTunnelCmd(),
+		newAutostartCmd(),
 		newPeerCmd(),
 		newFindCmd(),
 		newChooseCmd(),

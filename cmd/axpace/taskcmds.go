@@ -127,7 +127,7 @@ func newSendCmd() *cobra.Command {
 
 func newTaskCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "task", Short: "허브의 작업(Task) 조회"}
-	cmd.AddCommand(newTaskListCmd(), newTaskGetCmd(), newTaskCancelCmd())
+	cmd.AddCommand(newTaskListCmd(), newTaskGetCmd(), newTaskWatchCmd(), newTaskTreeCmd(), newTaskCancelCmd())
 	return cmd
 }
 
@@ -207,6 +207,157 @@ func newTaskGetCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "JSON으로 출력")
 	return cmd
+}
+
+func newTaskWatchCmd() *cobra.Command {
+	var (
+		timeout time.Duration
+		asJSON  bool
+	)
+	cmd := &cobra.Command{
+		Use:   "watch <task-id>",
+		Short: "작업이 끝나거나 질문할 때까지 실시간으로 지켜보기",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			e, err := loadEnvWithHub(cmd)
+			if err != nil {
+				return err
+			}
+			if !asJSON {
+				return followTask(cmd, e, args[0], timeout)
+			}
+			deadline := time.Now().Add(timeout)
+			for {
+				var ti hub.TaskInfo
+				if err := e.admin(cmd.Context(), "/axpace/api/tasks/"+args[0], &ti); err != nil {
+					return err
+				}
+				st := ti.Task.Status.State
+				if st.Terminal() || st == a2a.TaskStateInputRequired || (timeout > 0 && time.Now().After(deadline)) {
+					return printJSON(cmd.OutOrStdout(), ti)
+				}
+				select {
+				case <-cmd.Context().Done():
+					return cmd.Context().Err()
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
+		},
+	}
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "최대 대기 시간")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "완료 시 작업 정보를 JSON으로 출력")
+	return cmd
+}
+
+func newTaskTreeCmd() *cobra.Command {
+	var limit int
+	cmd := &cobra.Command{
+		Use:   "tree [task-id]",
+		Short: "에이전트 연쇄 호출(상위→하위 작업) 트리 보기",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			e, err := loadEnvWithHub(cmd)
+			if err != nil {
+				return err
+			}
+			path := fmt.Sprintf("/axpace/api/tasks?limit=%d", limit)
+			var tasks []hub.TaskInfo
+			if err := e.admin(cmd.Context(), path, &tasks); err != nil {
+				return err
+			}
+			rootID := ""
+			if len(args) == 1 {
+				rootID = args[0]
+			}
+			return renderTaskTree(cmd.OutOrStdout(), tasks, rootID)
+		},
+	}
+	cmd.Flags().IntVar(&limit, "limit", 200, "조회할 최근 작업 수")
+	return cmd
+}
+
+func renderTaskTree(w io.Writer, tasks []hub.TaskInfo, rootID string) error {
+	if len(tasks) == 0 {
+		fmt.Fprintln(w, "작업이 없습니다.")
+		return nil
+	}
+	byID := make(map[string]hub.TaskInfo, len(tasks))
+	children := map[string][]hub.TaskInfo{}
+	for _, ti := range tasks {
+		byID[string(ti.Task.ID)] = ti
+	}
+	var roots []hub.TaskInfo
+	for _, ti := range tasks {
+		p := parent(ti.Task)
+		if p != "" {
+			if _, ok := byID[p]; ok {
+				children[p] = append(children[p], ti)
+				continue
+			}
+		}
+		roots = append(roots, ti)
+	}
+	// Show children oldest-first so execution order reads top-to-bottom.
+	for k, list := range children {
+		for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
+			list[i], list[j] = list[j], list[i]
+		}
+		children[k] = list
+	}
+	if rootID != "" {
+		ti, ok := byID[rootID]
+		if !ok {
+			return fmt.Errorf("작업 %s을 찾을 수 없습니다", rootID)
+		}
+		// Walk up to the top ancestor if present so the full chain is visible.
+		for seen := map[string]bool{}; ; {
+			p := parent(ti.Task)
+			if p == "" || seen[p] {
+				break
+			}
+			anc, ok := byID[p]
+			if !ok {
+				break
+			}
+			seen[p] = true
+			ti = anc
+		}
+		roots = []hub.TaskInfo{ti}
+	}
+
+	var walk func(ti hub.TaskInfo, prefix string, isLast bool, isRoot bool, visited map[string]bool)
+	walk = func(ti hub.TaskInfo, prefix string, isLast bool, isRoot bool, visited map[string]bool) {
+		id := string(ti.Task.ID)
+		if visited[id] {
+			return
+		}
+		visited[id] = true
+		branch := ""
+		nextPrefix := prefix
+		if !isRoot {
+			if isLast {
+				branch = "└─ "
+				nextPrefix += "   "
+			} else {
+				branch = "├─ "
+				nextPrefix += "│  "
+			}
+		}
+		req := ""
+		if len(ti.Task.History) > 0 {
+			req = "  " + oneLine(executor.TextOf(ti.Task.History[0]), 60)
+		}
+		fmt.Fprintf(w, "%s%s%s  %s  [%s]  (%s)%s\n", prefix, branch, id, ti.Agent, state(ti.Task.Status.State), sender(ti.Task), req)
+		kids := children[id]
+		for i, c := range kids {
+			walk(c, nextPrefix, i == len(kids)-1, false, visited)
+		}
+	}
+	visited := map[string]bool{}
+	for _, r := range roots {
+		walk(r, "", true, true, visited)
+	}
+	return nil
 }
 
 func newTaskCancelCmd() *cobra.Command {

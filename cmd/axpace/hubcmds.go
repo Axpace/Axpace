@@ -161,16 +161,6 @@ func newServeCmd() *cobra.Command {
 				return err
 			}
 			defer db.Close()
-			if n, err := db.FailUnfinished(cmd.Context(), "허브가 다시 시작되어 중단된 작업입니다"); err != nil {
-				closeListeners()
-				return err
-			} else if n > 0 {
-				logger.Info("지난 실행에서 끝나지 않은 작업을 실패로 표시했습니다", "count", n)
-			}
-			if err := db.ExpirePendingApprovals(cmd.Context(), "허브가 다시 시작되어 승인 대기가 끝났습니다"); err != nil {
-				closeListeners()
-				return err
-			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			// The terminal closing (SIGHUP) doesn't stop a hub started with -d; it has no terminal.
@@ -187,6 +177,15 @@ func newServeCmd() *cobra.Command {
 			if err != nil {
 				closeListeners()
 				return err
+			}
+			if rep, err := h.Recover(cmd.Context()); err != nil {
+				closeListeners()
+				return err
+			} else if rep.MailboxRestored+rep.ApprovalsPending+rep.InputRequiredKept+rep.PeersToResume+rep.FailedUnrecovered > 0 {
+				logger.Info("지난 실행의 작업을 복구했습니다",
+					"mailbox", rep.MailboxRestored, "approvals", rep.ApprovalsPending,
+					"inputRequired", rep.InputRequiredKept, "peers", rep.PeersToResume,
+					"failed", rep.FailedUnrecovered)
 			}
 			defer func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
