@@ -298,9 +298,10 @@ func (h *Hub) RefreshPeers(ctx context.Context) []store.Peer {
 	return out
 }
 
-// Background runs periodic work (catalog refresh, directory listing) until ctx ends.
+// Background runs periodic work (catalog refresh, directory listing, recovered peer polling) until ctx ends.
 func (h *Hub) Background(ctx context.Context) {
 	go h.directoryLoop(ctx)
+	h.startRecoveredPeers(ctx)
 	every := h.opts.RefreshEvery
 	if every == 0 {
 		every = 6 * time.Hour

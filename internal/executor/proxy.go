@@ -279,6 +279,104 @@ func (p *Proxy) save(taskID string, i int, part *a2a.Part, raw []byte) (string, 
 	return path, os.WriteFile(path, raw, 0o600)
 }
 
+// Resume polls an unfinished remote task recovered after a hub restart and persists updates
+// via persist until the remote task reaches a terminal or input-required state (or ctx ends).
+func (p *Proxy) Resume(ctx context.Context, localTask *a2a.Task, link store.RemoteLink, persist func(context.Context, a2a.TaskState, string, []*a2a.Artifact) error) {
+	if localTask == nil || link.RemoteTask == "" {
+		return
+	}
+	sub := ""
+	if len(localTask.History) > 0 {
+		sub = metaString(localTask.History[0], MetaFrom)
+	}
+	c, err := p.Dial(ctx, strings.TrimPrefix(sub, "agent:"))
+	if err != nil {
+		p.log().Warn("복구된 상대 작업 연결 실패", "agent", p.Ref, "task", localTask.ID, "err", err)
+		return
+	}
+	defer c.Destroy()
+
+	ec := &a2asrv.ExecutorContext{TaskID: localTask.ID, ContextID: localTask.ContextID, StoredTask: localTask}
+	pollMin, pollMax := p.PollMin, p.PollMax
+	if pollMin <= 0 {
+		pollMin = time.Second
+	}
+	if pollMax <= 0 {
+		pollMax = 15 * time.Second
+	}
+	seen := map[a2a.ArtifactID]bool{}
+	for _, a := range localTask.Artifacts {
+		if a.Metadata != nil {
+			if id, ok := a.Metadata["axpace/remoteArtifact"].(string); ok {
+				seen[a2a.ArtifactID(id)] = true
+			}
+		}
+	}
+	lastState, lastNote := localTask.Status.State, ""
+	delay := pollMin
+	failures := 0
+	for {
+		remote, err := c.GetTask(ctx, &a2a.GetTaskRequest{ID: a2a.TaskID(link.RemoteTask)})
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			failures++
+			p.log().Warn("복구된 상대 작업 확인 실패", "agent", p.Ref, "task", link.RemoteTask, "err", err)
+			if failures >= 20 || errors.Is(err, a2a.ErrTaskNotFound) {
+				_ = persist(context.WithoutCancel(ctx), a2a.TaskStateFailed, "상대 허브에서 작업을 확인할 수 없습니다: "+err.Error(), nil)
+				return
+			}
+			delay = pollMax
+		} else {
+			failures = 0
+			var newArts []*a2a.Artifact
+			for _, art := range remote.Artifacts {
+				if seen[art.ID] {
+					continue
+				}
+				seen[art.ID] = true
+				newArts = append(newArts, &a2a.Artifact{
+					ID:          a2a.NewArtifactID(),
+					Name:        art.Name,
+					Description: art.Description,
+					Parts:       p.localParts(ec, art.Parts),
+					Metadata:    map[string]any{"axpace/remoteArtifact": string(art.ID)},
+				})
+			}
+			st := remote.Status.State
+			note := ""
+			if remote.Status.Message != nil {
+				note = TextOf(remote.Status.Message)
+			}
+			switch {
+			case st.Terminal() || st == a2a.TaskStateInputRequired || st == a2a.TaskStateAuthRequired:
+				if st == a2a.TaskStateAuthRequired {
+					st = a2a.TaskStateFailed
+					note = "상대 에이전트가 추가 인증을 요구합니다: " + note
+				} else if st == a2a.TaskStateRejected && note == "" {
+					note = "상대가 요청을 거절했습니다"
+				}
+				_ = persist(ctx, st, note, newArts)
+				return
+			case len(newArts) > 0 || st != lastState || note != lastNote:
+				if note == "" && st == a2a.TaskStateSubmitted {
+					note = "상대 허브가 요청을 받았습니다"
+				}
+				_ = persist(ctx, a2a.TaskStateWorking, note, newArts)
+				lastState, lastNote = st, note
+				delay = pollMin
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, pollMax)
+	}
+}
+
 // Cancel implements a2asrv.AgentExecutor: it cancels the task on the other hub too.
 func (p *Proxy) Cancel(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2[a2a.Event, error] {
 	return func(yield func(a2a.Event, error) bool) {
