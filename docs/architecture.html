@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Axpace · 현재 아키텍처</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&family=Noto+Sans+KR:wght@400;500;600&family=Noto+Serif+KR:wght@400&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@400&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f5f5;   /* white-smoke */
+      --color-ink:     #2d3142;   /* jet-black */
+      --color-muted:   #4f5d75;   /* blue-slate */
+      --color-accent:  #bf4520;   /* burnt-tangerine */
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif KR', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1200px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 960px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Architecture · Axpace v0.4</p>
+    <h1>Axpace 현재 시스템 구조</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="axpace-architecture-title axpace-architecture-desc">
+        <title id="axpace-architecture-title">Axpace 현재 시스템 구조</title>
+        <desc id="axpace-architecture-desc">로컬 에이전트가 작업 디렉터리에서 axpace work CLI와 MCP로 허브 메일함의 일감을 받아 처리하고, 허브가 승인·격리 게이트와 공개 입구를 거쳐 피어 허브 및 중앙 디렉터리와 표준 A2A로 통신하는 구조도.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+        </defs>
+
+        <!-- Background -->
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- Zones (drawn before arrows and nodes) -->
+        <rect x="40" y="64" width="176" height="392" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="104" y="68" width="48" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="128" y="77" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">LOCAL</text>
+
+        <rect x="284" y="64" width="396" height="392" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="444" y="68" width="76" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="482" y="77" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">AXPACE HUB</text>
+
+        <rect x="744" y="64" width="176" height="392" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <rect x="778" y="68" width="108" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="832" y="77" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">EXTERNAL NETWORK</text>
+
+        <!-- Connectors (drawn before nodes) -->
+        <!-- C1: N1 -> N3 (UNIX SOCK) -->
+        <line x1="200" y1="132" x2="300" y2="132" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- C2: N3 -> N2 (WORK WATCH) -->
+        <path d="M 300,152 H 240 Q 232,152 232,160 V 360 Q 232,368 224,368 H 200" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- C3: N2 -> N3 (DONE / MCP) -->
+        <path d="M 200,392 H 260 Q 268,392 268,384 V 180 Q 268,172 276,172 H 300" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <!-- C4: N3 -> N4 (SQLITE / KEY) -->
+        <line x1="372" y1="192" x2="372" y2="340" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- C5: N3 -> N5 (PROPOSAL) -->
+        <line x1="444" y1="136" x2="520" y2="136" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- C6: N5 -> N3 (APPROVED) -->
+        <line x1="520" y1="168" x2="444" y2="168" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <!-- C7: N6 -> N5 (VERIFY JWT) -->
+        <line x1="592" y1="340" x2="592" y2="192" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <!-- C8: N5 -> N7 (A2A + JWT) -->
+        <line x1="664" y1="136" x2="760" y2="136" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <!-- C9: N7 -> N6 (A2A INBOUND) -->
+        <path d="M 760,168 H 720 Q 712,168 712,176 V 356 Q 712,364 704,364 H 664" fill="none" stroke="#2e5aa8" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow-link)"/>
+        <!-- C10: N6 -> N8 (SYNC CARDS) -->
+        <line x1="664" y1="396" x2="760" y2="396" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+
+        <!-- Arrow label masks & texts -->
+        <rect x="222" y="112" width="56" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="250" y="121" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">UNIX SOCK</text>
+
+        <rect x="164" y="240" width="60" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="194" y="249" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">WORK WATCH</text>
+
+        <rect x="276" y="272" width="60" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="306" y="281" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">DONE / MCP</text>
+
+        <rect x="380" y="260" width="72" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="416" y="269" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SQLITE / KEY</text>
+
+        <rect x="454" y="116" width="56" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="482" y="125" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">PROPOSAL</text>
+
+        <rect x="454" y="176" width="56" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="482" y="185" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">APPROVED</text>
+
+        <rect x="520" y="260" width="64" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="552" y="269" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">VERIFY JWT</text>
+
+        <rect x="682" y="116" width="60" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="712" y="125" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">A2A + JWT</text>
+
+        <rect x="720" y="260" width="72" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="756" y="269" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">A2A INBOUND</text>
+
+        <rect x="680" y="404" width="64" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="712" y="413" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SYNC CARDS</text>
+
+        <!-- Nodes -->
+        <!-- N1: 사용자 · CLI (input) -->
+        <rect x="56" y="112" width="144" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="56" y="112" width="144" height="80" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+        <rect x="64" y="120" width="32" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.40)" stroke-width="0.8"/>
+        <text x="80" y="129" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">USER</text>
+        <text x="128" y="158" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">사용자 · CLI</text>
+        <text x="128" y="176" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">axpace send · inbox</text>
+
+        <!-- N2: 로컬 에이전트 (backend) -->
+        <rect x="56" y="340" width="144" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="56" y="340" width="144" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="64" y="348" width="36" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="82" y="357" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">LOCAL</text>
+        <text x="128" y="386" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">로컬 에이전트</text>
+        <text x="128" y="404" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Claude Code · Codex</text>
+
+        <!-- N3: 허브 · 메일함 (focal #1) -->
+        <rect x="300" y="112" width="144" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="300" y="112" width="144" height="80" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <rect x="308" y="120" width="28" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
+        <text x="322" y="129" fill="#bf4520" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">HUB</text>
+        <text x="372" y="158" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">허브 · 메일함</text>
+        <text x="372" y="176" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">axpace.sock · /a/*</text>
+
+        <!-- N4: 저장소 · 허브 키 (store) -->
+        <rect x="300" y="340" width="144" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="300" y="340" width="144" height="80" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <rect x="308" y="348" width="36" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.50)" stroke-width="0.8"/>
+        <text x="326" y="357" fill="#4f5d75" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STORE</text>
+        <text x="372" y="386" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">저장소 · 허브 키</text>
+        <text x="372" y="404" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">axpace.db · Ed25519</text>
+
+        <!-- N5: 승인 · 격리 게이트 (security focal #2) -->
+        <rect x="520" y="112" width="144" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="520" y="112" width="144" height="80" rx="6" fill="rgba(191,69,32,0.05)" stroke="rgba(191,69,32,0.50)" stroke-width="1" stroke-dasharray="4,4"/>
+        <rect x="528" y="120" width="32" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
+        <text x="544" y="129" fill="#bf4520" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">GATE</text>
+        <text x="592" y="158" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">승인 · 격리 게이트</text>
+        <text x="592" y="176" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">inbox · sandbox</text>
+
+        <!-- N6: 공개 입구 · 터널 (backend) -->
+        <rect x="520" y="340" width="144" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="520" y="340" width="144" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="528" y="348" width="40" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="548" y="357" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">PUBLIC</text>
+        <text x="592" y="386" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">공개 입구 · 터널</text>
+        <text x="592" y="404" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">:7780 · /axpace/*</text>
+
+        <!-- N7: 피어 허브 (external) -->
+        <rect x="760" y="112" width="144" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="760" y="112" width="144" height="80" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <rect x="768" y="120" width="32" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.22)" stroke-width="0.8"/>
+        <text x="784" y="129" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">PEER</text>
+        <text x="832" y="158" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">피어 허브</text>
+        <text x="832" y="176" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">A2A v1.0 · JWT</text>
+
+        <!-- N8: 중앙 디렉터리 (external) -->
+        <rect x="760" y="340" width="144" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="760" y="340" width="144" height="80" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <rect x="768" y="348" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.22)" stroke-width="0.8"/>
+        <text x="782" y="357" fill="#5a6580" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">DIR</text>
+        <text x="832" y="386" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">중앙 디렉터리</text>
+        <text x="832" y="404" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">register · /v1/search</text>
+
+        <!-- Legend strip (outside diagram area) -->
+        <line x1="40" y1="488" x2="920" y2="488" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="40" y="506" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.16em">LEGEND</text>
+
+        <!-- Legend Row 1: node treatments -->
+        <rect x="40" y="520" width="14" height="10" rx="2" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <text x="60" y="529" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">핵심 허브</text>
+
+        <rect x="180" y="520" width="14" height="10" rx="2" fill="rgba(191,69,32,0.05)" stroke="rgba(191,69,32,0.50)" stroke-width="1" stroke-dasharray="3,2"/>
+        <text x="200" y="529" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">승인·격리</text>
+
+        <rect x="320" y="520" width="14" height="10" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="340" y="529" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">로컬 서비스</text>
+
+        <rect x="472" y="520" width="14" height="10" rx="2" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <text x="492" y="529" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">저장소</text>
+
+        <rect x="592" y="520" width="14" height="10" rx="2" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+        <text x="612" y="529" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">사용자 입력</text>
+
+        <rect x="744" y="520" width="14" height="10" rx="2" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <text x="764" y="529" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">외부 네트워크</text>
+
+        <!-- Legend Row 2: connector styles -->
+        <line x1="40" y1="556" x2="68" y2="556" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <text x="76" y="560" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">로컬 통신 (Socket · Work)</text>
+
+        <line x1="320" y1="556" x2="348" y2="556" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="356" y="560" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">외부 A2A · 디렉터리</text>
+
+        <line x1="592" y1="556" x2="620" y2="556" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <text x="628" y="560" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">응답 · 수신 · Done / MCP</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

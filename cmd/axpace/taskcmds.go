@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 func newSendCmd() *cobra.Command {
 	var (
 		contextID string
+		as        string
 		async     bool
 		asJSON    bool
 		timeout   time.Duration
@@ -29,7 +32,7 @@ func newSendCmd() *cobra.Command {
 		Use:   "send <에이전트> <메시지>",
 		Short: "에이전트에게 메시지 보내기 (다른 사람의 에이전트 peer/agent는 보내기 전에 확인)",
 		Example: `  axpace send claude "README를 읽고 요약해줘"
-  axpace send claude "codex에게 테스트를 맡기고 결과를 알려줘"
+  axpace send codex "테스트를 돌려줘" --as claude              # claude 에이전트 이름으로 전달
   axpace send kim/artist "주인공 컨셉 아트 3종" --file ref.png   # 다른 사람의 에이전트: 확인 후 전송
   axpace send alpha "@beta 안녕"   # echo 에이전트 alpha가 beta에게 전달`,
 		Args: cobra.ExactArgs(2),
@@ -38,17 +41,18 @@ func newSendCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if as == "" {
+				as = os.Getenv(executor.EnvAgent)
+			}
 			if hub.IsPeerRef(args[0]) {
 				return sendToPeer(cmd, e, hub.ProposeRequest{
+					From: as, FromContext: os.Getenv(executor.EnvContext),
 					Candidates: []store.Candidate{{Agent: args[0]}}, Text: args[1], Files: files, ContextID: contextID,
 				}, async, timeout)
 			}
-			if len(files) > 0 {
-				return errors.New("--file은 아직 다른 사람의 에이전트에게 보낼 때만 쓸 수 있습니다")
-			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
-			client, err := hub.NewClient(ctx, e.socket, args[0], hub.Identity{})
+			client, err := hub.NewClient(ctx, e.socket, args[0], hub.Identity{Agent: as, Context: os.Getenv(executor.EnvContext)})
 			if err != nil {
 				return err
 			}
@@ -56,6 +60,32 @@ func newSendCmd() *cobra.Command {
 
 			msg := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(args[1]))
 			msg.ContextID = contextID
+			var total int64
+			for _, f := range files {
+				abs, err := filepath.Abs(f)
+				if err != nil {
+					return err
+				}
+				fi, err := os.Stat(abs)
+				if err != nil || !fi.Mode().IsRegular() {
+					return fmt.Errorf("파일을 읽을 수 없습니다: %s", f)
+				}
+				total += fi.Size()
+				if total > hub.MaxAttachBytes {
+					return fmt.Errorf("첨부 파일이 너무 큽니다 (%d MB까지)", hub.MaxAttachBytes>>20)
+				}
+				b, err := os.ReadFile(abs)
+				if err != nil {
+					return err
+				}
+				part := a2a.NewRawPart(b)
+				part.Filename = filepath.Base(abs)
+				part.MediaType = mime.TypeByExtension(filepath.Ext(abs))
+				if part.MediaType == "" {
+					part.MediaType = "application/octet-stream"
+				}
+				msg.Parts = append(msg.Parts, part)
+			}
 			req := &a2a.SendMessageRequest{Message: msg}
 			if async {
 				req.Config = &a2a.SendMessageConfig{ReturnImmediately: true}
@@ -77,6 +107,8 @@ func newSendCmd() *cobra.Command {
 				if !t.Status.State.Terminal() {
 					return nil
 				}
+				printResult(out, t)
+				return nil
 			}
 			if text := executor.ResultText(res); text != "" {
 				fmt.Fprintln(out, text)
@@ -85,10 +117,11 @@ func newSendCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&contextID, "context", "", "이어갈 대화(context) ID")
+	cmd.Flags().StringVar(&as, "as", "", "이 이름의 에이전트로서 보내기 (기본: $AXPACE_AGENT, 비우면 사용자)")
 	cmd.Flags().BoolVar(&async, "async", false, "결과를 기다리지 않고 task ID만 받기")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "A2A 응답을 JSON으로 출력")
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "응답 대기 시간")
-	cmd.Flags().StringArrayVar(&files, "file", nil, "첨부 파일 (다른 사람의 에이전트에게 보낼 때, 합계 20MB)")
+	cmd.Flags().StringArrayVar(&files, "file", nil, "첨부 파일 (합계 20MB)")
 	return cmd
 }
 

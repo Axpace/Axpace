@@ -28,6 +28,7 @@ func newRoot() *cobra.Command {
 		newWhoamiCmd(),
 		newTokenCmd(),
 		newAgentCmd(),
+		newWorkCmd(),
 		newSendCmd(),
 		newTaskCmd(),
 		newInboxCmd(),

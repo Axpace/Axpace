@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +32,7 @@ func (bearerTok) Before(ctx context.Context, req *a2aclient.Request) (context.Co
 // startTCP runs a hub on both the socket and a loopback TCP port and returns the TCP base URL.
 func startTCP(t *testing.T) string {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "axpace.sock")
+	sock := tempSock(t)
 	sl, err := hub.Listen(sock)
 	if err != nil {
 		t.Fatal(err)

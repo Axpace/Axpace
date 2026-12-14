@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"text/tabwriter"
 
@@ -20,17 +19,13 @@ func newAgentCmd() *cobra.Command {
 }
 
 func newAgentAddCmd() *cobra.Command {
-	var (
-		a      config.Agent
-		preset string
-	)
+	var a config.Agent
 	cmd := &cobra.Command{
 		Use:   "add <이름>",
 		Short: "에이전트 등록",
-		Example: `  axpace agent add claude --preset claude --cwd ~/work/game   # Claude Code
-  axpace agent add codex --preset codex --cwd ~/work/game     # Codex
-  axpace agent add my-agent --kind local-acp --cmd "opencode acp" --allow read,search
-  axpace agent add alpha                                      # 테스트용 echo`,
+		Example: `  axpace agent add claude --cwd ~/work/game --description "게임 로직과 리뷰"
+  axpace agent add codex --description "테스트와 리팩토링"
+  axpace agent add alpha --kind echo                          # 테스트용 echo`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnv()
@@ -42,30 +37,10 @@ func newAgentAddCmd() *cobra.Command {
 			if err := config.ValidateName(a.Name); err != nil {
 				return err
 			}
-			if preset != "" {
-				p, ok := config.Presets[preset]
-				if !ok {
-					return fmt.Errorf("알 수 없는 프리셋 %q (claude, codex)", preset)
-				}
-				a.Kind = config.KindLocalACP
-				if a.Cmd == "" {
-					var found bool
-					a.Cmd, found = presetCmd(p, exec.LookPath)
-					if !found {
-						fmt.Fprintf(out, "주의: %s가 설치되어 있지 않습니다. 설치: %s\n", p.Bin, p.Install)
-					}
-				}
-				if a.Description == "" {
-					a.Description = p.Description
-				}
-			}
 			if err := config.ValidateKind(a.Kind); err != nil {
 				return err
 			}
-			if a.Kind == config.KindLocalACP {
-				if a.Cmd == "" {
-					return fmt.Errorf("local-acp에는 --cmd 또는 --preset이 필요합니다")
-				}
+			if a.Kind == config.KindLocal {
 				if a.Cwd == "" {
 					a.Cwd = "."
 				}
@@ -84,19 +59,16 @@ func newAgentAddCmd() *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(out, "등록했습니다: %s (%s)\n", a.Name, a.Kind)
-			if a.Kind == config.KindLocalACP {
-				fmt.Fprintf(out, "  명령: %s\n  작업 폴더: %s\n", a.Cmd, a.Cwd)
+			if a.Kind == config.KindLocal {
+				fmt.Fprintf(out, "  작업 폴더: %s\n", a.Cwd)
+				fmt.Fprintf(out, "  일감 받기: axpace work watch --agent %s --claim\n", a.Name)
 			}
 			return e.reloadHub(cmd.Context(), out)
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&a.Kind, "kind", config.KindEcho, "에이전트 종류: echo, local-acp")
-	f.StringVar(&preset, "preset", "", "미리 준비된 로컬 에이전트: claude (Claude Code), codex (Codex)")
-	f.StringVar(&a.Cmd, "cmd", "", "local-acp: ACP 어댑터 실행 명령 (예: claude-agent-acp)")
-	f.StringVar(&a.Cwd, "cwd", "", "local-acp: 에이전트가 일할 폴더 (기본: 현재 폴더)")
-	f.StringSliceVar(&a.Allow, "allow", nil, "local-acp: 묻지 않고 허용할 도구 종류 (read, search, edit, execute, fetch, ...)")
-	f.StringSliceVar(&a.Deny, "deny", nil, "local-acp: 묻지 않고 거절할 도구 종류")
+	f.StringVar(&a.Kind, "kind", config.KindLocal, "에이전트 종류: local (기본, 메일함), echo (테스트용)")
+	f.StringVar(&a.Cwd, "cwd", "", "local: 에이전트가 일하는 폴더 (기본: 현재 폴더)")
 	f.StringVar(&a.Description, "description", "", "Agent Card에 넣을 설명 (다른 에이전트가 보고 고름)")
 	return cmd
 }
@@ -120,7 +92,7 @@ func newAgentListCmd() *cobra.Command {
 				isLive[r.Name] = true
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "이름\t종류\t상태\t설명")
+			fmt.Fprintln(w, "이름\t종류\t상태\t폴더\t설명")
 			for _, a := range e.cfg.Agents {
 				state := "중지됨"
 				if isLive[a.Name] {
@@ -131,7 +103,7 @@ func newAgentListCmd() *cobra.Command {
 				if a.Publish != nil {
 					state += ", 공개 (" + orDefault(a.Publish.Approval.Default, "manual") + ")"
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", a.Name, a.Kind, state, a.Description)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", a.Name, a.Kind, state, orDash(a.Cwd), a.Description)
 			}
 			return w.Flush()
 		},

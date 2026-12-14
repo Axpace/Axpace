@@ -46,7 +46,7 @@ func startNetHubWith(t *testing.T, more func(*hub.Options), public bool, agents 
 	t.Helper()
 	dir := t.TempDir()
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
-	n := &netHub{sock: filepath.Join(dir, "axpace.sock"), db: newDB(t), key: key, dir: dir}
+	n := &netHub{sock: tempSock(t), db: newDB(t), key: key, dir: dir}
 	var pubLn net.Listener
 	pub := config.Public{}
 	if public {

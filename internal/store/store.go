@@ -1,6 +1,5 @@
 // Package store keeps the hub's state in one SQLite file (~/.axpace/axpace.db):
-// A2A tasks of every agent and the ACP sessions of local agents, so that both
-// survive a hub restart.
+// A2A tasks of every agent, peer catalog, approvals, proposals and ledger entries.
 package store
 
 import (
@@ -15,7 +14,6 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv/taskstore"
-	"github.com/a2aproject/a2a-go/v2/integrations/executor/a2aacp"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
@@ -32,13 +30,6 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS tasks_agent_updated ON tasks(agent, updated_at DESC);
 CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state);
-CREATE TABLE IF NOT EXISTS sessions (
-	agent      TEXT NOT NULL,
-	context_id TEXT NOT NULL,
-	session_id TEXT NOT NULL,
-	agent_key  TEXT NOT NULL,
-	PRIMARY KEY (agent, context_id)
-);
 `
 
 // DB is the hub's database.
@@ -71,9 +62,6 @@ func (d *DB) Close() error { return d.db.Close() }
 
 // Tasks returns the task store of one agent.
 func (d *DB) Tasks(agent string) taskstore.Store { return &tasks{d: d, agent: agent} }
-
-// Sessions returns the ACP session store of one agent.
-func (d *DB) Sessions(agent string) a2aacp.SessionStore { return &sessions{d: d, agent: agent} }
 
 // AgentTask is a task with the agent that runs it.
 type AgentTask struct {
@@ -363,31 +351,4 @@ func (s *tasks) List(ctx context.Context, req *a2a.ListTasksRequest) (*a2a.ListT
 		next = base64.URLEncoding.EncodeToString([]byte(strconv.Itoa(offset + pageSize)))
 	}
 	return &a2a.ListTasksResponse{Tasks: out, TotalSize: total, PageSize: pageSize, NextPageToken: next}, nil
-}
-
-// --- a2aacp.SessionStore ---
-
-type sessions struct {
-	d     *DB
-	agent string
-}
-
-var _ a2aacp.SessionStore = (*sessions)(nil)
-
-func (s *sessions) Get(ctx context.Context, contextID string) (a2aacp.Session, bool, error) {
-	var sess a2aacp.Session
-	err := s.d.db.QueryRowContext(ctx, `SELECT session_id, agent_key FROM sessions WHERE agent = ? AND context_id = ?`,
-		s.agent, contextID).Scan(&sess.ID, &sess.AgentKey)
-	if errors.Is(err, sql.ErrNoRows) {
-		return sess, false, nil
-	}
-	return sess, err == nil, err
-}
-
-func (s *sessions) Put(ctx context.Context, contextID string, sess a2aacp.Session) error {
-	_, err := s.d.db.ExecContext(ctx,
-		`INSERT INTO sessions (agent, context_id, session_id, agent_key) VALUES (?, ?, ?, ?)
-		 ON CONFLICT(agent, context_id) DO UPDATE SET session_id = excluded.session_id, agent_key = excluded.agent_key`,
-		s.agent, contextID, sess.ID, sess.AgentKey)
-	return err
 }
