@@ -49,7 +49,7 @@ func newInitCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "초기화했습니다: %s\n", home)
 			fmt.Fprintf(out, "허브 ID: %s\n", identity.HubIDOf(priv))
-			fmt.Fprintln(out, "다음: axpace agent add claude --preset claude, axpace agent add codex --preset codex, 그리고 axpace serve")
+			fmt.Fprintln(out, "다음: axpace agent add claude, axpace agent add codex, 그리고 axpace serve -d")
 			return nil
 		},
 	}
@@ -171,11 +171,6 @@ func newServeCmd() *cobra.Command {
 				closeListeners()
 				return err
 			}
-			bin, err := os.Executable()
-			if err != nil {
-				closeListeners()
-				return err
-			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			// The terminal closing (SIGHUP) doesn't stop a hub started with -d; it has no terminal.
@@ -185,9 +180,8 @@ func newServeCmd() *cobra.Command {
 				Directory:  e.cfg.Directory,
 				Socket:     e.socket, HubID: hubID,
 				MaxHops: e.cfg.MaxHops, Agents: e.cfg.Agents,
-				DB: db, AxpaceBin: bin, LogDir: filepath.Join(e.home, config.LogDir),
-				Logger: logger,
-				Key:    priv, Public: e.cfg.Public,
+				DB: db, Logger: logger,
+				Key: priv, Public: e.cfg.Public,
 				WorkDir: filepath.Join(e.home, config.WorkDir), FilesDir: filepath.Join(e.home, config.FilesDir),
 			})
 			if err != nil {
@@ -217,10 +211,10 @@ func newServeCmd() *cobra.Command {
 				if a.Publish != nil {
 					pub = "  [공개]"
 				}
-				fmt.Fprintf(out, "  %-16s %-10s %s%s\n", a.Name, a.Kind, a.Cmd, pub)
+				fmt.Fprintf(out, "  %-16s %-8s %s%s\n", a.Name, a.Kind, a.Cwd, pub)
 			}
 			if len(e.cfg.Agents) == 0 {
-				fmt.Fprintln(out, "  (등록된 에이전트 없음: axpace agent add claude --preset claude)")
+				fmt.Fprintln(out, "  (등록된 에이전트 없음: axpace agent add claude)")
 			}
 
 			// If one listener fails, stop all.

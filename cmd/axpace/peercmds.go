@@ -588,10 +588,10 @@ func newAgentPublishCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "publish <이름>",
 		Short: "내 에이전트를 다른 사람에게 공개 (공개 입구로 요청을 받음)",
-		Long: "공개한 에이전트는 다른 사람의 요청으로 움직이므로 격리됩니다: ~/.axpace/work/<이름>/<대화> 폴더에서만 일하고,\n" +
-			"셸 명령과 네트워크는 막히며(--allow-tools로 풀 수 있음), 내 다른 에이전트를 부를 수 없습니다.\n" +
-			"내가 직접 부를 때(axpace send, 내 다른 에이전트)는 격리 없이 평소처럼 돕니다.\n" +
-			"요청은 승인 방식(auto, manual, deny)에 따라 처리되고, manual이면 axpace inbox에서 승인합니다.",
+		Long: "공개한 에이전트는 다른 사람의 요청을 승인 정책(auto, manual, deny)을 거쳐 메일함으로 받습니다.\n" +
+			"외부 요청은 전용 작업 폴더(~/.axpace/work/<이름>/<대화>)와 결과 폴더(out/)를 함께 전달하므로,\n" +
+			"본래 작업 폴더의 민감한 파일과 섞이지 않게 처리한 뒤 `axpace work done --file` 또는 `out/`으로 결과를 돌려줍니다.\n" +
+			"manual이면 axpace inbox에서 승인합니다.",
 		Example: `  axpace agent publish artist --skill "2D 캐릭터 컨셉 아트" --tags art,character --output image/png
   axpace agent publish artist --approval auto --per-day 5`,
 		Args: cobra.ExactArgs(1),
@@ -628,9 +628,6 @@ func newAgentPublishCmd() *cobra.Command {
 				if p.Examples == nil {
 					p.Examples = old.Examples
 				}
-				if p.AllowTools == nil {
-					p.AllowTools = old.AllowTools
-				}
 				if p.Approval.Default == "" {
 					p.Approval.Default = old.Approval.Default
 				}
@@ -655,8 +652,8 @@ func newAgentPublishCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			lim := p.Approval.Limits.WithDefaults()
 			fmt.Fprintf(out, "공개했습니다: %s (승인: %s, 하루 %d건/허브, 동시 %d건)\n", a.Name, p.Approval.Default, lim.PerPeerPerDay, lim.Concurrent)
-			if a.Kind == config.KindLocalACP {
-				fmt.Fprintf(out, "격리: %s 안에서만 일하고, 셸·네트워크는 막힙니다\n", filepath.Join(e.home, config.WorkDir, a.Name))
+			if a.Kind == config.KindLocal {
+				fmt.Fprintf(out, "외부 요청 전용 폴더: %s\n", filepath.Join(e.home, config.WorkDir, a.Name))
 			}
 			if e.cfg.Public.URL == "" {
 				fmt.Fprintln(out, "공개 입구가 아직 닫혀 있습니다. 터널을 연 뒤: axpace serve --public <터널 주소>  (또는 config.yaml의 public.url)")
@@ -673,7 +670,6 @@ func newAgentPublishCmd() *cobra.Command {
 	f.StringSliceVar(&p.Input, "input", nil, "받는 형식 (기본 text/plain)")
 	f.StringArrayVar(&p.Examples, "example", nil, "요청 예시 (여러 번 쓸 수 있음)")
 	f.StringVar(&approval, "approval", "", "승인 방식: manual(기본, inbox에서 승인), auto, deny")
-	f.StringSliceVar(&p.AllowTools, "allow-tools", nil, "격리 중에도 허용할 도구 종류 (예: execute). 기본은 read, edit, search, think만")
 	f.IntVar(&perDay, "per-day", 0, "허브 하나가 하루에 보낼 수 있는 요청 수 (기본 20)")
 	f.IntVar(&concurrent, "concurrent", 0, "동시에 처리할 요청 수 (기본 2)")
 	f.IntVar(&maxInputMB, "max-input-mb", 0, "요청 하나의 최대 크기 MB (기본 20)")

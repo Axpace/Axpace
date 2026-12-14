@@ -8,7 +8,6 @@ import (
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv/taskstore"
-	"github.com/a2aproject/a2a-go/v2/integrations/executor/a2aacp"
 
 	"github.com/axpace/axpace/internal/store"
 )
@@ -43,9 +42,6 @@ func TestTasksSurviveReopen(t *testing.T) {
 	if _, err := db.Tasks("beta").Get(ctx, "t1"); !errors.Is(err, a2a.ErrTaskNotFound) {
 		t.Fatalf("other agent sees task: %v", err)
 	}
-	if err := db.Sessions("alpha").Put(ctx, "c1", a2aacp.Session{ID: "s1"}); err != nil {
-		t.Fatal(err)
-	}
 	db.Close()
 
 	db, err = store.Open(path)
@@ -59,13 +55,6 @@ func TestTasksSurviveReopen(t *testing.T) {
 	}
 	if got.Version != 2 || got.Task.Status.State != a2a.TaskStateCompleted || len(got.Task.History) != 1 {
 		t.Fatalf("reopened task = %+v", got)
-	}
-	sess, ok, err := db.Sessions("alpha").Get(ctx, "c1")
-	if err != nil || !ok || sess.ID != "s1" {
-		t.Fatalf("session = %+v %v %v", sess, ok, err)
-	}
-	if _, ok, _ := db.Sessions("beta").Get(ctx, "c1"); ok {
-		t.Fatal("session leaked to another agent")
 	}
 }
 

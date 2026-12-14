@@ -1,64 +1,69 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/hub"
+	"github.com/axpace/axpace/internal/mcpserver"
 	"github.com/axpace/axpace/internal/store"
 )
 
-// The test binary doubles as the fake ACP agent and as `axpace mcp`, which the hub starts for agents.
-func TestMain(m *testing.M) {
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "fake-acp":
-			runFakeACP()
-			return
-		case "mcp":
-			if err := newRoot().Execute(); err != nil {
-				os.Exit(1)
-			}
-			os.Exit(0)
-		}
+// tempSock returns a short Unix socket path that stays under macOS's 104-byte sun_path limit.
+func tempSock(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "axp-")
+	if err != nil {
+		dir = t.TempDir()
+	} else {
+		t.Cleanup(func() { os.RemoveAll(dir) })
 	}
-	os.Exit(m.Run())
+	return filepath.Join(dir, "s.sock")
 }
 
-func startLocalHub(t *testing.T, names ...string) (sock string, db *store.DB) {
+func startLocalHub(t *testing.T, names ...string) (sock, home string, db *store.DB) {
 	t.Helper()
-	dir := t.TempDir()
-	sock = filepath.Join(dir, "axpace.sock")
+	home = t.TempDir()
+	sock = tempSock(t)
 	var err error
-	db, err = store.Open(filepath.Join(dir, "axpace.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin, err := os.Executable()
+	db, err = store.Open(filepath.Join(home, "axpace.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var agents []config.Agent
 	for _, n := range names {
+		cwd := filepath.Join(home, "work-"+n)
+		if err := os.MkdirAll(cwd, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		agents = append(agents, config.Agent{
-			Name: n, Kind: config.KindLocalACP, Description: "fake " + n,
-			Cmd: strconv.Quote(bin) + " fake-acp", Cwd: dir,
+			Name: n, Kind: config.KindLocal, Description: "local " + n, Cwd: cwd,
 		})
+	}
+	if err := config.Save(home, &config.Config{Socket: sock, MaxHops: 3, Agents: agents}); err != nil {
+		t.Fatal(err)
 	}
 	ln, err := hub.Listen(sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := hub.New(hub.Options{Socket: sock, HubID: "hub:test", MaxHops: 3, Agents: agents,
-		DB: db, AxpaceBin: bin, LogDir: filepath.Join(dir, "logs")})
+	h, err := hub.New(hub.Options{
+		Socket: sock, HubID: "hub:test", MaxHops: 3, Agents: agents,
+		DB: db, FilesDir: filepath.Join(home, "files"),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +78,7 @@ func startLocalHub(t *testing.T, names ...string) (sock string, db *store.DB) {
 		_ = h.Close(sctx)
 		db.Close()
 	})
-	return sock, db
+	return sock, home, db
 }
 
 func sendTo(t *testing.T, sock, to string, msg *a2a.Message) *a2a.Task {
@@ -98,12 +103,112 @@ func sendTo(t *testing.T, sock, to string, msg *a2a.Message) *a2a.Task {
 
 func text(s string) *a2a.Message { return a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(s)) }
 
-// Step 3 completion criterion: a local agent hands work to another local agent through the
-// hub's MCP tools and gets the result back (Claude Code → Codex, played by fake ACP agents).
+func watchAndClaim(ctx context.Context, sock, agent string) (executor.WorkItem, error) {
+	q := url.Values{"agent": {agent}, "status": {executor.WorkPending}, "wait": {"10"}}
+	var items []executor.WorkItem
+	if err := hub.Admin(ctx, sock, "/axpace/api/work?"+q.Encode(), &items); err != nil {
+		return executor.WorkItem{}, err
+	}
+	if len(items) == 0 {
+		return executor.WorkItem{}, context.DeadlineExceeded
+	}
+	var claimed executor.WorkItem
+	if err := hub.AdminDo(ctx, sock, http.MethodPost, "/axpace/api/work/"+items[0].TaskID+"/claim", nil, &claimed); err != nil {
+		return executor.WorkItem{}, err
+	}
+	return claimed, nil
+}
+
+func runCLI(t *testing.T, home, sock string, args ...string) string {
+	t.Helper()
+	t.Setenv("AXPACE_HOME", home)
+	t.Setenv("AXPACE_SOCKET", sock)
+	cmd := newRoot()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	cmd.SetArgs(args)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("axpace %v failed: %v\noutput: %s", args, err, buf.String())
+	}
+	return buf.String()
+}
+
+// A local agent pulls work via `axpace work`, delegates to another local agent via MCP (and CLI),
+// and returns the combined result with parentTask and hops preserved.
 func TestLocalAgentDelegatesThroughMCP(t *testing.T) {
-	sock, db := startLocalHub(t, "claude", "codex")
+	sock, _, db := startLocalHub(t, "claude", "codex")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// Connect an in-memory MCP client for claude (same tools as `axpace mcp --as claude`).
+	ct, st := mcp.NewInMemoryTransports()
+	srv := mcpserver.New(&mcpserver.Server{Socket: sock, Agent: "claude"})
+	go func() { _ = srv.Run(ctx, st) }()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test-claude", Version: "0"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	// Codex worker watches its mailbox, claims the task, and reports completion.
+	codexDone := make(chan error, 1)
+	go func() {
+		item, err := watchAndClaim(ctx, sock, "codex")
+		if err != nil {
+			codexDone <- err
+			return
+		}
+		codexDone <- hub.AdminDo(ctx, sock, http.MethodPost, "/axpace/api/work/"+item.TaskID+"/done",
+			hub.WorkDoneRequest{Text: "[codex] " + item.Text}, nil)
+	}()
+
+	// Claude worker uses MCP tools: watch_work(claim=true) → send_message(codex) → complete_work.
+	claudeDone := make(chan error, 1)
+	go func() {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "watch_work",
+			Arguments: map[string]any{"wait_seconds": 10, "claim": true},
+		})
+		if err != nil {
+			claudeDone <- err
+			return
+		}
+		var watched struct {
+			Item *executor.WorkItem `json:"item"`
+		}
+		if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &watched); err != nil || watched.Item == nil {
+			claudeDone <- err
+			return
+		}
+		body := strings.TrimPrefix(watched.Item.Text, "@codex ")
+		sres, err := cs.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "send_message",
+			Arguments: map[string]any{"to": "codex", "text": body, "wait_seconds": 10},
+		})
+		if err != nil {
+			claudeDone <- err
+			return
+		}
+		var sub mcpserver.TaskOut
+		if err := json.Unmarshal([]byte(sres.Content[0].(*mcp.TextContent).Text), &sub); err != nil {
+			claudeDone <- err
+			return
+		}
+		_, err = cs.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "complete_work",
+			Arguments: map[string]any{"task_id": watched.Item.TaskID, "text": "[claude] codex의 답: " + sub.Result},
+		})
+		claudeDone <- err
+	}()
 
 	task := sendTo(t, sock, "claude", text("@codex 테스트 돌려줘"))
+	if err := <-codexDone; err != nil {
+		t.Fatalf("codex worker: %v", err)
+	}
+	if err := <-claudeDone; err != nil {
+		t.Fatalf("claude worker: %v", err)
+	}
 	if task.Status.State != a2a.TaskStateCompleted {
 		t.Fatalf("state = %s: %s %s", task.Status.State, executor.ResultText(task), executor.TextOf(task.Status.Message))
 	}
@@ -112,7 +217,7 @@ func TestLocalAgentDelegatesThroughMCP(t *testing.T) {
 		t.Fatalf("reply = %q, want %q", got, want)
 	}
 
-	// codex's task is stored with who sent it and which task it was part of.
+	// codex's task records who sent it and which parent task it belonged to.
 	found, err := db.Find(context.Background(), store.Query{Agent: "codex"})
 	if err != nil || len(found) != 1 {
 		t.Fatalf("codex tasks = %v, %v", found, err)
@@ -129,11 +234,28 @@ func TestLocalAgentDelegatesThroughMCP(t *testing.T) {
 	}
 }
 
-// A permission request waits in the inbox (input-required) until the user replies.
-func TestPermissionWaitsForReply(t *testing.T) {
-	sock, db := startLocalHub(t, "claude")
+// A local agent asks a clarifying question via `work ask`, waits for `reply`, and finishes on the follow-up.
+func TestMailboxAskAndReply(t *testing.T) {
+	sock, _, db := startLocalHub(t, "claude")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
 
-	task := sendTo(t, sock, "claude", text("ask 빌드 폴더 지우기"))
+	// Round 1: claude claims the task and asks a question.
+	askDone := make(chan error, 1)
+	go func() {
+		item, err := watchAndClaim(ctx, sock, "claude")
+		if err != nil {
+			askDone <- err
+			return
+		}
+		askDone <- hub.AdminDo(ctx, sock, http.MethodPost, "/axpace/api/work/"+item.TaskID+"/ask",
+			map[string]string{"question": "어느 브랜치에 적용할까요?"}, nil)
+	}()
+
+	task := sendTo(t, sock, "claude", text("배포 스크립트 고쳐줘"))
+	if err := <-askDone; err != nil {
+		t.Fatalf("ask worker: %v", err)
+	}
 	if task.Status.State != a2a.TaskStateInputRequired {
 		t.Fatalf("state = %s, want input-required", task.Status.State)
 	}
@@ -142,12 +264,68 @@ func TestPermissionWaitsForReply(t *testing.T) {
 		t.Fatalf("inbox = %v, %v", inbox, err)
 	}
 
-	reply := a2a.NewMessageForTask(a2a.MessageRoleUser, task, a2a.NewTextPart("once"))
+	// Round 2: claude receives the follow-up answer in its mailbox and completes the task.
+	followDone := make(chan error, 1)
+	go func() {
+		item, err := watchAndClaim(ctx, sock, "claude")
+		if err != nil {
+			followDone <- err
+			return
+		}
+		if !item.FollowUp || item.TaskID != string(task.ID) {
+			t.Errorf("follow-up item = %+v", item)
+		}
+		followDone <- hub.AdminDo(ctx, sock, http.MethodPost, "/axpace/api/work/"+item.TaskID+"/done",
+			hub.WorkDoneRequest{Text: "[claude] 반영 완료: " + item.Text}, nil)
+	}()
+
+	reply := a2a.NewMessageForTask(a2a.MessageRoleUser, task, a2a.NewTextPart("main"))
 	done := sendTo(t, sock, "claude", reply)
+	if err := <-followDone; err != nil {
+		t.Fatalf("follow-up worker: %v", err)
+	}
 	if done.Status.State != a2a.TaskStateCompleted {
 		t.Fatalf("after reply: %s %s", done.Status.State, executor.TextOf(done.Status.Message))
 	}
-	if got := executor.ResultText(done); got != "[claude] 허락받음: 빌드 폴더 지우기" {
+	if got := executor.ResultText(done); got != "[claude] 반영 완료: main" {
 		t.Fatalf("reply = %q", got)
+	}
+}
+
+// `axpace work watch --claim` and `axpace work done` auto-detect the agent from the working directory.
+func TestWorkCLIAutoDetectsAgentByCwd(t *testing.T) {
+	sock, home, _ := startLocalHub(t, "claude", "codex")
+	codexDir := filepath.Join(home, "work-codex")
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(codexDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	// Send async task to codex so it sits pending in codex's mailbox.
+	sendOut := runCLI(t, home, sock, "send", "codex", "린트 검사해줘", "--async")
+	if !strings.Contains(sendOut, "task ") {
+		t.Fatalf("send output = %q", sendOut)
+	}
+
+	// Running `axpace work watch --claim --json` inside codexDir auto-selects codex.
+	watchOut := runCLI(t, home, sock, "work", "watch", "--claim", "--timeout", "5s", "--json")
+	var item executor.WorkItem
+	if err := json.Unmarshal([]byte(watchOut), &item); err != nil {
+		t.Fatalf("parse watch json: %v\n%s", err, watchOut)
+	}
+	if item.Agent != "codex" || item.Status != executor.WorkClaimed || item.Text != "린트 검사해줘" {
+		t.Fatalf("watched item = %+v", item)
+	}
+
+	// Complete the task via CLI.
+	runCLI(t, home, sock, "work", "done", item.TaskID, "린트 문제 없음")
+
+	getOut := runCLI(t, home, sock, "task", "get", item.TaskID)
+	if !strings.Contains(getOut, "completed") || !strings.Contains(getOut, "린트 문제 없음") {
+		t.Fatalf("task get output = %q", getOut)
 	}
 }

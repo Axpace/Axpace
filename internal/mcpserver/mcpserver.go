@@ -1,6 +1,5 @@
-// Package mcpserver is the Axpace MCP server the hub adds to every local agent session
-// (`axpace mcp --as <agent>`). Its tools let the agent find the user's other agents,
-// hand them work through the hub and follow up on it.
+// Package mcpserver is the Axpace MCP server (`axpace mcp --as <agent>`). Its tools let a local
+// agent hand work to other agents and pull/complete incoming work from its own mailbox.
 package mcpserver
 
 import (
@@ -10,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -41,10 +41,10 @@ type Server struct {
 func New(s *Server) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "axpace", Version: Version}, &mcp.ServerOptions{
 		Instructions: "Axpace connects you with the user's other AI agents (for example Claude Code and Codex) and with agents " +
-			"other people published (for example an art expert's agent). Use list_agents for the user's own agents and send_message " +
-			"to hand them work. To get help from other people's agents, call find_agents, judge which candidates fit the task best, " +
-			"and call propose_recipients with them in your order of preference: the user picks one and confirms before anything is sent. " +
-			"Use get_task to check on running work and reply when an agent asks a question (state input-required).",
+			"other people published (for example an art expert's agent). To hand out work: use list_agents and send_message for the user's own agents, " +
+			"or find_agents and propose_recipients for other people's agents (the user confirms before anything is sent), then get_task and reply. " +
+			"To handle work sent to you: use list_work or watch_work (with claim=true) to receive tasks in your mailbox, process them in your " +
+			"working directory, and call complete_work, ask_question, or fail_work.",
 	})
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_agents",
@@ -84,6 +84,32 @@ func New(s *Server) *mcp.Server {
 		Name:        "cancel_task",
 		Description: "Cancel a task you sent that is no longer needed.",
 	}, s.cancelTask)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "list_work",
+		Description: "List incoming tasks waiting in or claimed from your own mailbox.",
+	}, s.listWork)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "watch_work",
+		Description: "Wait for a new incoming task in your mailbox (up to wait_seconds, default 60). " +
+			"Set claim=true to immediately mark the received task as working.",
+	}, s.watchWork)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "claim_work",
+		Description: "Claim a pending task from your mailbox and mark it as working.",
+	}, s.claimWork)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "complete_work",
+		Description: "Finish a task from your mailbox and return the result text (and optional file paths) to the sender. " +
+			"For external requests (remote=true), keep work inside workDir and return files via outDir or files.",
+	}, s.completeWork)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "ask_question",
+		Description: "Ask the sender a clarifying question for a task in your mailbox (transitions to input-required).",
+	}, s.askQuestion)
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "fail_work",
+		Description: "Report that a task from your mailbox could not be completed, with a reason.",
+	}, s.failWork)
 	return srv
 }
 
@@ -150,6 +176,49 @@ type replyIn struct {
 
 type cancelIn struct {
 	TaskID string `json:"task_id"`
+}
+
+type listWorkIn struct {
+	Status string `json:"status,omitempty" jsonschema:"filter by status: pending, claimed, or all (default all)"`
+}
+
+type listWorkOut struct {
+	Items []executor.WorkItem `json:"items"`
+}
+
+type watchWorkIn struct {
+	WaitSeconds *int `json:"wait_seconds,omitempty" jsonschema:"how long to wait for a pending task (default 60)"`
+	Claim       bool `json:"claim,omitempty" jsonschema:"immediately claim the task when one arrives"`
+}
+
+type watchWorkOut struct {
+	Item *executor.WorkItem `json:"item,omitempty"`
+	Note string             `json:"note,omitempty"`
+}
+
+type claimWorkIn struct {
+	TaskID string `json:"task_id"`
+}
+
+type completeWorkIn struct {
+	TaskID string   `json:"task_id"`
+	Text   string   `json:"text" jsonschema:"the result text to return to the sender"`
+	Files  []string `json:"files,omitempty" jsonschema:"optional file paths to attach to the result"`
+}
+
+type askQuestionIn struct {
+	TaskID   string `json:"task_id"`
+	Question string `json:"question" jsonschema:"the clarifying question for the sender"`
+}
+
+type failWorkIn struct {
+	TaskID string `json:"task_id"`
+	Reason string `json:"reason" jsonschema:"why the task failed"`
+}
+
+type workStatusOut struct {
+	TaskID string `json:"task_id"`
+	State  string `json:"state"`
 }
 
 // TaskOut is what the tools report about a task.
@@ -346,6 +415,115 @@ func (s *Server) cancelTask(ctx context.Context, _ *mcp.CallToolRequest, in canc
 		return nil, TaskOut{}, err
 	}
 	return nil, describe(ti.Agent, t), nil
+}
+
+func (s *Server) listWork(ctx context.Context, _ *mcp.CallToolRequest, in listWorkIn) (*mcp.CallToolResult, listWorkOut, error) {
+	q := url.Values{"agent": {s.Agent}}
+	if in.Status != "" {
+		q.Set("status", in.Status)
+	}
+	var items []executor.WorkItem
+	if err := hub.Admin(ctx, s.Socket, "/axpace/api/work?"+q.Encode(), &items); err != nil {
+		return nil, listWorkOut{}, hubErr(err)
+	}
+	if items == nil {
+		items = []executor.WorkItem{}
+	}
+	return nil, listWorkOut{Items: items}, nil
+}
+
+func (s *Server) watchWork(ctx context.Context, _ *mcp.CallToolRequest, in watchWorkIn) (*mcp.CallToolResult, watchWorkOut, error) {
+	wait := 60 * time.Second
+	if in.WaitSeconds != nil {
+		wait = time.Duration(max(*in.WaitSeconds, 0)) * time.Second
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		sec := 25
+		rem := time.Until(deadline)
+		if wait == 0 {
+			sec = 0
+		} else if rem <= 0 {
+			return nil, watchWorkOut{Note: "No pending work arrived within the wait window."}, nil
+		} else if int(rem.Seconds()) < sec {
+			sec = max(int(rem.Seconds()), 1)
+		}
+		q := url.Values{
+			"agent":  {s.Agent},
+			"status": {executor.WorkPending},
+			"wait":   {strconv.Itoa(sec)},
+		}
+		var items []executor.WorkItem
+		if err := hub.Admin(ctx, s.Socket, "/axpace/api/work?"+q.Encode(), &items); err != nil {
+			return nil, watchWorkOut{}, hubErr(err)
+		}
+		if len(items) > 0 {
+			item := items[0]
+			if in.Claim {
+				var claimed executor.WorkItem
+				if err := hub.AdminDo(ctx, s.Socket, http.MethodPost, "/axpace/api/work/"+url.PathEscape(item.TaskID)+"/claim", nil, &claimed); err != nil {
+					return nil, watchWorkOut{}, hubErr(err)
+				}
+				item = claimed
+			}
+			return nil, watchWorkOut{Item: &item}, nil
+		}
+		if wait == 0 || ctx.Err() != nil {
+			return nil, watchWorkOut{Note: "No pending work right now."}, nil
+		}
+	}
+}
+
+func (s *Server) claimWork(ctx context.Context, _ *mcp.CallToolRequest, in claimWorkIn) (*mcp.CallToolResult, executor.WorkItem, error) {
+	if in.TaskID == "" {
+		return nil, executor.WorkItem{}, errors.New("task_id가 필요합니다 (task_id is required)")
+	}
+	var item executor.WorkItem
+	if err := hub.AdminDo(ctx, s.Socket, http.MethodPost, "/axpace/api/work/"+url.PathEscape(in.TaskID)+"/claim", nil, &item); err != nil {
+		return nil, executor.WorkItem{}, hubErr(err)
+	}
+	return nil, item, nil
+}
+
+func (s *Server) completeWork(ctx context.Context, _ *mcp.CallToolRequest, in completeWorkIn) (*mcp.CallToolResult, workStatusOut, error) {
+	if in.TaskID == "" {
+		return nil, workStatusOut{}, errors.New("task_id가 필요합니다 (task_id is required)")
+	}
+	absFiles := make([]string, 0, len(in.Files))
+	for _, f := range in.Files {
+		abs, err := filepath.Abs(f)
+		if err != nil {
+			return nil, workStatusOut{}, err
+		}
+		absFiles = append(absFiles, abs)
+	}
+	req := hub.WorkDoneRequest{Text: in.Text, Files: absFiles}
+	if err := hub.AdminDo(ctx, s.Socket, http.MethodPost, "/axpace/api/work/"+url.PathEscape(in.TaskID)+"/done", req, nil); err != nil {
+		return nil, workStatusOut{}, hubErr(err)
+	}
+	return nil, workStatusOut{TaskID: in.TaskID, State: "completed"}, nil
+}
+
+func (s *Server) askQuestion(ctx context.Context, _ *mcp.CallToolRequest, in askQuestionIn) (*mcp.CallToolResult, workStatusOut, error) {
+	if in.TaskID == "" || in.Question == "" {
+		return nil, workStatusOut{}, errors.New("task_id와 question이 필요합니다 (task_id and question are required)")
+	}
+	body := map[string]string{"question": in.Question}
+	if err := hub.AdminDo(ctx, s.Socket, http.MethodPost, "/axpace/api/work/"+url.PathEscape(in.TaskID)+"/ask", body, nil); err != nil {
+		return nil, workStatusOut{}, hubErr(err)
+	}
+	return nil, workStatusOut{TaskID: in.TaskID, State: "input-required"}, nil
+}
+
+func (s *Server) failWork(ctx context.Context, _ *mcp.CallToolRequest, in failWorkIn) (*mcp.CallToolResult, workStatusOut, error) {
+	if in.TaskID == "" {
+		return nil, workStatusOut{}, errors.New("task_id가 필요합니다 (task_id is required)")
+	}
+	body := map[string]string{"error": in.Reason}
+	if err := hub.AdminDo(ctx, s.Socket, http.MethodPost, "/axpace/api/work/"+url.PathEscape(in.TaskID)+"/fail", body, nil); err != nil {
+		return nil, workStatusOut{}, hubErr(err)
+	}
+	return nil, workStatusOut{TaskID: in.TaskID, State: "failed"}, nil
 }
 
 // --- helpers ---

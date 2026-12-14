@@ -1,6 +1,6 @@
 # Axpace 설계 문서 (v3)
 
-> 상태: 4단계 구현 + 중앙 디렉터리(6단계에서 앞당김) 반영 · 작성일 2026-12-11 · 갱신 2026-12-10
+> 상태: 4단계 + 중앙 디렉터리 + 로컬 메일함 전환(ACP 제거) 반영 · 작성일 2026-12-11 · 갱신 2026-12-14
 >
 > 기준 버전: A2A 프로토콜 **v1.0**, [a2aproject/a2a-go](https://github.com/a2aproject/a2a-go) **v2.9.0** (`github.com/a2aproject/a2a-go/v2`, Go 1.26 이상)
 
@@ -46,7 +46,7 @@ SDK 구조와 설계에서 쓰는 부분은 다음과 같다.
 
 - **서버**: `AgentExecutor` → `a2asrv.NewHandler` → JSON-RPC/REST 핸들러. 에이전트마다 `NewHandler`와 태스크 저장소를 따로 두고 `/a/{name}` 경로에 붙여 한 서버에서 여러 에이전트를 호스팅한다.
 - **클라이언트**: 카드 resolve → `a2aclient.NewFromCard` → `SendMessage`/`SendStreamingMessage`. 인증은 `AuthInterceptor`와 `oauth.Manager`.
-- **ACP 연동**: `integrations/executor/a2aacp`가 ACP를 말하는 에이전트 프로세스(`claude-agent-acp`, `codex-acp`)를 `AgentExecutor`로 감싼다. 권한 요청은 `input-required` 질문으로 바뀌고, 세션에 MCP 서버를 주입할 수 있다.
+- **로컬 메일함 실행기 (`Mailbox`)**: ACP 어댑터 프로세스를 따로 띄우지 않고, 요청이 오면 에이전트 전용 메일함 큐에 넣는다. 작업 디렉터리에서 실행 중인 에이전트(Claude Code, Codex 등)가 `axpace work watch --claim` CLI(스킬) 또는 `axpace mcp --as <이름>` MCP 도구로 일감을 꺼내 현재 세션에서 처리하고 `done`/`ask`/`fail`을 반납한다.
 
 ## 3. 전체 구조
 
@@ -106,10 +106,11 @@ CLI에서 직접 요청할 때도 같다. `axpace find "캐릭터 컨셉 아트 
 
 | kind | 예 | 연결 방식 | Executor |
 |---|---|---|---|
-| `local-acp` | Claude Code, Codex | 허브가 ACP 어댑터 프로세스를 실행하고 stdio로 통신 | `a2aacp.NewExecutor` |
-| `remote-a2a` | 피어 에이전트, A2A 엔드포인트가 있는 원격 에이전트 | 허브가 A2A 클라이언트로 호출 | `ProxyExecutor` (자체 구현) |
-| `remote-bridge` | A2A가 없는 원격 개인 에이전트 | 원격 에이전트가 MCP 커넥터로 허브에 붙어 요청을 가져가고 응답 | `MailboxExecutor` (자체 구현) |
-| `human` | `me`, 또는 사람이 직접 처리하는 공개 에이전트 | 사용자가 CLI로 확인하고 응답 | `MailboxExecutor` |
+| `local` | Claude Code, Codex 등 로컬 세션 | 작업 디렉터리의 에이전트가 `axpace work` CLI 또는 `axpace mcp`로 메일함에서 일감을 받아 처리하고 응답 | `Mailbox` (`internal/executor/mailbox.go`) |
+| `echo` | 테스트용 에코 에이전트 | 인메모리 즉시 응답 / `@대상` 전달 | `Echo` (`internal/executor/echo.go`) |
+| `remote-a2a` | 피어 에이전트, A2A 엔드포인트가 있는 원격 에이전트 | 허브가 A2A 클라이언트로 호출 | `Proxy` (`internal/executor/proxy.go`) |
+| `remote-bridge` | A2A가 없는 원격 개인 에이전트 | 원격 에이전트가 MCP 커넥터로 허브에 붙어 요청을 가져가고 응답 | `Mailbox` (이후 단계) |
+| `human` | `me`, 또는 사람이 직접 처리하는 공개 에이전트 | 사용자가 CLI로 확인하고 응답 | `Mailbox` (이후 단계) |
 
 `human` 종류는 전문가가 에이전트 없이도, 또는 에이전트 결과를 직접 다듬어서 보내고 싶을 때 쓴다. 요청자 입장에서는 똑같은 A2A 에이전트로 보인다.
 
@@ -123,8 +124,8 @@ axpace agent publish concept-artist \
   --output image/png --approval manual
 ```
 
-- 공개하면 허브가 **공개용 카드**를 만든다. URL은 공개 주소로, 인증은 허브 서명 방식(7장)으로 채우고, 내부 정보(로컬 경로, 명령어)는 넣지 않는다.
-- 공개 에이전트의 실행 환경은 다른 사람 요청으로 움직이므로 **샌드박스 작업 디렉터리**(`~/.axpace/work/<agent>/<task>`)에서만 돌고, 셸·네트워크 도구는 기본 거부한다(`a2aacp.ToolRules`).
+- 공개하면 허브가 **공개용 카드**를 만든다. URL은 공개 주소로, 인증은 허브 서명 방식(7장)으로 채우고, 내부 정보(로컬 경로)는 넣지 않는다.
+- 공개 에이전트에 들어온 외부 요청은 승인 게이트를 거친 뒤 메일함에 `remote: true`와 전용 작업 폴더(`~/.axpace/work/<agent>/<context>`, 결과 폴더 `out/`) 정보와 함께 쌓인다. 에이전트가 `out/`에 둔 파일이나 `axpace work done --file`로 넘긴 파일이 결과(Artifact)로 돌아간다.
 
 ### 5.2 저장 위치
 
@@ -151,22 +152,12 @@ axpace agent publish concept-artist \
 
 ### 6.2 내 에이전트끼리
 
-로컬 에이전트는 허브가 ACP 세션에 주입한 **Axpace MCP 서버**로 다른 에이전트를 부른다.
+로컬 에이전트는 작업 디렉터리에서 이미 켜둔 세션 그대로 **`axpace work` CLI**(스킬 기반 워처) 또는 **Axpace MCP 서버(`axpace mcp --as <이름>`)**로 일감을 주고받는다.
 
-| MCP 도구 | 설명 |
-|---|---|
-| `find_agents(query, output?)` | 카탈로그에서 조건에 맞는 후보 카드 (점수 없음) |
-| `propose_recipients(candidates, text, files?, context_id?)` | 추천 순서대로 후보를 올리고 사용자 선택을 기다림. 선택되면 전송하고 task id 반환 |
-| `send_message(to, text, files?, context_id?, wait?)` | 내 에이전트에게 바로 전송. 피어 에이전트가 대상이면 `propose_recipients`와 같은 확인을 거친다 |
-| `get_task(task_id)` | 상태와 결과(Artifact 파일 경로) 조회 |
-| `reply(task_id, text)` | `input-required` 태스크에 답변 |
-| `ask_user(text)` | 사용자 inbox로 질문 |
-
-**구현 상태 (4단계)**: `list_agents`(내 에이전트 목록), `find_agents`, `propose_recipients`, `send_message`, `get_task`, `reply`, `cancel_task`가 있다. `send_message`와 `reply`의 대상이 피어 에이전트면 `propose_recipients`와 같은 확인을 거친다. 사용자가 아직 고르지 않았으면 도구는 `proposal_id`를 돌려주고, 에이전트는 `get_task(proposal_id)`로 다시 기다린다. 피어가 준 파일은 `files`(로컬 경로)로 돌려준다. `ask_user`는 아직 없다.
-
-- 허브는 로컬 에이전트의 ACP 세션마다 `axpace mcp --as <에이전트>`를 stdio MCP 서버로 넣고, 환경 변수로 소켓(`AXPACE_SOCKET`)과 대화 ID(`AXPACE_CONTEXT`)를 준다. 허브는 에이전트가 지금 그 대화에서 어떤 태스크를 하고 있는지 알고 있으므로(`a2aacp` `Turn` 훅), MCP로 들어온 호출의 `parentTask`와 `hops`를 호출한 쪽이 아니라 허브가 채운다.
-- 에이전트가 Axpace 도구 자체를 쓰는 권한 요청(`mcp__axpace__*`)은 허브가 묻지 않고 허용한다. 내 에이전트끼리의 요청은 확인하지 않는다는 4.3의 원칙과 같다. 그 밖의 권한 요청은 `--allow`/`--deny` 규칙(도구 종류: read, edit, execute 등)에 맞으면 자동으로 답하고, 아니면 `input-required`로 inbox에 남는다.
-- `send_message`는 기본 10분까지 결과를 기다리고, 그보다 오래 걸리면 task id를 돌려준다. 받는 에이전트가 질문하면(`input-required`) 보낸 에이전트가 `reply`로 답하거나 사용자에게 넘긴다.
+- **일감 받기 (워처/스킬)**: `axpace work watch --claim`이 롱폴링(`GET /axpace/api/work?status=pending&wait=25`)으로 새 일감을 기다렸다가 들어오면 `working`으로 전환하고 요청 내용·첨부 파일·전용 폴더 정보를 출력한다. 에이전트는 현재 세션 맥락 그대로 처리한 뒤 `axpace work done <id> "<결과>" [--file ...]`(또는 `ask` / `fail`)로 반납한다.
+- **일감 보내기**: `axpace send <에이전트> "<요청>" --as <내 이름>` 또는 MCP 도구(`list_agents`, `find_agents`, `propose_recipients`, `send_message`, `get_task`, `reply`, `cancel_task`)를 쓴다.
+- **MCP 메일함 도구**: `axpace mcp --as <이름>`은 보내기 도구 외에 `list_work`, `watch_work`, `claim_work`, `complete_work`, `ask_question`, `fail_work`도 함께 제공한다.
+- **연쇄 호출 추적**: 에이전트가 일감을 `claim`하면 허브의 `turnTracker`가 활성 작업을 기억하고, 그 사이 들어온 `axpace send --as` / MCP 호출에 `axpace/parentTask`와 `axpace/hops`를 자동으로 채운다.
 
 ### 6.3 받은 요청: inbox와 승인
 
@@ -181,7 +172,8 @@ public:
   anonymous: deny                    # 서명 없는 요청: deny(기본) | manual | auto
 agents:
   - name: concept-artist
-    kind: local-acp
+    kind: local
+    cwd: /Users/kim/work/art
     publish:                         # axpace agent publish가 채움
       skill: 2D 캐릭터 컨셉 아트
       tags: [art, character]
@@ -198,7 +190,6 @@ agents:
           concurrent: 2              # 동시 처리 (기본 2)
           maxInputMB: 20             # 요청 하나 (기본 20)
           pendingHours: 72           # 수동 승인 대기 (기본 72)
-      allowTools: []                 # 격리 중 추가로 허용할 도구 종류 (기본 read, edit, search, think만)
       price: 0                       # 크레딧 (아직 차감 없음)
 ```
 
@@ -277,13 +268,19 @@ axpace token                                  # TCP 입구용 토큰
 axpace whoami                                 # 허브 ID, 공개 URL, 공유 링크
 
 # 내 에이전트
-axpace agent add <name> --kind local-acp --cmd "claude-agent-acp" [--cwd DIR]
-axpace agent add <name> --preset claude|codex [--cwd DIR] [--allow read,search] [--deny execute]
-axpace agent add <name> --kind remote-a2a --url https://...
-axpace agent add <name> --kind human
+axpace agent add <name> [--cwd DIR] [--description "..."]   # 기본 kind: local (메일함)
+axpace agent add <name> --kind echo                         # 테스트용 echo
 axpace agent publish <name> [--skill ...] [--tags ...] [--output ...] [--approval auto|manual|deny] [--per-day N]
 axpace agent unpublish <name>
-axpace agent list | show <name> | rm <name> | login <name>
+axpace agent list | rm <name>
+
+# 로컬 에이전트 일감 처리 (메일함)
+axpace work list [--agent <name>] [--all] [--json]
+axpace work watch [--agent <name>] [--timeout 5m] [--claim] [--json]
+axpace work claim <task-id>
+axpace work done <task-id> "<결과|->" [--file PATH]
+axpace work ask <task-id> "<질문>"
+axpace work fail <task-id> "<사유>"
 
 # 다른 사람의 에이전트
 axpace peer add <허브 URL | 카드 URL>         # 카탈로그에 추가 (서명 확인)
@@ -316,10 +313,10 @@ internal/hub/        서버 조립: 내부/공개 리스너, 테넌트 라우팅
 internal/identity/   허브 키, JWT 발급·검증, 카드 서명, known hubs
 internal/catalog/    peer add 때 카드 받기와 서명 확인 (저장은 store, find는 hub)
 internal/directory/  중앙 디렉터리 서버와 허브용 클라이언트 (hub/directory.go가 등록·검색·자동 추가)
-internal/hub/        (4단계) public.go 공개 입구, gate.go 승인·한도, network.go 카탈로그·확인(proposal) API
-internal/executor/   proxy.go, mailbox.go, acp.go
-internal/mcpserver/  Axpace MCP 도구
-internal/store/      SQLite: taskstore.Store, a2aacp.SessionStore, 로그
+internal/hub/        (4단계) public.go 공개 입구, gate.go 승인·한도, network.go 카탈로그·확인(proposal), mailbox.go 메일함 API
+internal/executor/   proxy.go, mailbox.go, echo.go
+internal/mcpserver/  Axpace MCP 도구 (보내기 + 메일함 처리)
+internal/store/      SQLite: taskstore.Store, 카탈로그, 승인, 확인, 원장
 internal/config/
 ```
 
@@ -362,10 +359,9 @@ internal/config/
 | 2026-12-10 | 중앙 디렉터리 | 사용자 요청으로 6단계에서 앞당김. 디렉터리는 허브 주소와 서명된 카드만 보관하고 요청은 거치지 않는다. 등록은 허브 서명 + 디렉터리가 주소에 직접 접속해 확인. 디렉터리 후보를 고르면 허브 ID를 다시 확인한 뒤 자동으로 카탈로그에 추가. 보내기 전 확인은 그대로 |
 | 2026-12-10 | 결과 받기 | 상대 작업을 주기적으로 물어서 받는다(푸시 웹훅은 이후). 받은 파일은 `~/.axpace/files/<작업>/`에 저장하고 경로를 넘긴다 |
 
+| 2026-12-14 | ACP 제거 및 메일함 전환 | 서드파티 ACP 어댑터(`local-acp`, `a2aacp`)를 제거하고 `local` (`Mailbox`) 실행기로 전환. 작업 디렉터리에서 이미 실행 중인 에이전트가 `axpace work watch --claim` / `done` / `ask` / `fail` CLI(스킬) 또는 `axpace mcp --as <이름>`으로 일감을 직접 받아 처리한다 |
+
 ## 참고
 
 - A2A 프로토콜: https://a2a-protocol.org
 - A2A Go SDK: https://github.com/a2aproject/a2a-go (v2.9.0, 2026-11-17)
-- ACP 실행기: SDK의 `integrations/executor/a2aacp`
-- Agent Client Protocol: https://agentclientprotocol.com
-- Codex ACP 어댑터: https://github.com/zed-industries/codex-acp
