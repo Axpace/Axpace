@@ -118,8 +118,8 @@ func (h *Hub) RegisterDirectory(ctx context.Context) (DirectoryStatus, error) {
 	case !h.PublicEnabled():
 		st.Note = "공개 입구가 닫혀 있어 찾기만 합니다 (axpace serve --public <터널 주소>)"
 		err = c.Unregister(ctx)
-	case len(h.publishedAgents()) == 0:
-		st.Note = "공개한 에이전트가 없어 찾기만 합니다 (axpace agent publish)"
+	case len(h.publishedSpaces()) == 0:
+		st.Note = "공개한 스페이스가 없어 찾기만 합니다 (axpace space publish)"
 		err = c.Unregister(ctx)
 	default:
 		var e directory.Entry

@@ -31,8 +31,8 @@ type e2eHub struct {
 	dir    string
 }
 
-// startPeerHub runs a hub with local mailbox agents. Published agents get a public entrance.
-func startPeerHub(t *testing.T, agents ...config.Agent) *e2eHub {
+// startPeerHub runs a hub with spaces (defaulting to mailbox runner if unspecified). Published spaces get a public entrance.
+func startPeerHub(t *testing.T, spaces ...config.Space) *e2eHub {
 	t.Helper()
 	dir := t.TempDir()
 	n := &e2eHub{sock: tempSock(t), dir: dir}
@@ -43,12 +43,14 @@ func startPeerHub(t *testing.T, agents ...config.Agent) *e2eHub {
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	var pubLn net.Listener
 	var pub config.Public
-	for i := range agents {
-		agents[i].Kind = config.KindLocal
-		if agents[i].Cwd == "" {
-			agents[i].Cwd = dir
+	for i := range spaces {
+		if spaces[i].Runner == "" {
+			spaces[i].Runner = config.RunnerMailbox
 		}
-		if agents[i].Publish != nil && pubLn == nil {
+		if spaces[i].Cwd == "" && spaces[i].Runner != config.RunnerEcho {
+			spaces[i].Cwd = dir
+		}
+		if spaces[i].Publish != nil && pubLn == nil {
 			if pubLn, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 				t.Fatal(err)
 			}
@@ -61,7 +63,7 @@ func startPeerHub(t *testing.T, agents ...config.Agent) *e2eHub {
 		t.Fatal(err)
 	}
 	n.h, err = hub.New(hub.Options{
-		Socket: n.sock, HubID: identity.HubIDOf(key), Key: key, Public: pub, MaxHops: 3, Agents: agents,
+		Socket: n.sock, HubID: identity.HubIDOf(key), Key: key, Public: pub, MaxHops: 3, Spaces: spaces,
 		DB: db, WorkDir: filepath.Join(dir, "work"), FilesDir: filepath.Join(dir, "files"),
 		PollMin: 20 * time.Millisecond, PollMax: 200 * time.Millisecond, RefreshEvery: -1,
 	})
@@ -95,10 +97,10 @@ func TestClaudeAsksAnotherPersonsAgent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	b := startPeerHub(t, config.Agent{Name: "artist", Description: "캐릭터 컨셉 아트를 그립니다",
+	b := startPeerHub(t, config.Space{Name: "artist", Description: "캐릭터 컨셉 아트를 그립니다",
 		Publish: &config.Publish{Skill: "컨셉 아트", Tags: []string{"art"}, Output: []string{"image/png"},
 			Approval: config.Approval{Default: config.ApproveManual}}})
-	a := startPeerHub(t, config.Agent{Name: "claude", Description: "게임 개발"})
+	a := startPeerHub(t, config.Space{Name: "claude", Description: "게임 개발"})
 	if _, err := a.h.AddPeer(ctx, b.public, "kim"); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +126,7 @@ func TestClaudeAsksAnotherPersonsAgent(t *testing.T) {
 
 	// A's claude worker uses MCP tools to find kim/artist and propose it to the user.
 	ct, st := mcp.NewInMemoryTransports()
-	srv := mcpserver.New(&mcpserver.Server{Socket: a.sock, Agent: "claude"})
+	srv := mcpserver.New(&mcpserver.Server{Socket: a.sock, Space: "claude"})
 	go func() { _ = srv.Run(ctx, st) }()
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test-claude", Version: "0"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
@@ -140,7 +142,7 @@ func TestClaudeAsksAnotherPersonsAgent(t *testing.T) {
 			return
 		}
 		fres, err := cs.CallTool(ctx, &mcp.CallToolParams{
-			Name:      "find_agents",
+			Name:      "find_spaces",
 			Arguments: map[string]any{"query": "컨셉 아트", "output": "image/png"},
 		})
 		if err != nil {
@@ -236,9 +238,9 @@ func TestPublishedMailboxRemoteVsOwner(t *testing.T) {
 	defer cancel()
 
 	ownerCwd := t.TempDir()
-	b := startPeerHub(t, config.Agent{Name: "artist", Cwd: ownerCwd,
+	b := startPeerHub(t, config.Space{Name: "artist", Cwd: ownerCwd,
 		Publish: &config.Publish{Approval: config.Approval{Default: config.ApproveAuto}}})
-	a := startPeerHub(t, config.Agent{Name: "claude"})
+	a := startPeerHub(t, config.Space{Name: "claude"})
 	if _, err := a.h.AddPeer(ctx, b.public, "kim"); err != nil {
 		t.Fatal(err)
 	}
@@ -278,5 +280,82 @@ func TestPublishedMailboxRemoteVsOwner(t *testing.T) {
 	ownerItem := <-seen
 	if ownerItem.Remote || ownerItem.WorkDir != ownerCwd || ownerItem.OutDir != "" {
 		t.Fatalf("owner item = %+v", ownerItem)
+	}
+}
+
+// A published native claude space executes remote peer requests in an isolated work/<space>/<ctx>
+// folder with --restricted and no hub socket, returning files written to out/.
+func TestPublishedNativeCLISpaceIsolation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	scriptDir := t.TempDir()
+	ownerCwd := t.TempDir()
+	fakeClaude := writeFakeScript(t, scriptDir, "fake-claude", `
+cat > /dev/null
+restricted="no"
+for arg in "$@"; do
+  if [ "$arg" = "--restricted" ]; then restricted="yes"; fi
+done
+if [ -d out ]; then
+  printf 'PNG:from-cli' > out/hero.png
+fi
+printf '{"session_id":"pub-s1","result":"restricted=%s sock=%s cwd=%s","is_error":false}\n' \
+  "$restricted" "$AXPACE_SOCKET" "$(pwd)"
+`)
+
+	b := startPeerHub(t, config.Space{
+		Name: "artist", Runner: config.RunnerClaude, Cwd: ownerCwd, Bin: fakeClaude,
+		Publish: &config.Publish{
+			Skill: "컨셉 아트", Output: []string{"image/png"},
+			Approval: config.Approval{Default: config.ApproveAuto},
+		},
+	})
+	a := startPeerHub(t, config.Space{Name: "dev"})
+	if _, err := a.h.AddPeer(ctx, b.public, "kim"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Remote peer request: must run restricted, with empty AXPACE_SOCKET, inside work/artist/<ctx>, and return out/hero.png.
+	p, err := a.h.Propose(ctx, hub.ProposeRequest{Candidates: []store.Candidate{{Agent: "kim/artist"}}, Text: "영웅 그려줘"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, task, err := a.h.Choose(ctx, p.ID, "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	var ti hub.TaskInfo
+	for time.Now().Before(deadline) {
+		if err := hub.Admin(ctx, a.sock, "/axpace/api/tasks/"+string(task.ID), &ti); err == nil && ti.Task.Status.State.Terminal() {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if ti.Task == nil || ti.Task.Status.State != a2a.TaskStateCompleted {
+		t.Fatalf("remote CLI task = %+v", ti)
+	}
+	reply := executor.ResultText(ti.Task)
+	if !strings.Contains(reply, "restricted=yes") || !strings.Contains(reply, "sock= ") {
+		t.Fatalf("remote CLI was not properly isolated: %q", reply)
+	}
+	matches, _ := filepath.Glob(filepath.Join(a.dir, "files", "*", "hero.png"))
+	if len(matches) != 1 {
+		t.Fatalf("downloaded hero.png = %v", matches)
+	}
+	got, _ := os.ReadFile(matches[0])
+	if string(got) != "PNG:from-cli" {
+		t.Fatalf("hero.png content = %q", got)
+	}
+
+	// 2) Owner's direct call: runs unrestricted inside ownerCwd with AXPACE_SOCKET set.
+	own := sendTo(t, b.sock, "artist", text("내 요청"))
+	if own.Status.State != a2a.TaskStateCompleted {
+		t.Fatalf("owner CLI task = %s", own.Status.State)
+	}
+	ownReply := executor.ResultText(own)
+	if !strings.Contains(ownReply, "restricted=no") || !strings.Contains(ownReply, "sock="+b.sock) {
+		t.Fatalf("owner CLI reply = %q", ownReply)
 	}
 }

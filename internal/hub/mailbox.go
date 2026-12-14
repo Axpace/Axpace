@@ -28,23 +28,23 @@ func (h *Hub) mailboxRoutes() {
 	m.HandleFunc("POST /axpace/api/work/{task}/fail", h.handleWorkFail)
 }
 
-func (h *Hub) mailboxForAgent(name string) (*executor.Mailbox, error) {
-	a, ok := h.agent(name)
+func (h *Hub) mailboxForSpace(name string) (*executor.Mailbox, error) {
+	s, ok := h.space(name)
 	if !ok {
-		return nil, fmt.Errorf("없는 에이전트입니다: %s", name)
+		return nil, fmt.Errorf("없는 스페이스입니다: %s", name)
 	}
-	if a.mailbox == nil {
-		return nil, fmt.Errorf("%s는 로컬 메일함 에이전트(local)가 아닙니다", name)
+	if s.mailbox == nil {
+		return nil, fmt.Errorf("%s는 메일함 러너(mailbox) 스페이스가 아닙니다", name)
 	}
-	return a.mailbox, nil
+	return s.mailbox, nil
 }
 
 func (h *Hub) mailboxForTask(taskID a2a.TaskID) (*executor.Mailbox, error) {
-	h.amu.RLock()
-	defer h.amu.RUnlock()
-	for _, a := range h.agents {
-		if a.mailbox != nil && a.mailbox.Has(taskID) {
-			return a.mailbox, nil
+	h.smu.RLock()
+	defer h.smu.RUnlock()
+	for _, s := range h.spaces {
+		if s.mailbox != nil && s.mailbox.Has(taskID) {
+			return s.mailbox, nil
 		}
 	}
 	return nil, executor.ErrWorkNotFound
@@ -52,7 +52,10 @@ func (h *Hub) mailboxForTask(taskID a2a.TaskID) (*executor.Mailbox, error) {
 
 func (h *Hub) handleWorkList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	agentName := q.Get("agent")
+	spaceName := q.Get("space")
+	if spaceName == "" {
+		spaceName = q.Get("agent")
+	}
 	status := q.Get("status")
 	waitSec, _ := strconv.Atoi(q.Get("wait"))
 	if waitSec < 0 {
@@ -62,8 +65,8 @@ func (h *Hub) handleWorkList(w http.ResponseWriter, r *http.Request) {
 		waitSec = maxWaitSeconds
 	}
 
-	if agentName != "" {
-		mb, err := h.mailboxForAgent(agentName)
+	if spaceName != "" {
+		mb, err := h.mailboxForSpace(spaceName)
 		if err != nil {
 			writeErr(w, http.StatusNotFound, err)
 			return
@@ -81,14 +84,14 @@ func (h *Hub) handleWorkList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.amu.RLock()
+	h.smu.RLock()
 	var mbs []*executor.Mailbox
-	for _, a := range h.agents {
-		if a.mailbox != nil {
-			mbs = append(mbs, a.mailbox)
+	for _, s := range h.spaces {
+		if s.mailbox != nil {
+			mbs = append(mbs, s.mailbox)
 		}
 	}
-	h.amu.RUnlock()
+	h.smu.RUnlock()
 
 	items := []executor.WorkItem{}
 	for _, mb := range mbs {

@@ -36,13 +36,13 @@ type netHub struct {
 	dir    string
 }
 
-func startNetHub(t *testing.T, public bool, agents ...config.Agent) *netHub {
+func startNetHub(t *testing.T, public bool, spaces ...config.Space) *netHub {
 	t.Helper()
-	return startNetHubWith(t, nil, public, agents...)
+	return startNetHubWith(t, nil, public, spaces...)
 }
 
 // startNetHubWith is startNetHub with extra options (directory, hub name).
-func startNetHubWith(t *testing.T, more func(*hub.Options), public bool, agents ...config.Agent) *netHub {
+func startNetHubWith(t *testing.T, more func(*hub.Options), public bool, spaces ...config.Space) *netHub {
 	t.Helper()
 	dir := t.TempDir()
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
@@ -62,7 +62,7 @@ func startNetHubWith(t *testing.T, more func(*hub.Options), public bool, agents 
 		t.Fatal(err)
 	}
 	opts := hub.Options{
-		Socket: n.sock, HubID: identity.HubIDOf(key), Key: key, Public: pub, MaxHops: 3, Agents: agents, DB: n.db,
+		Socket: n.sock, HubID: identity.HubIDOf(key), Key: key, Public: pub, MaxHops: 3, Spaces: spaces, DB: n.db,
 		WorkDir: filepath.Join(dir, "work"), FilesDir: filepath.Join(dir, "files"),
 		PollMin: 20 * time.Millisecond, PollMax: 100 * time.Millisecond, RefreshEvery: -1,
 	}
@@ -90,8 +90,8 @@ func startNetHubWith(t *testing.T, more func(*hub.Options), public bool, agents 
 	return n
 }
 
-func published(name string, approval config.Approval) config.Agent {
-	return config.Agent{Name: name, Kind: config.KindEcho, Description: "컨셉 아트를 그립니다",
+func published(name string, approval config.Approval) config.Space {
+	return config.Space{Name: name, Runner: config.RunnerEcho, Description: "컨셉 아트를 그립니다",
 		Publish: &config.Publish{Skill: "2D 캐릭터 컨셉 아트", Tags: []string{"art", "character"}, Output: []string{"image/png"}, Approval: approval}}
 }
 

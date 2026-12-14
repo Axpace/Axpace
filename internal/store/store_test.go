@@ -40,7 +40,10 @@ func TestTasksSurviveReopen(t *testing.T) {
 		t.Fatalf("stale update: %v", err)
 	}
 	if _, err := db.Tasks("beta").Get(ctx, "t1"); !errors.Is(err, a2a.ErrTaskNotFound) {
-		t.Fatalf("other agent sees task: %v", err)
+		t.Fatalf("other space sees task: %v", err)
+	}
+	if err := db.Sessions("alpha").Put(ctx, "c1", "sess-1"); err != nil {
+		t.Fatal(err)
 	}
 	db.Close()
 
@@ -55,6 +58,13 @@ func TestTasksSurviveReopen(t *testing.T) {
 	}
 	if got.Version != 2 || got.Task.Status.State != a2a.TaskStateCompleted || len(got.Task.History) != 1 {
 		t.Fatalf("reopened task = %+v", got)
+	}
+	sid, ok, err := db.Sessions("alpha").Get(ctx, "c1")
+	if err != nil || !ok || sid != "sess-1" {
+		t.Fatalf("session = %q %v %v", sid, ok, err)
+	}
+	if _, ok, _ := db.Sessions("beta").Get(ctx, "c1"); ok {
+		t.Fatal("session leaked to another space")
 	}
 }
 

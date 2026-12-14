@@ -1,4 +1,4 @@
-// Package executor holds the a2asrv.AgentExecutor implementations behind each agent kind.
+// Package executor holds the a2asrv.AgentExecutor implementations behind each space runner.
 package executor
 
 import (
@@ -23,34 +23,47 @@ const (
 	MetaFrom       = "axpace/from"
 )
 
-// Environment variables local agents can use with `axpace work`, `axpace send` and `axpace mcp`.
+// Environment variables passed to agent sessions inside a space and used by CLI / MCP.
 const (
 	EnvSocket  = "AXPACE_SOCKET"
-	EnvAgent   = "AXPACE_AGENT"
+	EnvSpace   = "AXPACE_SPACE"
+	EnvAgent   = "AXPACE_AGENT" // legacy fallback for EnvSpace
 	EnvContext = "AXPACE_CONTEXT"
 )
 
-// OutDir is the folder in a published agent's isolated work folder whose files are returned as results.
+// OutDir is the folder in a published space's isolated work folder whose files are returned as results.
 const OutDir = "out"
+
+// SessionStore remembers which native CLI session/thread ID belongs to an A2A conversation.
+type SessionStore interface {
+	Get(ctx context.Context, contextID string) (string, bool, error)
+	Put(ctx context.Context, contextID, sessionID string) error
+}
 
 // Deps are what executors need from the hub.
 type Deps struct {
-	// Caller sends messages to other agents (echo agents use it directly).
+	// Caller sends messages to other spaces (echo runner uses it directly).
 	Caller Caller
-	// Turn is called when an agent starts working on a task; the returned func when it stops.
+	// Socket is the hub's Unix socket, passed to agent sessions in owner spaces.
+	Socket string
+	// AxpaceBin is the axpace executable used to inject the Axpace MCP server into claude sessions.
+	AxpaceBin string
+	// Sessions persists A2A contextId → native CLI session ID per space.
+	Sessions SessionStore
+	// Turn is called when an agent session starts working on a task; the returned func when it stops.
 	Turn func(ctx context.Context, ec *a2asrv.ExecutorContext) (end func())
-	// WorkSpace isolates published agents' remote requests under Root/<conversation>/out.
+	// WorkSpace isolates published spaces' remote requests under Root/<conversation>/out.
 	WorkSpace *WorkSpace
 	// FilesDir stores files attached to incoming local requests.
 	FilesDir string
 	// Persist updates a task recovered after a hub restart directly in SQLite.
 	Persist func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error
-	// OutFiles collects result files from a published agent's out/ folder when a recovered remote task completes.
+	// OutFiles collects result files from a published space's out/ folder when a recovered remote task completes.
 	OutFiles func(contextID string) []*a2a.Artifact
 	Logger   *slog.Logger
 }
 
-// WorkSpace gives each external conversation of a published agent its own folder
+// WorkSpace gives each external conversation of a published space its own folder
 // (Root/<conversation>) with an out/ folder for result files.
 type WorkSpace struct {
 	Root string
@@ -81,20 +94,21 @@ func SafeName(id string) string {
 	return "x" + hex.EncodeToString(sum[:12])
 }
 
-// New returns the executor for an agent's kind.
-func New(agent config.Agent, d Deps) (a2asrv.AgentExecutor, error) {
-	switch agent.Kind {
-	case config.KindEcho:
-		return &Echo{Name: agent.Name, Caller: d.Caller}, nil
-	case config.KindLocal:
-		return NewMailbox(agent, d), nil
+// New returns the executor for a space's runner.
+func New(space config.Space, d Deps) (a2asrv.AgentExecutor, error) {
+	switch space.Runner {
+	case config.RunnerEcho:
+		return &Echo{Name: space.Name, Caller: d.Caller}, nil
+	case config.RunnerMailbox:
+		return NewMailbox(space, d), nil
+	case config.RunnerClaude, config.RunnerCodex:
+		return NewCLI(space, d)
 	default:
-		return nil, config.ValidateKind(agent.Kind)
+		return nil, config.ValidateRunner(space.Runner)
 	}
 }
 
-// Caller lets an agent send a message to another agent on the same hub.
-// The hub implements it; the call goes through the hub's A2A endpoint like any other request.
+// Caller lets an agent send a message to another space on the same hub.
 type Caller interface {
 	Send(ctx context.Context, from, to string, msg *a2a.Message) (a2a.SendMessageResult, error)
 }

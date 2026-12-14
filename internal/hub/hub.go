@@ -1,4 +1,4 @@
-// Package hub assembles the Axpace hub: one A2A endpoint per agent under /a/{name},
+// Package hub assembles the Axpace hub: one A2A endpoint per space under /a/{name},
 // owner-only Unix socket access, and a small admin API for the CLI.
 package hub
 
@@ -30,34 +30,39 @@ import (
 // Caller identities recorded in a2asrv.CallContext.User.
 const (
 	UserMe      = "local:me"
-	agentPrefix = "agent:"
+	spacePrefix = "space:"
 )
 
-// InternalBase is the host used in URLs of agents on the local socket.
+// InternalBase is the host used in URLs of spaces on the local socket.
 // Requests to it are dialed over the Unix socket, never over TCP.
 const InternalBase = "http://axpace"
 
-// AgentHeader names the agent making a call. Without it the caller is the user (local:me).
-// Like herdr's HERDR_PANE_ID, it is self-declared: anyone who can open the socket is the user anyway.
+// SpaceHeader names the space making a call. Without it the caller is the user (local:me).
+// It is self-declared: anyone who can open the 0600 socket is the user anyway.
+const SpaceHeader = "X-Axpace-Space"
+
+// AgentHeader is a legacy fallback for SpaceHeader.
 const AgentHeader = "X-Axpace-Agent"
 
-// ContextHeader names the conversation (A2A context) of the calling agent. With it the hub knows
-// which of the caller's tasks the call belongs to, and records it as the parent task (design §6.4).
+// ContextHeader names the conversation (A2A context) of the calling agent session. With it the hub
+// knows which of the caller's tasks the call belongs to, and records it as the parent task (design §6.4).
 const ContextHeader = "X-Axpace-Context"
 
 // Options configures a Hub.
 type Options struct {
-	// Socket is the Unix socket path the hub serves on (used by agents calling each other).
-	Socket  string
-	HubID   string
-	MaxHops int
-	Agents  []config.Agent
-	// DB stores tasks and catalog data. Required.
+	// Socket is the Unix socket path the hub serves on (used by agents calling other spaces).
+	Socket string
+	// AxpaceBin is the path to the axpace binary used to inject MCP into native CLI runners.
+	AxpaceBin string
+	HubID     string
+	MaxHops   int
+	Spaces    []config.Space
+	// DB stores tasks, CLI sessions, and catalog data. Required.
 	DB *store.DB
 	// OnShutdown is called when `axpace stop` asks the hub to stop. Nil disables the request.
 	OnShutdown func()
 	// Reload returns the current config.yaml when the CLI asks the hub to pick up added or removed
-	// agents (and directory changes). Nil disables the request.
+	// spaces (and directory changes). Nil disables the request.
 	Reload func() (*config.Config, error)
 	Logger *slog.Logger
 
@@ -68,7 +73,7 @@ type Options struct {
 	Key ed25519.PrivateKey
 	// Public configures the public entrance (tunnel URL, listen address, anonymous policy).
 	Public config.Public
-	// WorkDir holds published agents' sandbox folders; FilesDir the files received from peers.
+	// WorkDir holds published spaces' sandbox folders; FilesDir the files received from peers.
 	WorkDir  string
 	FilesDir string
 	// HTTPClient reaches other people's hubs. Default: 30 s timeout per request.
@@ -77,7 +82,7 @@ type Options struct {
 	PollMin, PollMax time.Duration
 	// RefreshEvery is how often the catalog is refreshed (default 6 h, negative: never).
 	RefreshEvery time.Duration
-	// Directory is the central directory to list published agents in and to search (optional).
+	// Directory is the central directory to list published spaces in and to search (optional).
 	Directory config.Directory
 	// RegisterEvery is how often the directory listing is renewed (default 6 h).
 	RegisterEvery time.Duration
@@ -85,20 +90,20 @@ type Options struct {
 	Now func() time.Time
 }
 
-// Hub hosts the user's agents.
+// Hub hosts the user's spaces.
 type Hub struct {
 	opts Options
 	log  *slog.Logger
 	mux  *http.ServeMux
 
-	amu    sync.RWMutex
-	agents map[string]*agent
+	smu    sync.RWMutex
+	spaces map[string]*space
 
 	mu    sync.Mutex
-	turns map[turnKey]turn // what each agent is working on, per conversation
+	turns map[turnKey]turn // what each space's agent session is working on, per conversation
 
 	pmu   sync.Mutex
-	peers map[string]*agent // other people's agents in use, by peer/agent
+	peers map[string]*space // other people's spaces in use, by peer/space
 
 	gate   *gateState
 	tokens *replayCache
@@ -110,33 +115,33 @@ type Hub struct {
 	recoveredPeers []recoveredPeer
 }
 
-type agent struct {
-	cfg     config.Agent
+type space struct {
+	cfg     config.Space
 	card    *a2a.AgentCard
 	store   taskstore.Store
 	exec    a2asrv.AgentExecutor
-	mailbox *executor.Mailbox // non-nil for KindLocal agents
-	cardH   http.Handler      // the agent's card
-	restH   http.Handler      // the agent's A2A endpoint, under /a/{name}/, for callers on the socket
+	mailbox *executor.Mailbox // non-nil for RunnerMailbox spaces
+	cardH   http.Handler      // the space's A2A card
+	restH   http.Handler      // the space's A2A endpoint, under /a/{name}/, for callers on the socket
 	rest    http.Handler      // the same endpoint without the socket's caller check
-	// pubExec and pubRest serve other people's requests to a published agent behind the approval gate.
+	// pubExec and pubRest serve other people's requests to a published space behind the approval gate.
 	pubExec a2asrv.AgentExecutor
 	pubRest http.Handler
-	// pubCardH serves the signed public card of a published agent; nil if not published.
+	// pubCardH serves the signed public card of a published space; nil if not published.
 	pubCardH http.Handler
 	pubCard  *a2a.AgentCard
-	// peer is set for another person's agent (a proxy), e.g. kim/concept-artist.
+	// peer is set for another person's space (a proxy), e.g. kim/concept-artist.
 	peer string
 }
 
-type turnKey struct{ agent, contextID string }
+type turnKey struct{ space, contextID string }
 
 type turn struct {
 	task a2a.TaskID
 	hops int
 }
 
-// New builds a hub with the given agents.
+// New builds a hub with the given spaces.
 func New(opts Options) (*Hub, error) {
 	if opts.Socket == "" {
 		return nil, errors.New("hub: Socket이 필요합니다")
@@ -159,31 +164,31 @@ func New(opts Options) (*Hub, error) {
 	h := &Hub{
 		opts:   opts,
 		log:    opts.Logger,
-		agents: map[string]*agent{},
+		spaces: map[string]*space{},
 		mux:    http.NewServeMux(),
 		turns:  map[turnKey]turn{},
-		peers:  map[string]*agent{},
+		peers:  map[string]*space{},
 		gate:   newGateState(),
 		tokens: newReplayCache(),
 		used:   map[string]bool{},
 		dir:    newDirState(opts.Directory),
 	}
-	for _, ac := range opts.Agents {
-		if _, dup := h.agents[ac.Name]; dup {
+	for _, sc := range opts.Spaces {
+		if _, dup := h.spaces[sc.Name]; dup {
 			h.Close(context.Background())
-			return nil, fmt.Errorf("에이전트 %s: 이름이 중복됩니다", ac.Name)
+			return nil, fmt.Errorf("스페이스 %s: 이름이 중복됩니다", sc.Name)
 		}
-		a, err := h.build(ac)
+		s, err := h.build(sc)
 		if err != nil {
 			h.Close(context.Background())
-			return nil, fmt.Errorf("에이전트 %s: %w", ac.Name, err)
+			return nil, fmt.Errorf("스페이스 %s: %w", sc.Name, err)
 		}
-		h.agents[ac.Name] = a
+		h.spaces[sc.Name] = s
 	}
-	// Agents come and go while the hub runs, so /a/ is routed by hand instead of per-agent patterns.
-	h.mux.HandleFunc("/a/", h.routeAgent)
+	// Spaces come and go while the hub runs, so /a/ is routed by hand instead of per-space patterns.
+	h.mux.HandleFunc("/a/", h.routeSpace)
 	h.mux.HandleFunc("GET /axpace/api/hub", h.handleHub)
-	h.mux.HandleFunc("GET /axpace/api/agents", h.handleAgents)
+	h.mux.HandleFunc("GET /axpace/api/spaces", h.handleSpaces)
 	h.mux.HandleFunc("GET /axpace/api/tasks", h.handleTasks)
 	h.mux.HandleFunc("GET /axpace/api/tasks/{id}", h.handleTask)
 	h.mux.HandleFunc("POST /axpace/api/shutdown", h.handleShutdown)
@@ -194,67 +199,79 @@ func New(opts Options) (*Hub, error) {
 	return h, nil
 }
 
-// build creates an agent's executor, card and handlers.
-func (h *Hub) build(ac config.Agent) (*agent, error) {
-	if err := config.ValidateName(ac.Name); err != nil {
+// build creates a space's executor, card and handlers.
+func (h *Hub) build(sc config.Space) (*space, error) {
+	if err := config.ValidateName(sc.Name); err != nil {
 		return nil, err
 	}
 	var ws *executor.WorkSpace
-	if ac.Publish != nil {
-		if err := validatePublish(ac.Publish); err != nil {
+	if sc.Publish != nil {
+		if err := validatePublish(sc.Publish); err != nil {
 			return nil, err
 		}
-		if ac.Kind == config.KindLocal {
+		if sc.Runner != config.RunnerEcho {
 			if h.opts.WorkDir == "" {
-				return nil, errors.New("공개 에이전트의 작업 폴더(WorkDir)가 정해지지 않았습니다")
+				return nil, errors.New("공개 스페이스의 작업 폴더(WorkDir)가 정해지지 않았습니다")
 			}
-			ws = &executor.WorkSpace{Root: filepath.Join(h.opts.WorkDir, ac.Name)}
+			ws = &executor.WorkSpace{Root: filepath.Join(h.opts.WorkDir, sc.Name)}
 		}
 	}
-	ts := h.opts.DB.Tasks(ac.Name)
+	ts := h.opts.DB.Tasks(sc.Name)
 	deps := executor.Deps{
 		Caller:    h,
-		Turn:      h.turnTracker(ac.Name),
-		WorkSpace: ws,
+		Socket:    h.opts.Socket,
+		AxpaceBin: h.opts.AxpaceBin,
+		Sessions:  h.opts.DB.Sessions(sc.Name),
+		Turn:      h.turnTracker(sc.Name),
 		FilesDir:  h.opts.FilesDir,
 		Persist: func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error {
-			return h.opts.DB.SetTaskStatus(ctx, ac.Name, taskID, state, text, artifacts...)
+			return h.opts.DB.SetTaskStatus(ctx, sc.Name, taskID, state, text, artifacts...)
 		},
-		Logger: h.log.With("agent", ac.Name),
+		Logger: h.log.With("space", sc.Name),
 	}
-	if ws != nil {
+	// Mailbox spaces share one Mailbox between owner and public entrance, so pass ws on owner deps.
+	// Native CLI spaces keep owner calls in sc.Cwd and isolate public calls in a separate CLI instance with ws.
+	if sc.Runner == config.RunnerMailbox && ws != nil {
+		deps.WorkSpace = ws
 		deps.OutFiles = func(contextID string) []*a2a.Artifact {
-			return h.collectOutFiles(ac.Name, ws, contextID)
+			return h.collectOutFiles(sc.Name, ws, contextID)
 		}
 	}
-	exec, err := executor.New(ac, deps)
+	exec, err := executor.New(sc, deps)
 	if err != nil {
 		return nil, err
 	}
 	mb, _ := exec.(*executor.Mailbox)
 	// Other people's requests (public entrance) pass through the approval gate.
-	// Local mailbox agents share the same mailbox (remote items carry Remote=true and WorkDir/OutDir).
+	// Mailbox spaces share the same mailbox (remote items carry Remote=true and WorkDir/OutDir).
+	// Native CLI and echo spaces get an isolated executor for public requests (no socket/MCP/caller access).
 	var pubExec a2asrv.AgentExecutor
-	if ac.Publish != nil {
+	if sc.Publish != nil {
 		inner := exec
 		if mb == nil {
-			pd := deps
-			pd.Caller = nil
-			pd.Logger = h.log.With("agent", ac.Name, "for", "public")
-			if inner, err = executor.New(ac, pd); err != nil {
+			pd := executor.Deps{
+				Caller:    nil,
+				Socket:    "",
+				AxpaceBin: "",
+				Sessions:  h.opts.DB.Sessions(sc.Name + "#public"),
+				WorkSpace: ws,
+				FilesDir:  h.opts.FilesDir,
+				Logger:    h.log.With("space", sc.Name, "for", "public"),
+			}
+			if inner, err = executor.New(sc, pd); err != nil {
 				shutdownExec(context.Background(), exec)
 				return nil, err
 			}
 		}
-		pubExec = &gate{inner: inner, hub: h, agent: ac.Name, policy: ac.Publish.Approval, workSpace: ws}
+		pubExec = &gate{inner: inner, hub: h, space: sc.Name, policy: sc.Publish.Approval, workSpace: ws}
 	}
-	url := h.AgentURL(ac.Name)
-	desc := ac.Description
+	url := h.SpaceURL(sc.Name)
+	desc := sc.Description
 	if desc == "" {
-		desc = fmt.Sprintf("Axpace %s agent", ac.Kind)
+		desc = fmt.Sprintf("Axpace %s space", sc.Runner)
 	}
 	card := &a2a.AgentCard{
-		Name:                ac.Name,
+		Name:                sc.Name,
 		Description:         desc,
 		Version:             "0.1.0",
 		SupportedInterfaces: []*a2a.AgentInterface{a2a.NewAgentInterface(url, a2a.TransportProtocolHTTPJSON)},
@@ -262,10 +279,10 @@ func (h *Hub) build(ac config.Agent) (*agent, error) {
 		DefaultOutputModes:  []string{"text/plain"},
 		Capabilities:        a2a.AgentCapabilities{Streaming: true},
 		Skills: []a2a.AgentSkill{{
-			ID:          ac.Kind,
-			Name:        ac.Kind,
+			ID:          sc.Runner,
+			Name:        sc.Runner,
 			Description: desc,
-			Tags:        []string{"axpace", ac.Kind},
+			Tags:        []string{"axpace", sc.Runner},
 		}},
 	}
 
@@ -273,51 +290,55 @@ func (h *Hub) build(ac config.Agent) (*agent, error) {
 		rh := a2asrv.NewHandler(e,
 			a2asrv.WithTaskStore(ts),
 			a2asrv.WithExtendedAgentCard(card),
-			a2asrv.WithLogger(h.log.With("agent", ac.Name)),
-			a2asrv.WithCallInterceptors(&callerInterceptor{hub: h, agent: ac.Name}),
+			a2asrv.WithLogger(h.log.With("space", sc.Name)),
+			a2asrv.WithCallInterceptors(&callerInterceptor{hub: h, space: sc.Name}),
 		)
-		return http.StripPrefix("/a/"+ac.Name, a2asrv.NewRESTHandler(rh))
+		return http.StripPrefix("/a/"+sc.Name, a2asrv.NewRESTHandler(rh))
 	}
 	rest := handler(exec)
-	// The card is served at the agent URL itself (what agentcard.Resolver fetches for a URL with a path)
+	// The card is served at the space URL itself (what agentcard.Resolver fetches for a URL with a path)
 	// and at the usual well-known path under it.
-	cardHandler := a2asrv.NewAgentCardHandler(cardForListener(card, ac.Name))
-	a := &agent{cfg: ac, card: card, store: ts, exec: exec, mailbox: mb, cardH: cardHandler, restH: h.authenticate(rest), rest: rest}
+	cardHandler := a2asrv.NewAgentCardHandler(cardForListener(card, sc.Name))
+	s := &space{cfg: sc, card: card, store: ts, exec: exec, mailbox: mb, cardH: cardHandler, restH: h.authenticate(rest), rest: rest}
 	if pubExec != nil {
-		a.pubExec, a.pubRest = pubExec, handler(pubExec)
+		s.pubExec, s.pubRest = pubExec, handler(pubExec)
 	}
-	if ac.Publish != nil && h.opts.Key != nil && h.opts.Public.URL != "" {
-		if a.pubCard, a.pubCardH, err = h.publicCard(ac); err != nil {
+	if sc.Publish != nil && h.opts.Key != nil && h.opts.Public.URL != "" {
+		if s.pubCard, s.pubCardH, err = h.publicCard(sc); err != nil {
+			shutdownExec(context.Background(), exec)
+			if pubExec != nil && pubExec != exec {
+				shutdownExec(context.Background(), pubExec)
+			}
 			return nil, err
 		}
 	}
-	return a, nil
+	return s, nil
 }
 
-// routeAgent serves /a/{name} (card), /a/{name}/.well-known/agent-card.json (card) and /a/{name}/... (A2A).
-func (h *Hub) routeAgent(w http.ResponseWriter, r *http.Request) {
+// routeSpace serves /a/{name} (card), /a/{name}/.well-known/agent-card.json (card) and /a/{name}/... (A2A).
+func (h *Hub) routeSpace(w http.ResponseWriter, r *http.Request) {
 	name, tail, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/a/"), "/")
-	a, ok := h.agent(name)
+	s, ok := h.space(name)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	switch {
 	case tail == "" && !strings.HasSuffix(r.URL.Path, "/"), "/"+tail == a2asrv.WellKnownAgentCardPath:
-		a.cardH.ServeHTTP(w, r)
+		s.cardH.ServeHTTP(w, r)
 	default:
-		a.restH.ServeHTTP(w, r)
+		s.restH.ServeHTTP(w, r)
 	}
 }
 
-func (h *Hub) agent(name string) (*agent, bool) {
-	h.amu.RLock()
-	defer h.amu.RUnlock()
-	a, ok := h.agents[name]
-	return a, ok
+func (h *Hub) space(name string) (*space, bool) {
+	h.smu.RLock()
+	defer h.smu.RUnlock()
+	s, ok := h.spaces[name]
+	return s, ok
 }
 
-// Changes reports what SetAgents did.
+// Changes reports what SetSpaces did.
 type Changes struct {
 	Added   []string          `json:"added"`
 	Removed []string          `json:"removed"`
@@ -325,16 +346,16 @@ type Changes struct {
 	Failed  map[string]string `json:"failed,omitempty"`
 }
 
-// SetAgents makes the hub serve exactly these agents without restarting: new ones start serving,
+// SetSpaces makes the hub serve exactly these spaces without restarting: new ones start serving,
 // missing ones stop (their running tasks get a minute to finish), changed ones are rebuilt.
-// An agent that fails to build is reported in Failed and left as it was.
-func (h *Hub) SetAgents(list []config.Agent) Changes {
+// A space that fails to build is reported in Failed and left as it was.
+func (h *Hub) SetSpaces(list []config.Space) Changes {
 	ch := Changes{Added: []string{}, Removed: []string{}, Updated: []string{}}
-	want := map[string]config.Agent{}
-	for _, ac := range list {
-		want[ac.Name] = ac
+	want := map[string]config.Space{}
+	for _, sc := range list {
+		want[sc.Name] = sc
 	}
-	var retired []*agent
+	var retired []*space
 	fail := func(name string, err error) {
 		if ch.Failed == nil {
 			ch.Failed = map[string]string{}
@@ -342,40 +363,40 @@ func (h *Hub) SetAgents(list []config.Agent) Changes {
 		ch.Failed[name] = err.Error()
 	}
 
-	h.amu.Lock()
-	for name, a := range h.agents {
+	h.smu.Lock()
+	for name, s := range h.spaces {
 		if _, ok := want[name]; !ok {
-			delete(h.agents, name)
-			retired = append(retired, a)
+			delete(h.spaces, name)
+			retired = append(retired, s)
 			ch.Removed = append(ch.Removed, name)
 		}
 	}
-	for _, ac := range list {
-		old, exists := h.agents[ac.Name]
-		if exists && reflect.DeepEqual(old.cfg, ac) {
+	for _, sc := range list {
+		old, exists := h.spaces[sc.Name]
+		if exists && reflect.DeepEqual(old.cfg, sc) {
 			continue
 		}
-		a, err := h.build(ac)
+		s, err := h.build(sc)
 		if err != nil {
-			fail(ac.Name, err)
+			fail(sc.Name, err)
 			continue
 		}
-		h.agents[ac.Name] = a
+		h.spaces[sc.Name] = s
 		if exists {
 			retired = append(retired, old)
-			ch.Updated = append(ch.Updated, ac.Name)
+			ch.Updated = append(ch.Updated, sc.Name)
 		} else {
-			ch.Added = append(ch.Added, ac.Name)
+			ch.Added = append(ch.Added, sc.Name)
 		}
 	}
-	h.amu.Unlock()
+	h.smu.Unlock()
 
-	for _, a := range retired {
+	for _, s := range retired {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			if err := errors.Join(shutdownExec(ctx, a.exec), shutdownExec(ctx, a.pubExec)); err != nil {
-				h.log.Warn("에이전트 정리 실패", "agent", a.cfg.Name, "err", err)
+			if err := errors.Join(shutdownExec(ctx, s.exec), shutdownExec(ctx, s.pubExec)); err != nil {
+				h.log.Warn("스페이스 정리 실패", "space", s.cfg.Name, "err", err)
 			}
 		}()
 	}
@@ -383,7 +404,7 @@ func (h *Hub) SetAgents(list []config.Agent) Changes {
 	sort.Strings(ch.Removed)
 	sort.Strings(ch.Updated)
 	if len(ch.Added)+len(ch.Removed)+len(ch.Updated) > 0 {
-		h.log.Info("에이전트 목록을 다시 읽었습니다", "added", ch.Added, "removed", ch.Removed, "updated", ch.Updated)
+		h.log.Info("스페이스 목록을 다시 읽었습니다", "added", ch.Added, "removed", ch.Removed, "updated", ch.Updated)
 		h.kickDirectory()
 	}
 	return ch
@@ -399,8 +420,8 @@ func shutdownExec(ctx context.Context, e a2asrv.AgentExecutor) error {
 	return nil
 }
 
-// turnTracker records which task an agent is working on in each conversation, so that calls the
-// agent makes through CLI or MCP can be linked to that task.
+// turnTracker records which task an agent session inside a space is working on in each conversation,
+// so that calls the agent makes through CLI or MCP can be linked to that task.
 func (h *Hub) turnTracker(name string) func(context.Context, *a2asrv.ExecutorContext) func() {
 	return func(_ context.Context, ec *a2asrv.ExecutorContext) func() {
 		k := turnKey{name, ec.ContextID}
@@ -417,17 +438,17 @@ func (h *Hub) turnTracker(name string) func(context.Context, *a2asrv.ExecutorCon
 	}
 }
 
-func (h *Hub) currentTurn(agent, contextID string) (turn, bool) {
+func (h *Hub) currentTurn(spaceName, contextID string) (turn, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if contextID != "" {
-		t, ok := h.turns[turnKey{agent, contextID}]
+		t, ok := h.turns[turnKey{spaceName, contextID}]
 		return t, ok
 	}
 	var found turn
 	n := 0
 	for k, t := range h.turns {
-		if k.agent == agent {
+		if k.space == spaceName {
 			found = t
 			n++
 		}
@@ -435,32 +456,32 @@ func (h *Hub) currentTurn(agent, contextID string) (turn, bool) {
 	return found, n == 1
 }
 
-// Close stops local agent processes, waiting up to ctx for running tasks.
+// Close stops active agent sessions across all spaces, waiting up to ctx for running tasks.
 func (h *Hub) Close(ctx context.Context) error {
-	h.amu.RLock()
-	defer h.amu.RUnlock()
+	h.smu.RLock()
+	defer h.smu.RUnlock()
 	var errs []error
-	for _, a := range h.agents {
-		errs = append(errs, shutdownExec(ctx, a.exec), shutdownExec(ctx, a.pubExec))
+	for _, s := range h.spaces {
+		errs = append(errs, shutdownExec(ctx, s.exec), shutdownExec(ctx, s.pubExec))
 	}
 	return errors.Join(errs...)
 }
 
-// AgentURL is the A2A base URL of an agent on this hub.
-func (h *Hub) AgentURL(name string) string {
-	return InternalBase + AgentPath(name)
+// SpaceURL is the A2A base URL of a space on this hub.
+func (h *Hub) SpaceURL(name string) string {
+	return InternalBase + SpacePath(name)
 }
 
-// AgentPath is where an agent is served on the socket: /a/<name> for the user's agents,
-// /p/<peer>/<agent> for other people's agents.
-func AgentPath(name string) string {
+// SpacePath is where a space is served on the socket: /a/<name> for the user's spaces,
+// /p/<peer>/<space> for other people's spaces.
+func SpacePath(name string) string {
 	if strings.Contains(name, "/") {
 		return "/p/" + name
 	}
 	return "/a/" + name
 }
 
-// IsPeerRef reports whether name refers to another person's agent (peer/agent).
+// IsPeerRef reports whether name refers to another person's space (peer/space).
 func IsPeerRef(name string) bool { return strings.Contains(name, "/") }
 
 // Handler returns the hub's HTTP handler.
@@ -491,15 +512,15 @@ func serve(ctx context.Context, ln net.Listener, handler http.Handler) error {
 	return err
 }
 
-// Send implements executor.Caller: agent `from` sends msg to agent `to` through the hub's A2A endpoint.
+// Send implements executor.Caller: space `from` sends msg to space `to` through the hub's A2A endpoint.
 func (h *Hub) Send(ctx context.Context, from, to string, msg *a2a.Message) (a2a.SendMessageResult, error) {
-	if _, ok := h.agent(from); !ok {
-		return nil, fmt.Errorf("알 수 없는 발신 에이전트 %q", from)
+	if _, ok := h.space(from); !ok {
+		return nil, fmt.Errorf("알 수 없는 발신 스페이스 %q", from)
 	}
-	if _, ok := h.agent(to); !ok {
-		return nil, fmt.Errorf("이 허브에 %q 에이전트가 없습니다", to)
+	if _, ok := h.space(to); !ok {
+		return nil, fmt.Errorf("이 허브에 %q 스페이스가 없습니다", to)
 	}
-	client, err := NewClient(ctx, h.opts.Socket, to, Identity{Agent: from})
+	client, err := NewClient(ctx, h.opts.Socket, to, Identity{Space: from})
 	if err != nil {
 		return nil, err
 	}
@@ -509,17 +530,17 @@ func (h *Hub) Send(ctx context.Context, from, to string, msg *a2a.Message) (a2a.
 
 // Identity says who is calling the hub. The zero value is the user.
 type Identity struct {
-	// Agent is the calling agent's name.
-	Agent string
-	// Context is the calling agent's conversation, which links the call to the task it works on.
+	// Space is the calling space's name.
+	Space string
+	// Context is the calling agent session's conversation, which links the call to the task it works on.
 	Context string
 }
 
-// NewClient returns an A2A client for agent `to` on the hub at socket. `to` is one of the user's
-// agents (claude) or another person's agent from the catalog (kim/concept-artist).
+// NewClient returns an A2A client for space `to` on the hub at socket. `to` is one of the user's
+// spaces (review) or another person's space from the catalog (kim/concept-artist).
 func NewClient(ctx context.Context, socket, to string, as Identity) (*a2aclient.Client, error) {
 	return a2aclient.NewFromEndpoints(ctx,
-		[]*a2a.AgentInterface{a2a.NewAgentInterface(InternalBase+AgentPath(to), a2a.TransportProtocolHTTPJSON)},
+		[]*a2a.AgentInterface{a2a.NewAgentInterface(InternalBase+SpacePath(to), a2a.TransportProtocolHTTPJSON)},
 		a2aclient.WithRESTTransport(SocketHTTPClient(socket)),
 		a2aclient.WithCallInterceptors(as),
 	)
@@ -538,8 +559,8 @@ func SocketHTTPClient(socket string) *http.Client {
 
 // Before implements a2aclient.CallInterceptor.
 func (id Identity) Before(ctx context.Context, req *a2aclient.Request) (context.Context, any, error) {
-	if id.Agent != "" {
-		req.ServiceParams.Append(AgentHeader, id.Agent)
+	if id.Space != "" {
+		req.ServiceParams.Append(SpaceHeader, id.Space)
 		if id.Context != "" {
 			req.ServiceParams.Append(ContextHeader, id.Context)
 		}
@@ -555,12 +576,12 @@ func (Identity) After(context.Context, *a2aclient.Response) error { return nil }
 type callerKey struct{}
 
 type caller struct {
-	who     string // local:me, agent:<name>, hub:<id> or anonymous
-	agent   string // the agent's name, if one of the user's agents calls
-	context string // the calling agent's conversation, if it said
+	who     string // local:me, space:<name>, hub:<id> or anonymous
+	space   string // the space's name, if an agent in one of the user's spaces calls
+	context string // the calling agent session's conversation, if it said
 	// remote is set for callers on the public entrance (other people's hubs).
 	remote bool
-	sub    string // the calling agent on the other hub, as its token says
+	sub    string // the calling space on the other hub, as its token says
 }
 
 func callerFrom(ctx context.Context) caller {
@@ -569,16 +590,19 @@ func callerFrom(ctx context.Context) caller {
 }
 
 // identify names the caller. Reaching the socket at all means the request comes from the
-// hub owner's account (the socket is 0600), so the only question is which agent, if any.
+// hub owner's account (the socket is 0600), so the only question is which space, if any.
 func (h *Hub) identify(r *http.Request) (caller, error) {
-	name := r.Header.Get(AgentHeader)
+	name := r.Header.Get(SpaceHeader)
+	if name == "" {
+		name = r.Header.Get(AgentHeader)
+	}
 	if name == "" {
 		return caller{who: UserMe}, nil
 	}
-	if _, ok := h.agent(name); !ok {
-		return caller{}, fmt.Errorf("알 수 없는 에이전트 %q", name)
+	if _, ok := h.space(name); !ok {
+		return caller{}, fmt.Errorf("알 수 없는 스페이스 %q", name)
 	}
-	return caller{who: agentPrefix + name, agent: name, context: r.Header.Get(ContextHeader)}, nil
+	return caller{who: spacePrefix + name, space: name, context: r.Header.Get(ContextHeader)}, nil
 }
 
 func (h *Hub) authenticate(next http.Handler) http.Handler {
@@ -598,11 +622,11 @@ func (h *Hub) authenticate(next http.Handler) http.Handler {
 type callerInterceptor struct {
 	a2asrv.PassthroughCallInterceptor
 	hub   *Hub
-	agent string // the agent this handler serves (peer/agent for another person's agent)
+	space string // the space this handler serves (peer/space for another person's space)
 	peer  bool
 }
 
-// remoteMethods are what another hub may call on a published agent.
+// remoteMethods are what another hub may call on a published space.
 var remoteMethods = map[string]bool{
 	"SendMessage": true, "SendStreamingMessage": true, "GetTask": true, "CancelTask": true, "SubscribeToTask": true,
 }
@@ -640,10 +664,10 @@ func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCont
 		if who.sub != "" {
 			m.Metadata[executor.MetaFromAgent] = who.sub
 		}
-		// A local agent calling through CLI (`axpace send --as`) or MCP may be working on a task;
-		// the hub fills parentTask and hops from its active turn.
-		if who.agent != "" && send.Message.TaskID == "" {
-			if t, ok := c.hub.currentTurn(who.agent, who.context); ok {
+		// An agent inside a local space calling through CLI (`axpace send --as`) or MCP may be working
+		// on a task; the hub fills parentTask and hops from its active turn.
+		if who.space != "" && send.Message.TaskID == "" {
+			if t, ok := c.hub.currentTurn(who.space, who.context); ok {
 				m.Metadata[executor.MetaParentTask] = string(t.task)
 				m.Metadata[executor.MetaHops] = t.hops + 1
 			}
@@ -652,8 +676,8 @@ func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCont
 			return ctx, nil, fmt.Errorf("연쇄 호출이 %d단계를 넘었습니다: %w", c.hub.opts.MaxHops, a2a.ErrInvalidRequest)
 		}
 		if c.peer {
-			// Nothing goes to another person's agent unless the user confirmed it (design §4.3).
-			if err := c.hub.spendProposal(ctx, c.agent, &m); err != nil {
+			// Nothing goes to another person's space unless the user confirmed it (design §4.3).
+			if err := c.hub.spendProposal(ctx, c.space, &m); err != nil {
 				return ctx, nil, err
 			}
 		}
@@ -668,12 +692,12 @@ func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCont
 func isRemoteOwner(o string) bool { return strings.HasPrefix(o, "hub:") || o == Anonymous }
 
 // checkOwnSide keeps the user's own calls (on the socket) out of other people's requests to a
-// published agent: those run in the separate sandboxed instance, so continuing or cancelling them
+// published space: those run in the separate sandboxed instance, so continuing or cancelling them
 // here would reach the wrong one. The user decides on them with approve/reject.
 func (c *callerInterceptor) checkOwnSide(ctx context.Context, payload any) error {
 	db := c.hub.opts.DB
 	remoteTask := func(id a2a.TaskID) error {
-		if o, err := db.Owner(ctx, c.agent, id); err == nil && isRemoteOwner(o) {
+		if o, err := db.Owner(ctx, c.space, id); err == nil && isRemoteOwner(o) {
 			return fmt.Errorf("다른 사람이 보낸 요청입니다 (axpace approve/reject로 처리하세요): %w", a2a.ErrInvalidParams)
 		}
 		return nil
@@ -687,7 +711,7 @@ func (c *callerInterceptor) checkOwnSide(ctx context.Context, payload any) error
 			return remoteTask(p.Message.TaskID)
 		}
 		if id := p.Message.ContextID; id != "" {
-			owners, err := db.ContextOwners(ctx, c.agent, id)
+			owners, err := db.ContextOwners(ctx, c.space, id)
 			if err != nil {
 				return err
 			}
@@ -707,7 +731,7 @@ func (c *callerInterceptor) checkOwnSide(ctx context.Context, payload any) error
 func (c *callerInterceptor) checkOwner(ctx context.Context, who caller, payload any) error {
 	db := c.hub.opts.DB
 	own := func(id a2a.TaskID) error {
-		o, err := db.Owner(ctx, c.agent, id)
+		o, err := db.Owner(ctx, c.space, id)
 		if err != nil {
 			return err
 		}
@@ -740,7 +764,7 @@ func (c *callerInterceptor) checkOwner(ctx context.Context, who caller, payload 
 			if executor.SafeName(id) != id {
 				return fmt.Errorf("contextId에 쓸 수 없는 문자가 있습니다: %w", a2a.ErrInvalidParams)
 			}
-			owners, err := db.ContextOwners(ctx, c.agent, id)
+			owners, err := db.ContextOwners(ctx, c.space, id)
 			if err != nil {
 				return err
 			}
@@ -762,19 +786,20 @@ func (c *callerInterceptor) checkOwner(ctx context.Context, who caller, payload 
 
 // --- admin API (CLI only) ---
 
-// AgentInfo is returned by GET /axpace/api/agents.
-type AgentInfo struct {
+// SpaceInfo is returned by GET /axpace/api/spaces.
+type SpaceInfo struct {
 	Name        string `json:"name"`
-	Kind        string `json:"kind"`
+	Runner      string `json:"runner"`
+	Cwd         string `json:"cwd,omitempty"`
 	Description string `json:"description"`
 	URL         string `json:"url"`
-	// PublicURL is set for a published agent: the address other people use.
+	// PublicURL is set for a published space: the address other people use.
 	PublicURL string `json:"publicUrl,omitempty"`
 }
 
 // TaskInfo is returned by the task endpoints.
 type TaskInfo struct {
-	Agent string    `json:"agent"`
+	Space string    `json:"space"`
 	Task  *a2a.Task `json:"task"`
 }
 
@@ -782,7 +807,7 @@ type TaskInfo struct {
 type HubInfo struct {
 	HubID  string   `json:"hubId"`
 	Socket string   `json:"socket"`
-	Agents []string `json:"agents"`
+	Spaces []string `json:"spaces"`
 	// PublicURL is the tunnel address of the public entrance, if open.
 	PublicURL string   `json:"publicUrl,omitempty"`
 	Name      string   `json:"name,omitempty"`
@@ -790,10 +815,10 @@ type HubInfo struct {
 }
 
 func (h *Hub) names() []string {
-	h.amu.RLock()
-	defer h.amu.RUnlock()
-	names := make([]string, 0, len(h.agents))
-	for n := range h.agents {
+	h.smu.RLock()
+	defer h.smu.RUnlock()
+	names := make([]string, 0, len(h.spaces))
+	for n := range h.spaces {
 		names = append(names, n)
 	}
 	sort.Strings(names)
@@ -801,26 +826,26 @@ func (h *Hub) names() []string {
 }
 
 func (h *Hub) handleHub(w http.ResponseWriter, r *http.Request) {
-	info := HubInfo{HubID: h.opts.HubID, Socket: h.opts.Socket, Agents: h.names(), Name: h.opts.Public.Name}
+	info := HubInfo{HubID: h.opts.HubID, Socket: h.opts.Socket, Spaces: h.names(), Name: h.opts.Public.Name}
 	if h.PublicEnabled() {
 		info.PublicURL = strings.TrimRight(h.opts.Public.URL, "/")
-		for _, a := range h.publishedAgents() {
-			info.Published = append(info.Published, a.cfg.Name)
+		for _, s := range h.publishedSpaces() {
+			info.Published = append(info.Published, s.cfg.Name)
 		}
 	}
 	writeJSON(w, http.StatusOK, info)
 }
 
-func (h *Hub) handleAgents(w http.ResponseWriter, r *http.Request) {
-	out := []AgentInfo{}
+func (h *Hub) handleSpaces(w http.ResponseWriter, r *http.Request) {
+	out := []SpaceInfo{}
 	for _, n := range h.names() {
-		a, ok := h.agent(n)
+		s, ok := h.space(n)
 		if !ok {
 			continue
 		}
-		info := AgentInfo{Name: n, Kind: a.cfg.Kind, Description: a.card.Description, URL: h.AgentURL(n)}
-		if a.pubCard != nil {
-			info.PublicURL = a.pubCard.SupportedInterfaces[0].URL
+		info := SpaceInfo{Name: n, Runner: s.cfg.Runner, Cwd: s.cfg.Cwd, Description: s.card.Description, URL: h.SpaceURL(n)}
+		if s.pubCard != nil {
+			info.PublicURL = s.pubCard.SupportedInterfaces[0].URL
 		}
 		out = append(out, info)
 	}
@@ -847,13 +872,17 @@ func (h *Hub) handleReload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	ch := h.SetAgents(c.Agents)
+	ch := h.SetSpaces(c.Spaces)
 	h.SetDirectory(c.Directory)
 	writeJSON(w, http.StatusOK, ch)
 }
 
 func (h *Hub) handleTasks(w http.ResponseWriter, r *http.Request) {
-	q := store.Query{Agent: r.URL.Query().Get("agent"), State: a2a.TaskState(r.URL.Query().Get("state"))}
+	spaceFilter := r.URL.Query().Get("space")
+	if spaceFilter == "" {
+		spaceFilter = r.URL.Query().Get("agent")
+	}
+	q := store.Query{Agent: spaceFilter, State: a2a.TaskState(r.URL.Query().Get("state"))}
 	if lim := r.URL.Query().Get("limit"); lim != "" {
 		if n, err := fmt.Sscanf(lim, "%d", &q.Limit); n != 1 || err != nil {
 			q.Limit = 0
@@ -866,7 +895,7 @@ func (h *Hub) handleTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]TaskInfo, 0, len(found))
 	for _, at := range found {
-		out = append(out, TaskInfo{Agent: at.Agent, Task: at.Task})
+		out = append(out, TaskInfo{Space: at.Agent, Task: at.Task})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -881,5 +910,5 @@ func (h *Hub) handleTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, TaskInfo{Agent: at.Agent, Task: at.Task})
+	writeJSON(w, http.StatusOK, TaskInfo{Space: at.Agent, Task: at.Task})
 }
