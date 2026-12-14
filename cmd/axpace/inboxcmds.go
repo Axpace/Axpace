@@ -12,7 +12,6 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/spf13/cobra"
 
-	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/hub"
 	"github.com/axpace/axpace/internal/mcpserver"
@@ -42,8 +41,12 @@ func newInboxCmd() *cobra.Command {
 			if err := e.admin(ctx, "/axpace/api/tasks?state="+string(a2a.TaskStateInputRequired), &tasks); err != nil {
 				return err
 			}
+			var pendingWork []executor.WorkItem
+			if err := e.admin(ctx, "/axpace/api/work?status="+executor.WorkPending, &pendingWork); err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
-			if len(approvals)+len(proposals)+len(tasks) == 0 {
+			if len(approvals)+len(proposals)+len(tasks)+len(pendingWork) == 0 {
 				fmt.Fprintln(out, "기다리는 것이 없습니다.")
 				return nil
 			}
@@ -80,7 +83,18 @@ func newInboxCmd() *cobra.Command {
 					}
 					fmt.Fprintf(out, "  질문: %s\n", indent(executor.TextOf(t.Status.Message), "        "))
 				}
-				fmt.Fprintln(out, "  답하기: axpace reply <task-id> <답>   (권한 요청은 once, always, reject 중 하나)")
+				fmt.Fprintln(out, "  답하기: axpace reply <task-id> <답>")
+				if len(pendingWork) > 0 {
+					fmt.Fprintln(out)
+				}
+			}
+			if len(pendingWork) > 0 {
+				fmt.Fprintf(out, "■ 에이전트 일감 대기 (%d건)\n", len(pendingWork))
+				for _, item := range pendingWork {
+					fmt.Fprintf(out, "task %s  %s ← %s  (%s)\n", item.TaskID, item.Agent, orDash(item.From), item.CreatedAt.Local().Format("01-02 15:04"))
+					fmt.Fprintf(out, "  요청: %s\n", oneLine(item.Text, 120))
+				}
+				fmt.Fprintln(out, "  처리하기: axpace work watch --agent <이름> --claim   또는   axpace work list")
 			}
 			return nil
 		},
@@ -91,10 +105,9 @@ func newReplyCmd() *cobra.Command {
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "reply <task-id> <답>",
-		Short: "질문이나 권한 요청을 기다리는 작업에 답하기",
-		Example: `  axpace reply 0193... once      # 이번만 허용
-  axpace reply 0193... reject    # 거절
-  axpace reply 0193... "테스트는 go test ./...로 돌려"`,
+		Short: "질문을 기다리는 작업에 답하기",
+		Example: `  axpace reply 0193... "테스트는 go test ./...로 돌려"
+  axpace reply 0193... "main 브랜치 기준으로 진행해줘"`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnvWithHub(cmd)
@@ -147,9 +160,9 @@ func newMCPCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Short: "에이전트용 Axpace MCP 서버 (stdio)",
-		Long: "로컬 에이전트가 다른 에이전트를 부를 때 쓰는 MCP 도구(list_agents, find_agents, propose_recipients, send_message,\n" +
-			"get_task, reply, cancel_task)를 " +
-			"stdio로 제공합니다. 허브가 Claude Code·Codex 세션에 자동으로 붙이므로 직접 실행할 일은 거의 없습니다.",
+		Long: "로컬 에이전트가 다른 에이전트를 부르거나(list_agents, find_agents, propose_recipients, send_message, get_task, reply, cancel_task)\n" +
+			"자기 메일함의 일감을 받아 처리할 때(list_work, watch_work, claim_work, complete_work, ask_question, fail_work) 쓰는\n" +
+			"MCP 도구를 stdio로 제공합니다. Claude Code나 Codex의 MCP 서버로 등록해 쓸 수 있습니다.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if as == "" {
@@ -193,17 +206,6 @@ func oneLine(s string, n int) string {
 		return string(r[:n]) + "…"
 	}
 	return s
-}
-
-// presetCmd picks the adapter command of a preset: the installed binary, or npx.
-func presetCmd(p config.Preset, lookPath func(string) (string, error)) (string, bool) {
-	if _, err := lookPath(p.Bin); err == nil {
-		return p.Cmd, true
-	}
-	if _, err := lookPath("npx"); err == nil {
-		return p.NpxCmd, true
-	}
-	return p.Cmd, false
 }
 
 // listTasks prints tasks as a table.

@@ -51,11 +51,11 @@ func newGateState() *gateState {
 }
 
 type gate struct {
-	inner   a2asrv.AgentExecutor
-	hub     *Hub
-	agent   string
-	policy  config.Approval
-	sandbox *executor.Sandbox
+	inner     a2asrv.AgentExecutor
+	hub       *Hub
+	agent     string
+	policy    config.Approval
+	workSpace *executor.WorkSpace
 }
 
 var _ a2asrv.AgentExecutor = (*gate)(nil)
@@ -188,20 +188,21 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 	}
 }
 
-// run hands the task to the agent. In a sandbox, a remote request gets a note on where to put
-// results, and the files the agent leaves in out/ go back as artifacts when it finishes.
+// run hands the task to the agent. For a published agent with a WorkSpace, a remote request gets
+// a note on its dedicated folder, and any files left in out/ go back as artifacts when it finishes.
 func (g *gate) run(ctx context.Context, ec *a2asrv.ExecutorContext, sender string, yield func(a2a.Event, error) bool) {
-	if g.sandbox != nil && isRemote(sender) && ec.Message != nil {
+	if g.workSpace != nil && isRemote(sender) && ec.Message != nil {
+		dir, _ := g.workSpace.Dir(ec.ContextID)
 		ec2 := *ec
 		m := *ec.Message
-		note := a2a.NewTextPart(fmt.Sprintf("[Axpace] 이 요청은 다른 사람(%s)이 보냈습니다. 결과 파일은 현재 폴더의 %s/ 폴더에 저장하세요. "+
-			"셸 명령과 네트워크는 쓸 수 없습니다.", sender, executor.OutDir))
+		note := a2a.NewTextPart(fmt.Sprintf("[Axpace] 이 요청은 다른 사람(%s)이 보냈습니다. 전용 폴더(%s) 안에서 처리하고, "+
+			"결과 파일은 %s/ 폴더에 두거나 axpace work done --file로 전달하세요.", sender, dir, executor.OutDir))
 		m.Parts = append([]*a2a.Part{note}, onlySafeParts(ec.Message.Parts)...)
 		ec2.Message = &m
 		ec = &ec2
 	}
 	for ev, err := range g.inner.Execute(ctx, ec) {
-		if err == nil && g.sandbox != nil {
+		if err == nil && g.workSpace != nil {
 			if st, ok := ev.(*a2a.TaskStatusUpdateEvent); ok && st.Status.State == a2a.TaskStateCompleted {
 				for _, art := range g.outFiles(ec) {
 					if !yield(art, nil) {
@@ -233,7 +234,7 @@ func onlySafeParts(parts []*a2a.Part) []*a2a.Part {
 
 // outFiles returns the files in the conversation's out/ folder not returned before, as artifacts.
 func (g *gate) outFiles(ec *a2asrv.ExecutorContext) []*a2a.TaskArtifactUpdateEvent {
-	dir, err := g.sandbox.Dir(ec.ContextID)
+	dir, err := g.workSpace.Dir(ec.ContextID)
 	if err != nil {
 		return nil
 	}

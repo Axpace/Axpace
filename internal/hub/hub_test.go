@@ -18,9 +18,21 @@ import (
 	"github.com/axpace/axpace/internal/store"
 )
 
+// tempSock returns a short Unix socket path that stays under macOS's 104-byte sun_path limit.
+func tempSock(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "axp-")
+	if err != nil {
+		dir = t.TempDir()
+	} else {
+		t.Cleanup(func() { os.RemoveAll(dir) })
+	}
+	return filepath.Join(dir, "s.sock")
+}
+
 func startHub(t *testing.T, agents ...config.Agent) string {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "axpace.sock")
+	sock := tempSock(t)
 	ln, err := hub.Listen(sock)
 	if err != nil {
 		t.Fatal(err)
@@ -172,10 +184,15 @@ func TestUnknownKindRejected(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "peer add") {
 		t.Fatalf("err = %v", err)
 	}
-	_, err = hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), AxpaceBin: "axpace", Agents: []config.Agent{{Name: "c", Kind: config.KindLocalACP}}})
-	if err == nil || !strings.Contains(err.Error(), "cmd") {
-		t.Fatalf("local-acp without cmd: err = %v", err)
+	_, err = hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Agents: []config.Agent{{Name: "c", Kind: "unknown-kind"}}})
+	if err == nil {
+		t.Fatalf("unknown kind: expected error")
 	}
+	h, err := hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Agents: []config.Agent{{Name: "c", Kind: config.KindLocal}}})
+	if err != nil {
+		t.Fatalf("local kind: err = %v", err)
+	}
+	_ = h.Close(context.Background())
 }
 
 func adminTasks(t *testing.T, sock string) []hub.TaskInfo {
@@ -193,7 +210,7 @@ func adminTasks(t *testing.T, sock string) []hub.TaskInfo {
 }
 
 func TestShutdownRequest(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "axpace.sock")
+	sock := tempSock(t)
 	ln, err := hub.Listen(sock)
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +237,7 @@ func TestShutdownRequest(t *testing.T) {
 
 // Agents added or removed while the hub runs are served or gone right away, without a restart.
 func TestSetAgentsWhileRunning(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "axpace.sock")
+	sock := tempSock(t)
 	ln, err := hub.Listen(sock)
 	if err != nil {
 		t.Fatal(err)

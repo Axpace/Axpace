@@ -1,0 +1,375 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/axpace/axpace/internal/config"
+	"github.com/axpace/axpace/internal/executor"
+	"github.com/axpace/axpace/internal/hub"
+)
+
+func newWorkCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "work",
+		Short: "로컬 에이전트가 메일함에서 일감을 받아 처리하고 결과를 반납",
+		Long: "작업 디렉터리에서 실행 중인 에이전트(Claude Code, Codex 등)가 자기 메일함에 들어온 일감을\n" +
+			"확인·대기(`watch`)하고, 현재 세션에서 바로 처리한 뒤 결과(`done`), 질문(`ask`), 실패(`fail`)를 반납합니다.",
+	}
+	cmd.AddCommand(
+		newWorkListCmd(),
+		newWorkWatchCmd(),
+		newWorkClaimCmd(),
+		newWorkDoneCmd(),
+		newWorkAskCmd(),
+		newWorkFailCmd(),
+	)
+	return cmd
+}
+
+func newWorkListCmd() *cobra.Command {
+	var (
+		agent  string
+		all    bool
+		asJSON bool
+	)
+	cmd := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "메일함에 들어온 일감 보기",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			e, err := loadEnvWithHub(cmd)
+			if err != nil {
+				return err
+			}
+			who := agent
+			if !all {
+				who, err = resolveLocalAgent(e, agent, false)
+				if err != nil {
+					return err
+				}
+			}
+			q := url.Values{}
+			if who != "" {
+				q.Set("agent", who)
+			}
+			path := "/axpace/api/work"
+			if enc := q.Encode(); enc != "" {
+				path += "?" + enc
+			}
+			var items []executor.WorkItem
+			if err := e.admin(cmd.Context(), path, &items); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				return printJSON(out, items)
+			}
+			if len(items) == 0 {
+				if who != "" {
+					fmt.Fprintf(out, "%s 메일함에 대기 중인 일감이 없습니다.\n", who)
+				} else {
+					fmt.Fprintln(out, "대기 중인 일감이 없습니다.")
+				}
+				return nil
+			}
+			for i, item := range items {
+				if i > 0 {
+					fmt.Fprintln(out)
+				}
+				printWorkItem(out, item)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&agent, "agent", "", "이 에이전트의 메일함만 보기 (기본: 현재 폴더 에이전트 자동 선택)")
+	cmd.Flags().BoolVar(&all, "all", false, "모든 로컬 에이전트의 메일함 보기")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "JSON으로 출력")
+	return cmd
+}
+
+func newWorkWatchCmd() *cobra.Command {
+	var (
+		agent   string
+		timeout time.Duration
+		claim   bool
+		asJSON  bool
+	)
+	cmd := &cobra.Command{
+		Use:   "watch",
+		Short: "새 일감이 들어올 때까지 대기하다가 받기",
+		Example: `  axpace work watch --claim                     # 현재 폴더 에이전트의 새 일감을 기다렸다가 바로 맡기
+  axpace work watch --agent codex --claim       # codex 메일함 대기
+  axpace work watch --timeout 5m --claim --json`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			e, err := loadEnvWithHub(cmd)
+			if err != nil {
+				return err
+			}
+			who, err := resolveLocalAgent(e, agent, true)
+			if err != nil {
+				return err
+			}
+			var deadline time.Time
+			if timeout > 0 {
+				deadline = time.Now().Add(timeout)
+			}
+			for {
+				waitSec := 25
+				if !deadline.IsZero() {
+					rem := time.Until(deadline)
+					if rem <= 0 {
+						if asJSON {
+							return printJSON(cmd.OutOrStdout(), nil)
+						}
+						fmt.Fprintf(cmd.OutOrStdout(), "%s 메일함에 새 일감이 없습니다.\n", who)
+						return nil
+					}
+					if s := int(rem.Seconds()); s < waitSec {
+						waitSec = max(s, 1)
+					}
+				}
+				q := url.Values{
+					"agent":  {who},
+					"status": {executor.WorkPending},
+					"wait":   {strconv.Itoa(waitSec)},
+				}
+				var items []executor.WorkItem
+				if err := e.admin(cmd.Context(), "/axpace/api/work?"+q.Encode(), &items); err != nil {
+					return err
+				}
+				if len(items) == 0 {
+					if cmd.Context().Err() != nil {
+						return cmd.Context().Err()
+					}
+					continue
+				}
+				item := items[0]
+				if claim {
+					var claimed executor.WorkItem
+					if err := e.adminDo(cmd.Context(), http.MethodPost, "/axpace/api/work/"+url.PathEscape(item.TaskID)+"/claim", nil, &claimed); err != nil {
+						// Another watcher may have claimed it; keep waiting if there is time left.
+						if errors.Is(err, hub.ErrNotFound) || strings.Contains(err.Error(), "이미 처리 중") {
+							continue
+						}
+						return err
+					}
+					item = claimed
+				}
+				out := cmd.OutOrStdout()
+				if asJSON {
+					return printJSON(out, item)
+				}
+				printWorkItem(out, item)
+				return nil
+			}
+		},
+	}
+	cmd.Flags().StringVar(&agent, "agent", "", "대기할 에이전트 이름 (기본: $AXPACE_AGENT 또는 현재 폴더 에이전트)")
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, "최대 대기 시간 (0이면 일감이 올 때까지 계속 대기)")
+	cmd.Flags().BoolVar(&claim, "claim", false, "일감이 오면 바로 맡기(working 상태로 전환)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "JSON으로 출력")
+	return cmd
+}
+
+func newWorkClaimCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "claim <task-id>",
+		Short: "대기 중인 일감을 맡아 처리 시작 (working 상태로 전환)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			e, err := loadEnvWithHub(cmd)
+			if err != nil {
+				return err
+			}
+			var item executor.WorkItem
+			if err := e.adminDo(cmd.Context(), http.MethodPost, "/axpace/api/work/"+url.PathEscape(args[0])+"/claim", nil, &item); err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				return printJSON(out, item)
+			}
+			printWorkItem(out, item)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "JSON으로 출력")
+	return cmd
+}
+
+func newWorkDoneCmd() *cobra.Command {
+	var files []string
+	cmd := &cobra.Command{
+		Use:   "done <task-id> <결과|->",
+		Short: "일감 처리를 끝내고 결과를 반납 (결과에 '-'를 주면 표준입력에서 읽음)",
+		Example: `  axpace work done 0193... "테스트 12건 모두 통과했습니다"
+  axpace work done 0193... "컨셉 아트 3종 완성" --file out/hero.png`,
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			e, err := loadEnvWithHub(cmd)
+			if err != nil {
+				return err
+			}
+			result := args[1]
+			if result == "-" {
+				b, err := io.ReadAll(cmd.InOrStdin())
+				if err != nil {
+					return err
+				}
+				result = strings.TrimSpace(string(b))
+			}
+			absFiles := make([]string, 0, len(files))
+			for _, f := range files {
+				abs, err := filepath.Abs(f)
+				if err != nil {
+					return err
+				}
+				absFiles = append(absFiles, abs)
+			}
+			req := hub.WorkDoneRequest{Text: result, Files: absFiles}
+			if err := e.adminDo(cmd.Context(), http.MethodPost, "/axpace/api/work/"+url.PathEscape(args[0])+"/done", req, nil); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "완료 보고했습니다: task %s\n", args[0])
+			return nil
+		},
+	}
+	cmd.Flags().StringArrayVar(&files, "file", nil, "결과로 첨부할 파일 경로 (여러 번 쓸 수 있음)")
+	return cmd
+}
+
+func newWorkAskCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "ask <task-id> <질문>",
+		Short: "일감을 보낸 쪽에 질문하기 (input-required 상태로 전환)",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			e, err := loadEnvWithHub(cmd)
+			if err != nil {
+				return err
+			}
+			body := map[string]string{"question": args[1]}
+			if err := e.adminDo(cmd.Context(), http.MethodPost, "/axpace/api/work/"+url.PathEscape(args[0])+"/ask", body, nil); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "질문을 보냈습니다: task %s (답변이 오면 다시 메일함으로 들어옵니다)\n", args[0])
+			return nil
+		},
+	}
+}
+
+func newWorkFailCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "fail <task-id> <사유>",
+		Short: "일감 처리 실패 보고",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			e, err := loadEnvWithHub(cmd)
+			if err != nil {
+				return err
+			}
+			body := map[string]string{"error": args[1]}
+			if err := e.adminDo(cmd.Context(), http.MethodPost, "/axpace/api/work/"+url.PathEscape(args[0])+"/fail", body, nil); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "실패 보고했습니다: task %s\n", args[0])
+			return nil
+		},
+	}
+}
+
+func printWorkItem(w io.Writer, item executor.WorkItem) {
+	tag := item.Status
+	if item.FollowUp {
+		tag += ", 답변 도착"
+	}
+	if item.Remote {
+		tag += ", 외부 요청"
+	}
+	fmt.Fprintf(w, "task %s  %s  [%s]  (보낸 쪽 %s, context %s)\n",
+		item.TaskID, item.Agent, tag, orDash(item.From), item.ContextID)
+	if item.WorkDir != "" {
+		fmt.Fprintf(w, "  작업 폴더: %s\n", item.WorkDir)
+	}
+	if item.OutDir != "" {
+		fmt.Fprintf(w, "  결과 폴더: %s\n", item.OutDir)
+	}
+	if len(item.Files) > 0 {
+		fmt.Fprintf(w, "  첨부 파일: %s\n", strings.Join(item.Files, ", "))
+	}
+	fmt.Fprintf(w, "  요청:\n    %s\n", indent(item.Text, "    "))
+	if item.Status == executor.WorkPending {
+		fmt.Fprintf(w, "  맡기: axpace work claim %s\n", item.TaskID)
+	}
+	fmt.Fprintf(w, "  완료: axpace work done %s \"<결과>\"   질문: axpace work ask %s \"<질문>\"\n", item.TaskID, item.TaskID)
+}
+
+// resolveLocalAgent picks which local agent's mailbox to operate on:
+// explicit --agent flag, then $AXPACE_AGENT, then a local agent matching cwd, then the sole local agent.
+func resolveLocalAgent(e *env, flagAgent string, required bool) (string, error) {
+	if flagAgent != "" {
+		return flagAgent, nil
+	}
+	if v := os.Getenv(executor.EnvAgent); v != "" {
+		return v, nil
+	}
+	var locals []config.Agent
+	for _, a := range e.cfg.Agents {
+		if a.Kind == config.KindLocal {
+			locals = append(locals, a)
+		}
+	}
+	if wd, err := os.Getwd(); err == nil {
+		wd = evalPath(wd)
+		var matched []string
+		for _, a := range locals {
+			if a.Cwd != "" && evalPath(a.Cwd) == wd {
+				matched = append(matched, a.Name)
+			}
+		}
+		if len(matched) == 1 {
+			return matched[0], nil
+		}
+	}
+	if len(locals) == 1 {
+		return locals[0].Name, nil
+	}
+	if !required {
+		return "", nil
+	}
+	if len(locals) == 0 {
+		return "", errors.New("등록된 로컬 에이전트가 없습니다. 먼저 `axpace agent add <이름>`으로 등록하세요")
+	}
+	names := make([]string, 0, len(locals))
+	for _, a := range locals {
+		names = append(names, a.Name)
+	}
+	return "", fmt.Errorf("--agent <이름>을 지정하세요 (로컬 에이전트: %s)", strings.Join(names, ", "))
+}
+
+func evalPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(real)
+	}
+	return filepath.Clean(p)
+}

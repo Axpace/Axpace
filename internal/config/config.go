@@ -11,17 +11,17 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Agent kinds. KindEcho and KindLocalACP run now; the others are reserved for later steps.
+// Agent kinds. KindLocal and KindEcho run now; the others are reserved for later steps.
 const (
+	KindLocal        = "local"
 	KindEcho         = "echo"
-	KindLocalACP     = "local-acp"
 	KindRemoteA2A    = "remote-a2a"
 	KindRemoteBridge = "remote-bridge"
 	KindHuman        = "human"
 )
 
 // SupportedKinds lists the kinds the hub can run now.
-var SupportedKinds = []string{KindEcho, KindLocalACP}
+var SupportedKinds = []string{KindLocal, KindEcho}
 
 // PlannedKinds lists kinds from the design that are not implemented yet, with the step that adds them.
 // Other people's A2A agents are added with `axpace peer add`, not as a kind.
@@ -40,11 +40,11 @@ const (
 	SocketFile = "axpace.sock"
 	// TCPTokenFile holds the bearer token for the optional loopback TCP listener.
 	TCPTokenFile = "tcp.token"
-	// DBFile is the SQLite database with tasks and agent sessions.
+	// DBFile is the SQLite database with tasks and catalog data.
 	DBFile = "axpace.db"
-	// LogDir holds the stderr of local agent processes, one file per agent.
+	// LogDir holds the background hub log (hub.log).
 	LogDir = "logs"
-	// WorkDir holds the sandbox folders of published agents: work/<agent>/<conversation>.
+	// WorkDir holds the isolated folders of published agents: work/<agent>/<conversation>.
 	WorkDir = "work"
 	// FilesDir holds files received from other people's agents: files/<task>/<name>.
 	FilesDir = "files"
@@ -55,16 +55,9 @@ type Agent struct {
 	Name        string `yaml:"name"`
 	Kind        string `yaml:"kind"`
 	Description string `yaml:"description,omitempty"`
-	// Cmd starts a local-acp agent's ACP adapter, e.g. "claude-agent-acp" or "codex-acp".
-	// Arguments are split on spaces; quote an argument with ' or " to keep spaces in it.
-	Cmd string `yaml:"cmd,omitempty"`
-	// Cwd is the folder a local-acp agent works in.
+	// Cwd is the working folder where a local agent session runs. Used for display and to
+	// match `axpace work` automatically when --agent is omitted.
 	Cwd string `yaml:"cwd,omitempty"`
-	// Allow and Deny answer a local-acp agent's permission requests by tool kind
-	// (read, edit, delete, move, search, execute, think, fetch, other; * matches anything).
-	// Deny wins. Requests matching neither wait in the inbox for the user.
-	Allow []string `yaml:"allow,omitempty"`
-	Deny  []string `yaml:"deny,omitempty"`
 	// URL of a remote-a2a agent (step 5).
 	URL string `yaml:"url,omitempty"`
 	// Publish makes the agent available to other people through the public entrance. Nil: private.
@@ -85,10 +78,6 @@ type Publish struct {
 	Examples []string `yaml:"examples,omitempty"`
 	// Approval decides what happens to requests from other people.
 	Approval Approval `yaml:"approval"`
-	// AllowTools adds tool kinds a published local-acp agent may use without asking. By default
-	// it may only read, edit, search and think inside its work folder; shell (execute) and
-	// network (fetch) stay blocked unless listed here.
-	AllowTools []string `yaml:"allowTools,omitempty"`
 	// Price is the credit price per request. Credits are not charged yet (always 0).
 	Price int `yaml:"price,omitempty"`
 }
@@ -189,69 +178,6 @@ type Public struct {
 
 // DefaultPublicListen is where the public entrance listens unless configured.
 const DefaultPublicListen = "127.0.0.1:7780"
-
-// Preset is a ready-made local-acp agent.
-type Preset struct {
-	Description string
-	// Cmd is used when Bin is on PATH; otherwise NpxCmd runs the adapter through npx.
-	Bin    string
-	Cmd    string
-	NpxCmd string
-	// Install tells the user how to install the adapter.
-	Install string
-}
-
-// Presets are the local agents Axpace knows how to start.
-var Presets = map[string]Preset{
-	"claude": {
-		Description: "Claude Code (ACP 어댑터 claude-agent-acp)",
-		Bin:         "claude-agent-acp",
-		Cmd:         "claude-agent-acp",
-		NpxCmd:      "npx -y @agentclientprotocol/claude-agent-acp",
-		Install:     "npm i -g @agentclientprotocol/claude-agent-acp",
-	},
-	"codex": {
-		Description: "OpenAI Codex (ACP 어댑터 codex-acp)",
-		Bin:         "codex-acp",
-		Cmd:         "codex-acp",
-		NpxCmd:      "npx -y @zed-industries/codex-acp",
-		Install:     "npm i -g @zed-industries/codex-acp (또는 brew install codex-acp)",
-	},
-}
-
-// SplitCmd splits a command line on spaces, keeping quoted parts ('...' or "...") together.
-func SplitCmd(s string) ([]string, error) {
-	var out []string
-	var cur []rune
-	inArg := false
-	var quote rune
-	for _, r := range s {
-		switch {
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			} else {
-				cur = append(cur, r)
-			}
-		case r == '\'' || r == '"':
-			quote, inArg = r, true
-		case r == ' ' || r == '\t' || r == '\n':
-			if inArg {
-				out = append(out, string(cur))
-				cur, inArg = cur[:0], false
-			}
-		default:
-			cur, inArg = append(cur, r), true
-		}
-	}
-	if quote != 0 {
-		return nil, fmt.Errorf("명령의 따옴표가 닫히지 않았습니다: %s", s)
-	}
-	if inArg {
-		out = append(out, string(cur))
-	}
-	return out, nil
-}
 
 // Config is the content of config.yaml.
 type Config struct {
