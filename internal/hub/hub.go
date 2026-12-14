@@ -52,12 +52,8 @@ type Options struct {
 	HubID   string
 	MaxHops int
 	Agents  []config.Agent
-	// DB stores tasks and agent sessions. Required.
+	// DB stores tasks and catalog data. Required.
 	DB *store.DB
-	// AxpaceBin is the axpace executable local agents run as their MCP server.
-	AxpaceBin string
-	// LogDir receives local agent processes' stderr.
-	LogDir string
 	// OnShutdown is called when `axpace stop` asks the hub to stop. Nil disables the request.
 	OnShutdown func()
 	// Reload returns the current config.yaml when the CLI asks the hub to pick up added or removed
@@ -112,15 +108,15 @@ type Hub struct {
 }
 
 type agent struct {
-	cfg   config.Agent
-	card  *a2a.AgentCard
-	store taskstore.Store
-	exec  a2asrv.AgentExecutor
-	cardH http.Handler // the agent's card
-	restH http.Handler // the agent's A2A endpoint, under /a/{name}/, for callers on the socket
-	rest  http.Handler // the same endpoint without the socket's caller check
-	// pubExec and pubRest serve other people's requests to a published agent: a separate,
-	// sandboxed instance behind the approval gate. The user's own calls use exec.
+	cfg     config.Agent
+	card    *a2a.AgentCard
+	store   taskstore.Store
+	exec    a2asrv.AgentExecutor
+	mailbox *executor.Mailbox // non-nil for KindLocal agents
+	cardH   http.Handler      // the agent's card
+	restH   http.Handler      // the agent's A2A endpoint, under /a/{name}/, for callers on the socket
+	rest    http.Handler      // the same endpoint without the socket's caller check
+	// pubExec and pubRest serve other people's requests to a published agent behind the approval gate.
 	pubExec a2asrv.AgentExecutor
 	pubRest http.Handler
 	// pubCardH serves the signed public card of a published agent; nil if not published.
@@ -191,6 +187,7 @@ func New(opts Options) (*Hub, error) {
 	h.mux.HandleFunc("POST /axpace/api/reload", h.handleReload)
 	h.mux.HandleFunc("/p/", h.routePeer)
 	h.networkRoutes()
+	h.mailboxRoutes()
 	return h, nil
 }
 
@@ -199,49 +196,46 @@ func (h *Hub) build(ac config.Agent) (*agent, error) {
 	if err := config.ValidateName(ac.Name); err != nil {
 		return nil, err
 	}
-	ts := h.opts.DB.Tasks(ac.Name)
-	deps := executor.Deps{
-		Caller:    h,
-		Socket:    h.opts.Socket,
-		AxpaceBin: h.opts.AxpaceBin,
-		LogDir:    h.opts.LogDir,
-		Sessions:  h.opts.DB.Sessions(ac.Name),
-		Turn:      h.turnTracker(ac.Name),
-		Abandoned: h.abandoned(ts),
-		Logger:    h.log.With("agent", ac.Name),
-	}
-	// The user's own calls (on the socket) run the agent as usual: its own folder, Axpace tools,
-	// the user's permission rules.
-	exec, err := executor.New(ac, deps)
-	if err != nil {
-		return nil, err
-	}
-	// Other people's requests (public entrance) run a separate, sandboxed instance behind the gate.
-	var pubExec a2asrv.AgentExecutor
+	var ws *executor.WorkSpace
 	if ac.Publish != nil {
 		if err := validatePublish(ac.Publish); err != nil {
 			return nil, err
 		}
-		pd := deps
-		// A published agent works for strangers: it must not reach the user's other agents.
-		pd.Caller = nil
-		pd.Sessions = h.opts.DB.Sessions(ac.Name + PublicSessionSuffix)
-		pd.Logger = h.log.With("agent", ac.Name, "for", "public")
-		var sandbox *executor.Sandbox
-		if ac.Kind == config.KindLocalACP {
+		if ac.Kind == config.KindLocal {
 			if h.opts.WorkDir == "" {
-				shutdownExec(context.Background(), exec)
 				return nil, errors.New("공개 에이전트의 작업 폴더(WorkDir)가 정해지지 않았습니다")
 			}
-			sandbox = &executor.Sandbox{Root: filepath.Join(h.opts.WorkDir, ac.Name), AllowTools: ac.Publish.AllowTools}
-			pd.Sandbox = sandbox
+			ws = &executor.WorkSpace{Root: filepath.Join(h.opts.WorkDir, ac.Name)}
 		}
-		inner, err := executor.New(ac, pd)
-		if err != nil {
-			shutdownExec(context.Background(), exec)
-			return nil, err
+	}
+	ts := h.opts.DB.Tasks(ac.Name)
+	deps := executor.Deps{
+		Caller:    h,
+		Turn:      h.turnTracker(ac.Name),
+		WorkSpace: ws,
+		FilesDir:  h.opts.FilesDir,
+		Logger:    h.log.With("agent", ac.Name),
+	}
+	exec, err := executor.New(ac, deps)
+	if err != nil {
+		return nil, err
+	}
+	mb, _ := exec.(*executor.Mailbox)
+	// Other people's requests (public entrance) pass through the approval gate.
+	// Local mailbox agents share the same mailbox (remote items carry Remote=true and WorkDir/OutDir).
+	var pubExec a2asrv.AgentExecutor
+	if ac.Publish != nil {
+		inner := exec
+		if mb == nil {
+			pd := deps
+			pd.Caller = nil
+			pd.Logger = h.log.With("agent", ac.Name, "for", "public")
+			if inner, err = executor.New(ac, pd); err != nil {
+				shutdownExec(context.Background(), exec)
+				return nil, err
+			}
 		}
-		pubExec = &gate{inner: inner, hub: h, agent: ac.Name, policy: ac.Publish.Approval, sandbox: sandbox}
+		pubExec = &gate{inner: inner, hub: h, agent: ac.Name, policy: ac.Publish.Approval, workSpace: ws}
 	}
 	url := h.AgentURL(ac.Name)
 	desc := ac.Description
@@ -277,7 +271,7 @@ func (h *Hub) build(ac config.Agent) (*agent, error) {
 	// The card is served at the agent URL itself (what agentcard.Resolver fetches for a URL with a path)
 	// and at the usual well-known path under it.
 	cardHandler := a2asrv.NewAgentCardHandler(cardForListener(card, ac.Name))
-	a := &agent{cfg: ac, card: card, store: ts, exec: exec, cardH: cardHandler, restH: h.authenticate(rest), rest: rest}
+	a := &agent{cfg: ac, card: card, store: ts, exec: exec, mailbox: mb, cardH: cardHandler, restH: h.authenticate(rest), rest: rest}
 	if pubExec != nil {
 		a.pubExec, a.pubRest = pubExec, handler(pubExec)
 	}
@@ -384,10 +378,6 @@ func (h *Hub) SetAgents(list []config.Agent) Changes {
 	return ch
 }
 
-// PublicSessionSuffix keeps the sessions of a published agent's public instance apart from the
-// user's own sessions with it.
-const PublicSessionSuffix = "#public"
-
 func shutdownExec(ctx context.Context, e a2asrv.AgentExecutor) error {
 	if e == nil {
 		return nil
@@ -399,7 +389,7 @@ func shutdownExec(ctx context.Context, e a2asrv.AgentExecutor) error {
 }
 
 // turnTracker records which task an agent is working on in each conversation, so that calls the
-// agent makes through its MCP tools can be linked to that task.
+// agent makes through CLI or MCP can be linked to that task.
 func (h *Hub) turnTracker(name string) func(context.Context, *a2asrv.ExecutorContext) func() {
 	return func(_ context.Context, ec *a2asrv.ExecutorContext) func() {
 		k := turnKey{name, ec.ContextID}
@@ -419,30 +409,19 @@ func (h *Hub) turnTracker(name string) func(context.Context, *a2asrv.ExecutorCon
 func (h *Hub) currentTurn(agent, contextID string) (turn, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	t, ok := h.turns[turnKey{agent, contextID}]
-	return t, ok
-}
-
-// abandoned stores the final status of a task whose agent stopped while it waited for an answer.
-func (h *Hub) abandoned(st taskstore.Store) func(context.Context, *a2a.TaskStatusUpdateEvent) {
-	return func(ctx context.Context, ev *a2a.TaskStatusUpdateEvent) {
-		ctx = context.WithoutCancel(ctx)
-		for range 3 {
-			cur, err := st.Get(ctx, ev.TaskID)
-			if err != nil || cur.Task.Status.State.Terminal() {
-				return
-			}
-			t := *cur.Task
-			t.Status = ev.Status
-			_, err = st.Update(ctx, &taskstore.UpdateRequest{Task: &t, Event: ev, PrevTask: cur.Task, PrevVersion: cur.Version})
-			if !errors.Is(err, taskstore.ErrConcurrentModification) {
-				if err != nil {
-					h.log.Warn("중단된 작업 상태 저장 실패", "task", ev.TaskID, "err", err)
-				}
-				return
-			}
+	if contextID != "" {
+		t, ok := h.turns[turnKey{agent, contextID}]
+		return t, ok
+	}
+	var found turn
+	n := 0
+	for k, t := range h.turns {
+		if k.agent == agent {
+			found = t
+			n++
 		}
 	}
+	return found, n == 1
 }
 
 // Close stops local agent processes, waiting up to ctx for running tasks.
@@ -650,9 +629,9 @@ func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCont
 		if who.sub != "" {
 			m.Metadata[executor.MetaFromAgent] = who.sub
 		}
-		// A local agent calling through its MCP tools names its conversation; the hub knows which
-		// task it works on there, so the parent task and depth come from the hub, not the caller.
-		if who.agent != "" && who.context != "" && send.Message.TaskID == "" {
+		// A local agent calling through CLI (`axpace send --as`) or MCP may be working on a task;
+		// the hub fills parentTask and hops from its active turn.
+		if who.agent != "" && send.Message.TaskID == "" {
 			if t, ok := c.hub.currentTurn(who.agent, who.context); ok {
 				m.Metadata[executor.MetaParentTask] = string(t.task)
 				m.Metadata[executor.MetaHops] = t.hops + 1

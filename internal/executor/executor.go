@@ -3,9 +3,17 @@ package executor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2asrv"
+
+	"github.com/axpace/axpace/internal/config"
 )
 
 // Metadata keys Axpace sets on messages (design §6.4).
@@ -14,6 +22,72 @@ const (
 	MetaParentTask = "axpace/parentTask"
 	MetaFrom       = "axpace/from"
 )
+
+// Environment variables local agents can use with `axpace work`, `axpace send` and `axpace mcp`.
+const (
+	EnvSocket  = "AXPACE_SOCKET"
+	EnvAgent   = "AXPACE_AGENT"
+	EnvContext = "AXPACE_CONTEXT"
+)
+
+// OutDir is the folder in a published agent's isolated work folder whose files are returned as results.
+const OutDir = "out"
+
+// Deps are what executors need from the hub.
+type Deps struct {
+	// Caller sends messages to other agents (echo agents use it directly).
+	Caller Caller
+	// Turn is called when an agent starts working on a task; the returned func when it stops.
+	Turn func(ctx context.Context, ec *a2asrv.ExecutorContext) (end func())
+	// WorkSpace isolates published agents' remote requests under Root/<conversation>/out.
+	WorkSpace *WorkSpace
+	// FilesDir stores files attached to incoming local requests.
+	FilesDir string
+	Logger   *slog.Logger
+}
+
+// WorkSpace gives each external conversation of a published agent its own folder
+// (Root/<conversation>) with an out/ folder for result files.
+type WorkSpace struct {
+	Root string
+}
+
+// Dir returns the folder of one conversation, creating it with its out/ folder.
+func (w *WorkSpace) Dir(contextID string) (string, error) {
+	dir := filepath.Join(w.Root, SafeName(contextID))
+	if err := os.MkdirAll(filepath.Join(dir, OutDir), 0o700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// SafeName turns an ID that may come from another hub into a safe file name.
+func SafeName(id string) string {
+	ok := id != "" && len(id) <= 64
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			ok = false
+			break
+		}
+	}
+	if ok {
+		return id
+	}
+	sum := sha256.Sum256([]byte(id))
+	return "x" + hex.EncodeToString(sum[:12])
+}
+
+// New returns the executor for an agent's kind.
+func New(agent config.Agent, d Deps) (a2asrv.AgentExecutor, error) {
+	switch agent.Kind {
+	case config.KindEcho:
+		return &Echo{Name: agent.Name, Caller: d.Caller}, nil
+	case config.KindLocal:
+		return NewMailbox(agent, d), nil
+	default:
+		return nil, config.ValidateKind(agent.Kind)
+	}
+}
 
 // Caller lets an agent send a message to another agent on the same hub.
 // The hub implements it; the call goes through the hub's A2A endpoint like any other request.
@@ -63,13 +137,18 @@ func ResultText(r a2a.SendMessageResult) string {
 	case *a2a.Task:
 		s := ""
 		for _, art := range v.Artifacts {
+			// Concatenate text parts within one artifact and insert newlines between separate artifacts.
+			part := ""
 			for _, p := range art.Parts {
 				if t, ok := p.Content.(a2a.Text); ok {
-					if s != "" {
-						s += "\n"
-					}
-					s += string(t)
+					part += string(t)
 				}
+			}
+			if part != "" {
+				if s != "" {
+					s += "\n"
+				}
+				s += part
 			}
 		}
 		if s == "" && v.Status.Message != nil {
