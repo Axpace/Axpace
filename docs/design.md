@@ -196,7 +196,7 @@ agents:
 - **auto**: 바로 실행. **manual**: inbox에서 `axpace approve <task>` / `axpace reject <task> "사유"`. **deny**: 즉시 `rejected`.
 - 수동 승인 대기 중인 태스크는 `submitted` 상태로 두고 상태 메시지에 "제공자 승인 대기 중"을 넣는다. 거절하면 `rejected`, 일정 시간(기본 72시간) 동안 처리하지 않으면 자동 `rejected`.
 - 한도를 넘으면 실행하지 않고 `rejected`와 사유를 돌려준다. 동시 처리 한도는 실제로 일을 시작할 때 확인한다.
-- 허브가 다시 켜지면 승인 대기 중이던 요청은 끝난 것으로 처리한다(요청자에게는 `failed`). 대기 상태를 재시작 뒤에도 이어가는 것은 이후 과제다.
+- 허브가 다시 켜지면 `Hub.Recover`가 상태를 복구한다: 만료 전인 승인 대기 요청은 유지되고, 로컬 메일함 작업(`submitted`/`working`)은 메일함으로 복원되며, `input-required` 작업과 피어 요청 폴링도 이어진다. 복구할 수 없는 작업(`echo`, 삭제된 에이전트 등)만 `failed`로 정리된다.
 
 inbox에는 세 종류가 모인다: (1) 받은 요청 승인 대기, (2) 내 에이전트의 질문·권한 요청, (3) 보낼 상대 선택과 외부 전송 확인.
 
@@ -264,6 +264,8 @@ inbox에는 세 종류가 모인다: (1) 받은 요청 승인 대기, (2) 내 �
 axpace init                                   # ~/.axpace 생성, 허브 키 발급
 axpace serve [-d] [--socket path] [--tcp 127.0.0.1:port] [--public url]   # 허브 실행 (-d: 백그라운드)
 axpace stop | restart                         # 백그라운드 허브 끄기 / 다시 켜기 (다른 명령은 허브가 꺼져 있으면 자동으로 켬)
+axpace tunnel [--tool auto|cloudflared|ngrok|tailscale] [--listen 127.0.0.1:7780]   # 설치된 터널로 공개 입구 열기
+axpace autostart install | uninstall | status # 로그인 시 허브 자동 시작 (launchd / systemd)
 axpace token                                  # TCP 입구용 토큰
 axpace whoami                                 # 허브 ID, 공개 URL, 공유 링크
 
@@ -292,7 +294,7 @@ axpace directory serve --url <공개 주소> [--listen 127.0.0.1:7790]   # 디�
 axpace find "<요청 내용>" [--output image/png]   # 후보 카드만 보여줌
 axpace send <agent|peer/agent> "<메시지>" [--file PATH] [--context ID] [--async]
                                               # 피어 대상이면 전송 전 확인
-axpace task list | get <id> | cancel <id>     # (watch, tree는 이후)
+axpace task list | get <id> | watch <id> | tree [id] | cancel <id>
 axpace rate <task-id> good|bad                # 결과 평가
 
 # 받은 요청
@@ -360,6 +362,7 @@ internal/config/
 | 2026-12-10 | 결과 받기 | 상대 작업을 주기적으로 물어서 받는다(푸시 웹훅은 이후). 받은 파일은 `~/.axpace/files/<작업>/`에 저장하고 경로를 넘긴다 |
 
 | 2026-12-14 | ACP 제거 및 메일함 전환 | 서드파티 ACP 어댑터(`local-acp`, `a2aacp`)를 제거하고 `local` (`Mailbox`) 실행기로 전환. 작업 디렉터리에서 이미 실행 중인 에이전트가 `axpace work watch --claim` / `done` / `ask` / `fail` CLI(스킬) 또는 `axpace mcp --as <이름>`으로 일감을 직접 받아 처리한다 |
+| 2026-12-14 | 재시작 복구 및 CLI 편의 기능 | 허브 재시작 시 로컬 메일함·승인 대기·`input-required`·피어 폴링을 SQLite에서 복구(`Hub.Recover`). `task watch`, `task tree`, `tunnel`, `autostart` CLI 추가. 중·장기 로드맵은 [docs/roadmap.md](roadmap.md)로 분리 |
 
 ## 참고
 

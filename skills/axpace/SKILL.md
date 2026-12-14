@@ -86,6 +86,10 @@ decision, not yours.
 axpace inbox                      # everything waiting for the user: approvals, confirmations, questions, pending work
 axpace work list --all            # all pending/claimed mailbox work items across local agents
 axpace task list                  # recent tasks, who sent them, their state
+axpace task watch <task-id>       # follow a task until it completes or asks a question
+axpace task tree [task-id]        # visualize parent -> child delegation chains
 axpace task cancel <task-id>      # stop a task that is no longer needed
+axpace tunnel                     # expose the public entrance via cloudflared, ngrok, or tailscale
+axpace autostart status           # check OS login auto-start status (launchd / systemd)
 axpace send <agent> "..." --json  # the full A2A response, if you need artifacts or metadata
 ```

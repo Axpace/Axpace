@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"mime"
@@ -309,33 +310,71 @@ func (g *gate) Cancel(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2
 			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCanceled, nil), nil)
 		}
 	}
+	// Also handle a pending approval recovered after hub restart (no in-memory waiter channel).
+	if ap, err := g.hub.opts.DB.GetApproval(ctx, string(ec.TaskID)); err == nil && ap.Status == store.ApprovalPending {
+		_ = g.hub.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalRejected, Reason: "요청자가 취소함"})
+		return func(yield func(a2a.Event, error) bool) {
+			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCanceled, nil), nil)
+		}
+	}
 	return g.inner.Cancel(ctx, ec)
 }
 
-// Decide approves or rejects a request waiting at a gate.
+// Decide approves or rejects a request waiting at a gate (including requests recovered across a hub restart).
 func (h *Hub) Decide(ctx context.Context, taskID a2a.TaskID, approve bool, reason string) error {
 	ap, err := h.opts.DB.GetApproval(ctx, string(taskID))
 	if err != nil {
 		return fmt.Errorf("승인을 기다리는 요청이 아닙니다: %s", taskID)
 	}
-	h.gate.mu.Lock()
-	ch, ok := h.gate.waiting[taskID]
-	h.gate.mu.Unlock()
-	if !ok || ap.Status != store.ApprovalPending {
+	if ap.Status != store.ApprovalPending {
 		return fmt.Errorf("승인을 기다리는 요청이 아닙니다 (상태: %s)", ap.Status)
 	}
-	status := store.ApprovalApproved
-	if !approve {
-		status = store.ApprovalRejected
+	h.gate.mu.Lock()
+	ch, live := h.gate.waiting[taskID]
+	h.gate.mu.Unlock()
+	if live {
+		status := store.ApprovalApproved
+		if !approve {
+			status = store.ApprovalRejected
+		}
+		if err := h.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: status, Reason: reason}); err != nil {
+			return err
+		}
+		select {
+		case ch <- decision{approve: approve, reason: reason}:
+		default:
+		}
+		return nil
 	}
-	if err := h.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: status, Reason: reason}); err != nil {
+	// Recovered pending approval (hub restarted while waiting for approval): handle directly.
+	if !approve {
+		if reason == "" {
+			reason = "제공자가 요청을 거절했습니다"
+		}
+		if err := h.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalRejected, Reason: reason}); err != nil {
+			return err
+		}
+		return h.opts.DB.SetTaskStatus(ctx, ap.Agent, taskID, a2a.TaskStateRejected, reason)
+	}
+	a, ok := h.agent(ap.Agent)
+	if !ok || a.mailbox == nil || a.cfg.Publish == nil {
+		return fmt.Errorf("에이전트 %s가 공개 로컬 에이전트가 아닙니다", ap.Agent)
+	}
+	lim := a.cfg.Publish.Approval.Limits.WithDefaults()
+	if h.opts.Now().After(ap.CreatedAt.Add(time.Duration(lim.PendingHours) * time.Hour)) {
+		_ = h.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalRejected, Reason: "승인 시간 초과"})
+		_ = h.opts.DB.SetTaskStatus(ctx, ap.Agent, taskID, a2a.TaskStateRejected, fmt.Sprintf("제공자가 %d시간 안에 승인하지 않았습니다", lim.PendingHours))
+		return errors.New("승인 대기 시간이 지났습니다")
+	}
+	at, err := h.opts.DB.Get(ctx, taskID)
+	if err != nil {
 		return err
 	}
-	select {
-	case ch <- decision{approve: approve, reason: reason}:
-	default:
+	if err := h.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalApproved}); err != nil {
+		return err
 	}
-	return nil
+	_ = h.opts.DB.Record(ctx, string(taskID), store.LedgerIn, ap.Sender, ap.Agent, 0)
+	return a.mailbox.Restore(at.Task)
 }
 
 func messageSize(m *a2a.Message) int64 {

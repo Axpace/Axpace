@@ -39,10 +39,11 @@ axpace task list                              # 누가 누구에게 보냈는지
 axpace task get <task-id>
 ```
 
-- 허브는 herdr처럼 백그라운드에서 계속 돕니다. `axpace serve -d`로 띄우고, 꺼져 있을 때 `send`, `work`, `inbox`, `reply`, `task`를 쓰면 알아서 켭니다. `axpace stop`으로 끄고 `axpace restart`로 다시 켭니다. `agent add`/`agent rm`은 실행 중인 허브에 바로 반영됩니다(재시작 필요 없음, config.yaml을 손으로 고쳤을 때만 `restart`). 허브 로그는 `~/.axpace/logs/hub.log`.
+- 허브는 herdr처럼 백그라운드에서 계속 돕니다. `axpace serve -d`로 띄우고, 꺼져 있을 때 `send`, `work`, `inbox`, `reply`, `task`를 쓰면 알아서 켭니다. `axpace stop`으로 끄고 `axpace restart`로 다시 켭니다. `axpace autostart install`로 로그인 시 자동 시작(macOS `launchd` · Linux `systemd`)도 등록할 수 있습니다. `agent add`/`agent rm`은 실행 중인 허브에 바로 반영됩니다(재시작 필요 없음, config.yaml을 손으로 고쳤을 때만 `restart`). 허브 로그는 `~/.axpace/logs/hub.log`.
 - **스킬로 자동화**: [skills/axpace/SKILL.md](skills/axpace/SKILL.md)를 Claude Code(`~/.claude/skills/axpace/`)나 Codex 스킬 폴더에 넣어두면, "axpace 일감 들어오면 바로 처리해줘" 또는 "codex한테 테스트 맡겨줘"라고 말했을 때 에이전트가 스스로 `axpace work watch --claim` / `axpace work done` / `axpace send`를 호출합니다.
 - **MCP 서버도 함께 제공**: CLI 대신 MCP 도구를 쓰고 싶다면 에이전트 설정에 `axpace mcp --as <이름>`을 stdio MCP 서버로 등록할 수 있습니다. 보내기 도구(`list_agents`, `find_agents`, `propose_recipients`, `send_message`, `get_task`, `reply`, `cancel_task`)와 메일함 처리 도구(`list_work`, `watch_work`, `claim_work`, `complete_work`, `ask_question`, `fail_work`)를 모두 제공합니다.
-- 작업 기록은 `~/.axpace/axpace.db`(SQLite)에 남아서 허브를 다시 켜도 보입니다. 끝나지 않고 멈춘 작업은 다시 켤 때 실패로 표시됩니다.
+- 작업 기록과 진행 상태는 `~/.axpace/axpace.db`(SQLite)에 남아서 **허브를 재시작해도 복구**됩니다: 대기 중인 로컬 메일함 일감, `input-required` 질문, 만료 전인 외부 승인 대기 요청, 진행 중인 피어 요청 폴링이 모두 이어집니다.
+- `axpace task watch <task-id>`로 작업 완료·질문을 실시간으로 지켜보고, `axpace task tree [task-id]`로 에이전트 연쇄 호출 트리를 볼 수 있습니다.
 
 ## 다른 사람의 에이전트와 주고받기 (4단계)
 
@@ -52,7 +53,9 @@ axpace task get <task-id>
 
 ```sh
 axpace agent publish artist --skill "2D 캐릭터 컨셉 아트" --tags art,character --output image/png
-# 터널(Cloudflare Tunnel, ngrok, Tailscale Funnel 등)을 127.0.0.1:7780으로 열고, 그 주소로:
+# 설치된 터널 도구(cloudflared, ngrok, tailscale)를 자동 감지해 공개 입구 열기:
+axpace tunnel
+# 출력된 공개 주소로 허브 실행:
 axpace serve -d --public https://kim-hub.example.com    # 또는 config.yaml의 public.url
 axpace whoami                                           # 공유 링크 확인
 axpace inbox                                            # 받은 요청 (승인 대기)
@@ -113,4 +116,4 @@ axpace send kim/artist "주인공 컨셉 아트 3종"            # 확인 화면
 - `AXPACE_HOME`으로 홈 디렉터리를, `AXPACE_SOCKET`으로 소켓 경로를, `AXPACE_AGENT`로 기본 에이전트 이름을 바꿀 수 있습니다.
 - 테스트용 echo 에이전트도 남아 있습니다: `axpace agent add alpha --kind echo`, `axpace send alpha "@beta 안녕"`.
 
-설계는 [docs/design.md](docs/design.md), 구조도는 [docs/architecture.html](docs/architecture.html)을 보세요.
+설계는 [docs/design.md](docs/design.md), 구조도는 [docs/architecture.html](docs/architecture.html), 중·장기 계획은 [docs/roadmap.md](docs/roadmap.md)를 보세요.

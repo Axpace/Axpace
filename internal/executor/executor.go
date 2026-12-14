@@ -43,6 +43,10 @@ type Deps struct {
 	WorkSpace *WorkSpace
 	// FilesDir stores files attached to incoming local requests.
 	FilesDir string
+	// Persist updates a task recovered after a hub restart directly in SQLite.
+	Persist func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error
+	// OutFiles collects result files from a published agent's out/ folder when a recovered remote task completes.
+	OutFiles func(contextID string) []*a2a.Artifact
 	Logger   *slog.Logger
 }
 
