@@ -52,7 +52,7 @@ func TestFindAndSendViaDirectory(t *testing.T) {
 	ctx := context.Background()
 	_, dir := startDirectory(t)
 	b := startNetHubWith(t, withDirectory(dir, "kim"), true, published("artist", config.Approval{Default: config.ApproveAuto}))
-	a := startNetHubWith(t, withDirectory(dir, ""), false, config.Agent{Name: "claude", Kind: config.KindEcho})
+	a := startNetHubWith(t, withDirectory(dir, ""), false, config.Space{Name: "claude", Runner: config.RunnerEcho})
 
 	st, err := b.h.RegisterDirectory(ctx)
 	if err != nil || !st.Listed || st.Agents != 1 {
@@ -124,7 +124,7 @@ func TestFindAndSendViaDirectory(t *testing.T) {
 	}
 
 	// B unpublishes everything: it leaves the directory.
-	b.h.SetAgents(nil)
+	b.h.SetSpaces(nil)
 	if st, err := b.h.RegisterDirectory(ctx); err != nil || st.Listed {
 		t.Fatalf("after unpublish = %+v, %v", st, err)
 	}

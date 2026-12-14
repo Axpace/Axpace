@@ -18,7 +18,7 @@ func main() {
 func newRoot() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "axpace",
-		Short:         "에이전트들이 A2A로 서로 일을 맡기고 받는 허브",
+		Short:         "스페이스(작업 폴더)별 에이전트들이 A2A로 협업하는 허브",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -27,7 +27,7 @@ func newRoot() *cobra.Command {
 		newServeCmd(),
 		newWhoamiCmd(),
 		newTokenCmd(),
-		newAgentCmd(),
+		newSpaceCmd(),
 		newWorkCmd(),
 		newSendCmd(),
 		newTaskCmd(),

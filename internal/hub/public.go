@@ -44,9 +44,9 @@ const CreditsExtension = "https://axpace.dev/ext/credits/v1"
 // HubSecurityScheme names the hub-signature scheme on public cards.
 const HubSecurityScheme = "axpaceHub"
 
-// publicCard builds the signed card of a published agent for the public entrance.
-func (h *Hub) publicCard(ac config.Agent) (*a2a.AgentCard, http.Handler, error) {
-	p := ac.Publish
+// publicCard builds the signed card of a published space for the public entrance.
+func (h *Hub) publicCard(sc config.Space) (*a2a.AgentCard, http.Handler, error) {
+	p := sc.Publish
 	base := strings.TrimRight(h.opts.Public.URL, "/")
 	in, out := p.Input, p.Output
 	if len(in) == 0 {
@@ -55,22 +55,22 @@ func (h *Hub) publicCard(ac config.Agent) (*a2a.AgentCard, http.Handler, error) 
 	if len(out) == 0 {
 		out = []string{"text/plain"}
 	}
-	desc := ac.Description
+	desc := sc.Description
 	if p.Skill != "" && desc == "" {
 		desc = p.Skill
 	}
 	if desc == "" {
-		desc = ac.Name
+		desc = sc.Name
 	}
 	skill := p.Skill
 	if skill == "" {
 		skill = desc
 	}
 	card := &a2a.AgentCard{
-		Name:                ac.Name,
+		Name:                sc.Name,
 		Description:         desc,
 		Version:             "0.1.0",
-		SupportedInterfaces: []*a2a.AgentInterface{a2a.NewAgentInterface(base+"/a/"+ac.Name, a2a.TransportProtocolHTTPJSON)},
+		SupportedInterfaces: []*a2a.AgentInterface{a2a.NewAgentInterface(base+"/a/"+sc.Name, a2a.TransportProtocolHTTPJSON)},
 		DefaultInputModes:   in,
 		DefaultOutputModes:  out,
 		Capabilities: a2a.AgentCapabilities{
@@ -82,7 +82,7 @@ func (h *Hub) publicCard(ac config.Agent) (*a2a.AgentCard, http.Handler, error) 
 			}},
 		},
 		Skills: []a2a.AgentSkill{{
-			ID: ac.Name, Name: skill, Description: desc, Tags: p.Tags, Examples: p.Examples,
+			ID: sc.Name, Name: skill, Description: desc, Tags: p.Tags, Examples: p.Examples,
 			InputModes: in, OutputModes: out,
 		}},
 		SecuritySchemes: a2a.NamedSecuritySchemes{
@@ -146,13 +146,13 @@ func (h *Hub) PublicHandler() http.Handler {
 	return mux
 }
 
-func (h *Hub) publishedAgents() []*agent {
-	h.amu.RLock()
-	defer h.amu.RUnlock()
-	var out []*agent
-	for _, a := range h.agents {
-		if a.pubCardH != nil {
-			out = append(out, a)
+func (h *Hub) publishedSpaces() []*space {
+	h.smu.RLock()
+	defer h.smu.RUnlock()
+	var out []*space
+	for _, s := range h.spaces {
+		if s.pubCardH != nil {
+			out = append(out, s)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].cfg.Name < out[j].cfg.Name })
@@ -166,9 +166,9 @@ func (h *Hub) handleDirectory(w http.ResponseWriter, r *http.Request) {
 		JWKS:   identity.JWKS{Keys: []identity.JWK{identity.PublicJWK(h.opts.Key.Public().(ed25519.PublicKey))}},
 		Agents: []json.RawMessage{},
 	}
-	for _, a := range h.publishedAgents() {
+	for _, s := range h.publishedSpaces() {
 		rec := &bufferedWriter{header: http.Header{}}
-		a.pubCardH.ServeHTTP(rec, r)
+		s.pubCardH.ServeHTTP(rec, r)
 		if rec.status != 0 && rec.status != http.StatusOK {
 			continue
 		}
@@ -177,19 +177,19 @@ func (h *Hub) handleDirectory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dir)
 }
 
-// routePublic serves published agents only; anything else looks like it doesn't exist.
+// routePublic serves published spaces only; anything else looks like it doesn't exist.
 func (h *Hub) routePublic(w http.ResponseWriter, r *http.Request) {
 	name, tail, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/a/"), "/")
-	a, ok := h.agent(name)
-	if !ok || a.pubCardH == nil {
+	s, ok := h.space(name)
+	if !ok || s.pubCardH == nil {
 		http.NotFound(w, r)
 		return
 	}
 	if (tail == "" && !strings.HasSuffix(r.URL.Path, "/")) || "/"+tail == a2asrv.WellKnownAgentCardPath {
-		a.pubCardH.ServeHTTP(w, r)
+		s.pubCardH.ServeHTTP(w, r)
 		return
 	}
-	who, status, err := h.authenticatePeer(r, a)
+	who, status, err := h.authenticatePeer(r, s)
 	if err != nil {
 		if status == http.StatusUnauthorized {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="axpace"`)
@@ -197,13 +197,13 @@ func (h *Hub) routePublic(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), status)
 		return
 	}
-	limits := a.cfg.Publish.Approval.Limits.WithDefaults()
+	limits := s.cfg.Publish.Approval.Limits.WithDefaults()
 	r.Body = http.MaxBytesReader(w, r.Body, int64(limits.MaxInputMB)<<20*4/3+1<<20) // base64 inflates files by 4/3
-	a.pubRest.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, who)))
+	s.pubRest.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, who)))
 }
 
-// authenticatePeer checks the hub token of a request to a published agent.
-func (h *Hub) authenticatePeer(r *http.Request, a *agent) (caller, int, error) {
+// authenticatePeer checks the hub token of a request to a published space.
+func (h *Hub) authenticatePeer(r *http.Request, s *space) (caller, int, error) {
 	auth := r.Header.Get("Authorization")
 	tok, ok := strings.CutPrefix(auth, "Bearer ")
 	if !ok || tok == "" {
@@ -213,7 +213,7 @@ func (h *Hub) authenticatePeer(r *http.Request, a *agent) (caller, int, error) {
 		}
 		return caller{who: Anonymous, remote: true}, 0, nil
 	}
-	want := a.pubCard.SupportedInterfaces[0].URL
+	want := s.pubCard.SupportedInterfaces[0].URL
 	now := h.opts.Now()
 	claims, err := identity.VerifyToken(tok, func(aud string) bool { return strings.TrimRight(aud, "/") == want }, now)
 	if err != nil {

@@ -21,7 +21,7 @@ import (
 	"github.com/axpace/axpace/internal/store"
 )
 
-func startRecoverableHub(t *testing.T, dbPath, dir string, key ed25519.PrivateKey, pubAddr string, agents ...config.Agent) (h *hub.Hub, sock, publicURL string, stop func()) {
+func startRecoverableHub(t *testing.T, dbPath, dir string, key ed25519.PrivateKey, pubAddr string, spaces ...config.Space) (h *hub.Hub, sock, publicURL string, stop func()) {
 	t.Helper()
 	db, err := store.Open(dbPath)
 	if err != nil {
@@ -45,7 +45,7 @@ func startRecoverableHub(t *testing.T, dbPath, dir string, key ed25519.PrivateKe
 		pub.URL = publicURL
 	}
 	opts := hub.Options{
-		Socket: sock, HubID: identity.HubIDOf(key), Key: key, Public: pub, MaxHops: 3, Agents: agents,
+		Socket: sock, HubID: identity.HubIDOf(key), Key: key, Public: pub, MaxHops: 3, Spaces: spaces,
 		DB: db, WorkDir: filepath.Join(dir, "work"), FilesDir: filepath.Join(dir, "files"),
 		PollMin: 20 * time.Millisecond, PollMax: 100 * time.Millisecond, RefreshEvery: -1,
 	}
@@ -110,25 +110,25 @@ func TestRecoverLocalMailboxAndInputRequired(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "axpace.db")
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
-	agents := []config.Agent{
-		{Name: "codex", Kind: config.KindLocal, Cwd: dir},
-		{Name: "claude", Kind: config.KindLocal, Cwd: dir},
+	spaces := []config.Space{
+		{Name: "codex", Runner: config.RunnerMailbox, Cwd: dir},
+		{Name: "claude", Runner: config.RunnerMailbox, Cwd: dir},
 	}
 
 	// Run #1: enqueue one pending task for codex, and move one task for claude to input-required.
-	_, sock1, _, stop1 := startRecoverableHub(t, dbPath, dir, key, "", agents...)
+	_, sock1, _, stop1 := startRecoverableHub(t, dbPath, dir, key, "", spaces...)
 	tCodex := sendAsync(t, sock1, "codex", "재시작 전 일감")
 	tClaude := sendAsync(t, sock1, "claude", "질문이 필요한 일감")
 
 	// Wait until both tasks sit in their mailboxes, then make claude ask a question.
 	var items []executor.WorkItem
-	if err := hub.Admin(ctx, sock1, "/axpace/api/work?agent=claude&status=pending&wait=5", &items); err != nil || len(items) != 1 {
+	if err := hub.Admin(ctx, sock1, "/axpace/api/work?space=claude&status=pending&wait=5", &items); err != nil || len(items) != 1 {
 		t.Fatalf("claude work = %+v %v", items, err)
 	}
 	if err := hub.AdminDo(ctx, sock1, http.MethodPost, "/axpace/api/work/"+string(tClaude.ID)+"/ask", map[string]string{"question": "어느 환경인가요?"}, nil); err != nil {
 		t.Fatalf("ask: %v", err)
 	}
-	if err := hub.Admin(ctx, sock1, "/axpace/api/work?agent=codex&status=pending&wait=5", &items); err != nil || len(items) != 1 {
+	if err := hub.Admin(ctx, sock1, "/axpace/api/work?space=codex&status=pending&wait=5", &items); err != nil || len(items) != 1 {
 		t.Fatalf("codex work = %+v %v", items, err)
 	}
 
@@ -136,7 +136,7 @@ func TestRecoverLocalMailboxAndInputRequired(t *testing.T) {
 	stop1()
 
 	// Run #2: reopen the same DB and call Recover.
-	h2, sock2, _, stop2 := startRecoverableHub(t, dbPath, dir, key, "", agents...)
+	h2, sock2, _, stop2 := startRecoverableHub(t, dbPath, dir, key, "", spaces...)
 	defer stop2()
 	rep, err := h2.Recover(ctx)
 	if err != nil {
@@ -148,7 +148,7 @@ func TestRecoverLocalMailboxAndInputRequired(t *testing.T) {
 
 	// Codex's task is back in its mailbox and can be claimed & completed.
 	var got []executor.WorkItem
-	if err := hub.Admin(ctx, sock2, "/axpace/api/work?agent=codex&status=pending", &got); err != nil || len(got) != 1 || got[0].TaskID != string(tCodex.ID) {
+	if err := hub.Admin(ctx, sock2, "/axpace/api/work?space=codex&status=pending", &got); err != nil || len(got) != 1 || got[0].TaskID != string(tCodex.ID) {
 		t.Fatalf("recovered codex work = %+v %v", got, err)
 	}
 	var claimed executor.WorkItem
@@ -170,7 +170,7 @@ func TestRecoverLocalMailboxAndInputRequired(t *testing.T) {
 	doneReply := make(chan error, 1)
 	go func() {
 		var w []executor.WorkItem
-		if err := hub.Admin(ctx, sock2, "/axpace/api/work?agent=claude&status=pending&wait=5", &w); err != nil || len(w) == 0 {
+		if err := hub.Admin(ctx, sock2, "/axpace/api/work?space=claude&status=pending&wait=5", &w); err != nil || len(w) == 0 {
 			doneReply <- err
 			return
 		}
@@ -206,8 +206,8 @@ func TestRecoverPendingApprovalAndOutgoingPeer(t *testing.T) {
 	dirB := t.TempDir()
 	dbB := filepath.Join(dirB, "axpace.db")
 	_, keyB, _ := ed25519.GenerateKey(rand.Reader)
-	artist := config.Agent{
-		Name: "artist", Kind: config.KindLocal, Cwd: dirB,
+	artist := config.Space{
+		Name: "artist", Runner: config.RunnerMailbox, Cwd: dirB,
 		Publish: &config.Publish{
 			Skill: "컨셉 아트", Output: []string{"image/png"},
 			Approval: config.Approval{Default: config.ApproveManual},
@@ -280,7 +280,7 @@ func TestRecoverPendingApprovalAndOutgoingPeer(t *testing.T) {
 	if err := hB2.Decide(ctx, a2a.TaskID(remoteTaskID), true, ""); err != nil {
 		t.Fatalf("Decide after restart: %v", err)
 	}
-	q := url.Values{"agent": {"artist"}, "status": {executor.WorkPending}, "wait": {"5"}}
+	q := url.Values{"space": {"artist"}, "status": {executor.WorkPending}, "wait": {"5"}}
 	var items []executor.WorkItem
 	if err := hub.Admin(ctx, sockB2, "/axpace/api/work?"+q.Encode(), &items); err != nil || len(items) != 1 {
 		t.Fatalf("artist recovered mailbox = %+v %v", items, err)

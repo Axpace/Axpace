@@ -36,8 +36,8 @@ func TestTaskWatchAndTree(t *testing.T) {
 			workerDone <- err
 			return
 		}
-		// Claude delegates to codex asynchronously via A2A client with Identity{Agent: "claude"}.
-		c, err := hub.NewClient(ctx, sock, "codex", hub.Identity{Agent: "claude"})
+		// Claude delegates to codex asynchronously via A2A client with Identity{Space: "claude"}.
+		c, err := hub.NewClient(ctx, sock, "codex", hub.Identity{Space: "claude"})
 		if err != nil {
 			workerDone <- err
 			return

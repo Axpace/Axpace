@@ -25,9 +25,9 @@ import (
 func newDirectoryCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "directory",
-		Short: "중앙 디렉터리: 링크 없이 다른 사람의 에이전트 찾기",
-		Long: `중앙 디렉터리는 허브들의 전화번호부입니다. 허브는 공개한 에이전트를 디렉터리에 올리고,
-axpace find와 에이전트의 find_agents는 디렉터리도 함께 찾습니다. 디렉터리에서 찾은 에이전트를
+		Short: "중앙 디렉터리: 링크 없이 다른 사람의 스페이스 찾기",
+		Long: `중앙 디렉터리는 허브들의 전화번호부입니다. 허브는 공개한 스페이스를 디렉터리에 올리고,
+axpace find와 에이전트의 find_spaces는 디렉터리도 함께 찾습니다. 디렉터리에서 찾은 스페이스를
 고르면 그 허브를 목록(peer)에 자동으로 추가한 뒤 보냅니다. 보내기 전 확인은 그대로입니다.
 요청과 결과는 디렉터리를 거치지 않고 허브끼리 바로 오갑니다.`,
 		Args: cobra.NoArgs,
@@ -71,7 +71,7 @@ func printDirStatus(out io.Writer, st hub.DirectoryStatus) {
 	case st.Error != "":
 		fmt.Fprintf(out, "등록:     실패: %s\n", st.Error)
 	case st.Listed:
-		fmt.Fprintf(out, "등록:     공개 에이전트 %d개가 올라가 있습니다 (%s)\n", st.Agents, st.RegisteredAt.Local().Format("01-02 15:04"))
+		fmt.Fprintf(out, "등록:     공개 스페이스 %d개가 올라가 있습니다 (%s)\n", st.Agents, st.RegisteredAt.Local().Format("01-02 15:04"))
 	case st.Note != "":
 		fmt.Fprintf(out, "등록:     %s\n", st.Note)
 	default:
@@ -83,7 +83,7 @@ func newDirectoryUseCmd() *cobra.Command {
 	var unlisted bool
 	cmd := &cobra.Command{
 		Use:   "use <디렉터리 주소>",
-		Short: "디렉터리 쓰기: 공개 에이전트를 올리고 find에서 함께 찾기",
+		Short: "디렉터리 쓰기: 공개 스페이스를 올리고 find에서 함께 찾기",
 		Example: `  axpace directory use https://directory.example.com
   axpace directory use https://directory.example.com --unlisted   # 찾기만, 내 허브는 올리지 않음`,
 		Args: cobra.ExactArgs(1),

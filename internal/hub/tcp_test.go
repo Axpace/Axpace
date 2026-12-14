@@ -41,7 +41,7 @@ func startTCP(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := hub.New(hub.Options{Socket: sock, DB: newDB(t), Agents: []config.Agent{echo("alpha"), echo("beta")}})
+	h, err := hub.New(hub.Options{Socket: sock, DB: newDB(t), Spaces: []config.Space{echo("alpha"), echo("beta")}})
 	if err != nil {
 		t.Fatal(err)
 	}

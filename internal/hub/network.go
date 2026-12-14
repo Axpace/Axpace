@@ -75,8 +75,8 @@ func (h *Hub) routePeer(w http.ResponseWriter, r *http.Request) {
 	a.restH.ServeHTTP(w, r)
 }
 
-// peerAgent returns the stand-in (proxy) of another person's agent, building it on first use.
-func (h *Hub) peerAgent(ctx context.Context, ref string) (*agent, error) {
+// peerAgent returns the stand-in (proxy) of another person's space, building it on first use.
+func (h *Hub) peerAgent(ctx context.Context, ref string) (*space, error) {
 	h.pmu.Lock()
 	a, ok := h.peers[ref]
 	h.pmu.Unlock()
@@ -84,7 +84,7 @@ func (h *Hub) peerAgent(ctx context.Context, ref string) (*agent, error) {
 		return a, nil
 	}
 	if h.opts.Key == nil {
-		return nil, errors.New("허브 키가 없어 다른 사람의 에이전트를 쓸 수 없습니다")
+		return nil, errors.New("허브 키가 없어 다른 사람의 스페이스를 쓸 수 없습니다")
 	}
 	peer, pa, err := h.opts.DB.PeerAgent(ctx, ref)
 	if err != nil {
@@ -117,10 +117,10 @@ func (h *Hub) peerAgent(ctx context.Context, ref string) (*agent, error) {
 	rh := a2asrv.NewHandler(proxy,
 		a2asrv.WithTaskStore(ts),
 		a2asrv.WithLogger(h.log.With("peer", ref)),
-		a2asrv.WithCallInterceptors(&callerInterceptor{hub: h, agent: ref, peer: true}),
+		a2asrv.WithCallInterceptors(&callerInterceptor{hub: h, space: ref, peer: true}),
 	)
 	rest := http.StripPrefix("/p/"+ref, a2asrv.NewRESTHandler(rh))
-	a = &agent{card: card, store: ts, exec: proxy, rest: rest, restH: h.authenticate(rest), peer: ref}
+	a = &space{card: card, store: ts, exec: proxy, rest: rest, restH: h.authenticate(rest), peer: ref}
 	h.pmu.Lock()
 	if old, ok := h.peers[ref]; ok {
 		a = old
@@ -453,11 +453,11 @@ func (h *Hub) Find(ctx context.Context, query, output, exclude string) (FindResu
 	}
 	var all []Candidate
 	for _, n := range h.names() {
-		a, ok := h.agent(n)
+		s, ok := h.space(n)
 		if !ok || n == exclude {
 			continue
 		}
-		c := cardCandidate(n, a.card)
+		c := cardCandidate(n, s.card)
 		c.Mine, c.Signed, c.Source = true, true, SourceMine
 		all = append(all, c)
 	}
@@ -576,7 +576,7 @@ func (h *Hub) Propose(ctx context.Context, req ProposeRequest) (*store.Proposal,
 		// Found in the directory: remember its hub so choosing it can add it to the catalog.
 		hit, ok := h.directoryHit(c.Agent)
 		if !ok {
-			return nil, fmt.Errorf("후보 %s: 모르는 에이전트입니다 (find_agents / axpace find로 먼저 찾으세요)", c.Agent)
+			return nil, fmt.Errorf("후보 %s: 모르는 스페이스입니다 (find_spaces / axpace find로 먼저 찾으세요)", c.Agent)
 		}
 		req.Candidates[i].URL, req.Candidates[i].HubID = hit.URL, hit.HubID
 	}
@@ -679,8 +679,8 @@ func (h *Hub) Choose(ctx context.Context, id, choice string) (*store.Proposal, *
 		return nil, nil, err
 	}
 
-	as := Identity{Agent: p.From, Context: p.FromContext}
-	if _, ok := h.agent(p.From); !ok {
+	as := Identity{Space: p.From, Context: p.FromContext}
+	if _, ok := h.space(p.From); !ok {
 		as = Identity{}
 	}
 	fail := func(err error) (*store.Proposal, *a2a.Task, error) {

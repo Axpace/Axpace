@@ -1,6 +1,6 @@
 # Axpace 설계 문서 (v3)
 
-> 상태: 4단계 + 중앙 디렉터리 + 로컬 메일함 전환(ACP 제거) 반영 · 작성일 2026-12-11 · 갱신 2026-12-14
+> 상태: 4단계 + 중앙 디렉터리 + Space 모델 & 네이티브 CLI 실행기(claude/codex) 반영 · 작성일 2026-12-11 · 갱신 2026-12-14
 >
 > 기준 버전: A2A 프로토콜 **v1.0**, [a2aproject/a2a-go](https://github.com/a2aproject/a2a-go) **v2.9.0** (`github.com/a2aproject/a2a-go/v2`, Go 1.26 이상)
 
@@ -46,7 +46,8 @@ SDK 구조와 설계에서 쓰는 부분은 다음과 같다.
 
 - **서버**: `AgentExecutor` → `a2asrv.NewHandler` → JSON-RPC/REST 핸들러. 에이전트마다 `NewHandler`와 태스크 저장소를 따로 두고 `/a/{name}` 경로에 붙여 한 서버에서 여러 에이전트를 호스팅한다.
 - **클라이언트**: 카드 resolve → `a2aclient.NewFromCard` → `SendMessage`/`SendStreamingMessage`. 인증은 `AuthInterceptor`와 `oauth.Manager`.
-- **로컬 메일함 실행기 (`Mailbox`)**: ACP 어댑터 프로세스를 따로 띄우지 않고, 요청이 오면 에이전트 전용 메일함 큐에 넣는다. 작업 디렉터리에서 실행 중인 에이전트(Claude Code, Codex 등)가 `axpace work watch --claim` CLI(스킬) 또는 `axpace mcp --as <이름>` MCP 도구로 일감을 꺼내 현재 세션에서 처리하고 `done`/`ask`/`fail`을 반납한다.
+- **네이티브 CLI 실행기 (`CLI`, `claude`/`codex`)**: ACP 어댑터나 PTY 없이 요청이 들어오면 스페이스 폴더(`cwd`)에서 `claude -p --output-format json` 또는 `codex exec --json`을 직접 실행한다. SQLite `cli_sessions` 테이블에 대화(`context_id`)별 세션 ID를 저장해 후속 턴은 `--resume` / `codex exec resume`으로 이어간다. 내 스페이스 호출에는 `axpace mcp --as <space>`를 자동 주입하고, 외부 공개 요청에는 전용 격리 폴더(`~/.axpace/work/<space>/<context>`)와 제한 모드(`--restricted --strict-mcp-config`, `--sandbox workspace-write --ignore-user-config`)를 적용한다.
+- **메일함 실행기 (`Mailbox`, `mailbox`)**: 이미 열려 있는 대화형 세션이 직접 일감을 받고 싶을 때 사용. 요청이 오면 스페이스 전용 메일함 큐에 넣고, 세션이 `axpace work watch --claim` CLI(스킬) 또는 `axpace mcp --as <이름>` MCP 도구로 일감을 꺼내 처리하고 `done`/`ask`/`fail`을 반납한다.
 
 ## 3. 전체 구조
 
@@ -73,10 +74,11 @@ SDK 구조와 설계에서 쓰는 부분은 다음과 같다.
 | 용어 | 의미 |
 |---|---|
 | 허브 | 사용자 한 명의 `axpace serve` 프로세스. 고유 키 쌍과 허브 ID를 가진다 |
-| 내 에이전트 | 내 허브에 등록된 에이전트. 기본은 비공개 |
-| 공개 에이전트 | 내 에이전트 중 다른 사람에게 내놓은 것. 공개 URL로 카드와 A2A 엔드포인트가 열린다 |
-| 피어 에이전트 | 다른 사람이 공개한 에이전트. 카드를 내 카탈로그에 추가해서 쓴다 |
-| 카탈로그 | 내가 요청을 보낼 수 있는 모든 에이전트 카드 목록 (내 것 + 피어) |
+| 스페이스 (Space) | 용도별로 등록한 작업용 폴더 (`cwd`, `runner`, `description`, `publish`). 기본은 비공개 |
+| 에이전트 (Agent) | 요청이 들어왔을 때 해당 Space 안에서 실행되는 에이전트 세션 |
+| 공개 스페이스 | 내 스페이스 중 다른 사람에게 내놓은 것. 공개 URL로 A2A 카드와 엔드포인트가 열린다 |
+| 피어 스페이스 | 다른 사람이 공개한 스페이스. 카드를 내 카탈로그에 추가해서 쓴다 |
+| 카탈로그 | 내가 요청을 보낼 수 있는 모든 카드 목록 (내 스페이스 + 피어) |
 
 ## 4. 카탈로그와 에이전트 찾기
 
@@ -102,15 +104,17 @@ CLI에서 직접 요청할 때도 같다. `axpace find "캐릭터 컨셉 아트 
 
 피어 에이전트로 가는 요청은 내 코드나 파일이 다른 사람에게 가는 일이므로 **매번 사용자 확인을 받는다.** 확인 화면에는 받는 사람(허브 ID, 에이전트), 보낼 메시지 전문, 첨부 파일 목록이 나온다. 신뢰한 상대에게 자동 전송하는 옵션은 두지 않는다. 내 에이전트끼리의 요청은 확인하지 않는다.
 
-## 5. 에이전트 종류와 등록
+## 5. 스페이스 러너와 등록
 
-| kind | 예 | 연결 방식 | Executor |
+| runner | 예 | 실행 방식 | Executor |
 |---|---|---|---|
-| `local` | Claude Code, Codex 등 로컬 세션 | 작업 디렉터리의 에이전트가 `axpace work` CLI 또는 `axpace mcp`로 메일함에서 일감을 받아 처리하고 응답 | `Mailbox` (`internal/executor/mailbox.go`) |
-| `echo` | 테스트용 에코 에이전트 | 인메모리 즉시 응답 / `@대상` 전달 | `Echo` (`internal/executor/echo.go`) |
-| `remote-a2a` | 피어 에이전트, A2A 엔드포인트가 있는 원격 에이전트 | 허브가 A2A 클라이언트로 호출 | `Proxy` (`internal/executor/proxy.go`) |
+| `claude` (기본) | Claude Code | 요청 시 Space 폴더에서 `claude -p --output-format json` 직접 실행, `--resume`으로 대화 유지, 소유자 호출에 MCP 자동 주입, 외부 요청은 `--restricted` 격리 | `CLI` (`internal/executor/cli.go`) |
+| `codex` | Codex CLI | 요청 시 Space 폴더에서 `codex exec --json --sandbox workspace-write` 직접 실행, `exec resume`으로 대화 유지 | `CLI` (`internal/executor/cli.go`) |
+| `mailbox` | 열려 있는 대화형 세션 | 세션이 `axpace work` CLI 또는 `axpace mcp`로 메일함에서 일감을 받아 처리하고 응답 | `Mailbox` (`internal/executor/mailbox.go`) |
+| `echo` | 테스트용 에코 스페이스 | 인메모리 즉시 응답 / `@대상` 전달 | `Echo` (`internal/executor/echo.go`) |
+| `remote-a2a` | 피어 스페이스, A2A 엔드포인트가 있는 원격 에이전트 | 허브가 A2A 클라이언트로 호출 | `Proxy` (`internal/executor/proxy.go`) |
 | `remote-bridge` | A2A가 없는 원격 개인 에이전트 | 원격 에이전트가 MCP 커넥터로 허브에 붙어 요청을 가져가고 응답 | `Mailbox` (이후 단계) |
-| `human` | `me`, 또는 사람이 직접 처리하는 공개 에이전트 | 사용자가 CLI로 확인하고 응답 | `Mailbox` (이후 단계) |
+| `human` | 사람이 직접 처리하는 공개 스페이스 | 사용자가 CLI로 확인하고 응답 | `Mailbox` (이후 단계) |
 
 `human` 종류는 전문가가 에이전트 없이도, 또는 에이전트 결과를 직접 다듬어서 보내고 싶을 때 쓴다. 요청자 입장에서는 똑같은 A2A 에이전트로 보인다.
 
@@ -269,16 +273,15 @@ axpace autostart install | uninstall | status # 로그인 시 허브 자동 시�
 axpace token                                  # TCP 입구용 토큰
 axpace whoami                                 # 허브 ID, 공개 URL, 공유 링크
 
-# 내 에이전트
-axpace agent add <name> [--cwd DIR] [--description "..."]   # 기본 kind: local (메일함)
-axpace agent add <name> --kind echo                         # 테스트용 echo
-axpace agent publish <name> [--skill ...] [--tags ...] [--output ...] [--approval auto|manual|deny] [--per-day N]
-axpace agent unpublish <name>
-axpace agent list | rm <name>
+# 내 스페이스
+axpace space add <name> [--runner claude|codex|mailbox|echo] [--cwd DIR] [--model MODEL] [--bin PATH] [--description "..."]
+axpace space publish <name> [--skill ...] [--tags ...] [--output ...] [--approval auto|manual|deny] [--per-day N]
+axpace space unpublish <name>
+axpace space list | rm <name>
 
-# 로컬 에이전트 일감 처리 (메일함)
-axpace work list [--agent <name>] [--all] [--json]
-axpace work watch [--agent <name>] [--timeout 5m] [--claim] [--json]
+# mailbox 스페이스 일감 처리
+axpace work list [--space <name>] [--all] [--json]
+axpace work watch [--space <name>] [--timeout 5m] [--claim] [--json]
 axpace work claim <task-id>
 axpace work done <task-id> "<결과|->" [--file PATH]
 axpace work ask <task-id> "<질문>"
@@ -363,6 +366,7 @@ internal/config/
 
 | 2026-12-14 | ACP 제거 및 메일함 전환 | 서드파티 ACP 어댑터(`local-acp`, `a2aacp`)를 제거하고 `local` (`Mailbox`) 실행기로 전환. 작업 디렉터리에서 이미 실행 중인 에이전트가 `axpace work watch --claim` / `done` / `ask` / `fail` CLI(스킬) 또는 `axpace mcp --as <이름>`으로 일감을 직접 받아 처리한다 |
 | 2026-12-14 | 재시작 복구 및 CLI 편의 기능 | 허브 재시작 시 로컬 메일함·승인 대기·`input-required`·피어 폴링을 SQLite에서 복구(`Hub.Recover`). `task watch`, `task tree`, `tunnel`, `autostart` CLI 추가. 중·장기 로드맵은 [docs/roadmap.md](roadmap.md)로 분리 |
+| 2026-12-14 | Space 모델 전환 및 네이티브 CLI 러너 | `agent` 등록 개념을 `space`(작업용 폴더)로 완전 교체(`axpace space add/list/rm/publish/unpublish`, `config.yaml`의 `spaces:`). `agent`는 Space 안에서 실행되는 세션으로 정의. `claude`/`codex` 네이티브 CLI 러너(`internal/executor/cli.go`)와 `cli_sessions` 영속화 추가 (PTY/TUI 및 멀티플렉서 자동 깨우기 없이 요청 시 직접 실행·`--resume` 유지) |
 
 ## 참고
 

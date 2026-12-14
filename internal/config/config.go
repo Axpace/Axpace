@@ -11,24 +11,27 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Agent kinds. KindLocal and KindEcho run now; the others are reserved for later steps.
+// Space runners. RunnerClaude, RunnerCodex, RunnerMailbox and RunnerEcho run now;
+// the others are reserved for later steps.
 const (
-	KindLocal        = "local"
-	KindEcho         = "echo"
-	KindRemoteA2A    = "remote-a2a"
-	KindRemoteBridge = "remote-bridge"
-	KindHuman        = "human"
+	RunnerClaude       = "claude"
+	RunnerCodex        = "codex"
+	RunnerMailbox      = "mailbox"
+	RunnerEcho         = "echo"
+	RunnerRemoteA2A    = "remote-a2a"
+	RunnerRemoteBridge = "remote-bridge"
+	RunnerHuman        = "human"
 )
 
-// SupportedKinds lists the kinds the hub can run now.
-var SupportedKinds = []string{KindLocal, KindEcho}
+// SupportedRunners lists the runners the hub can execute now.
+var SupportedRunners = []string{RunnerClaude, RunnerCodex, RunnerMailbox, RunnerEcho}
 
-// PlannedKinds lists kinds from the design that are not implemented yet, with the step that adds them.
-// Other people's A2A agents are added with `axpace peer add`, not as a kind.
-var PlannedKinds = map[string]string{
-	KindRemoteA2A:    "5단계 (다른 사람의 에이전트는 axpace peer add로 추가하세요)",
-	KindRemoteBridge: "5단계",
-	KindHuman:        "이후 단계",
+// PlannedRunners lists runners from the roadmap that are not implemented yet.
+// Other people's published spaces are added with `axpace peer add`, not as a runner.
+var PlannedRunners = map[string]string{
+	RunnerRemoteA2A:    "5단계 (다른 사람의 스페이스는 axpace peer add로 추가하세요)",
+	RunnerRemoteBridge: "5단계",
+	RunnerHuman:        "5단계",
 }
 
 // File names inside the home directory.
@@ -40,37 +43,41 @@ const (
 	SocketFile = "axpace.sock"
 	// TCPTokenFile holds the bearer token for the optional loopback TCP listener.
 	TCPTokenFile = "tcp.token"
-	// DBFile is the SQLite database with tasks and catalog data.
+	// DBFile is the SQLite database with tasks, CLI session mappings and catalog data.
 	DBFile = "axpace.db"
 	// LogDir holds the background hub log (hub.log).
 	LogDir = "logs"
-	// WorkDir holds the isolated folders of published agents: work/<agent>/<conversation>.
+	// WorkDir holds the isolated folders for external requests to published spaces: work/<space>/<conversation>.
 	WorkDir = "work"
-	// FilesDir holds files received from other people's agents: files/<task>/<name>.
+	// FilesDir holds files received from peers or attached to incoming requests.
 	FilesDir = "files"
 )
 
-// Agent is one agent registered on this hub.
-type Agent struct {
+// Space is one dedicated workspace registered on this hub.
+// Each request sent to a Space runs an Agent session inside it (using Runner).
+type Space struct {
 	Name        string `yaml:"name"`
-	Kind        string `yaml:"kind"`
+	Runner      string `yaml:"runner"`
 	Description string `yaml:"description,omitempty"`
-	// Cwd is the working folder where a local agent session runs. Used for display and to
-	// match `axpace work` automatically when --agent is omitted.
+	// Cwd is the working folder of this Space. Agent sessions run here (owner calls).
 	Cwd string `yaml:"cwd,omitempty"`
-	// URL of a remote-a2a agent (step 5).
+	// Model optionally overrides the model passed to claude or codex.
+	Model string `yaml:"model,omitempty"`
+	// Bin optionally overrides the executable path for claude or codex (default: "claude" / "codex").
+	Bin string `yaml:"bin,omitempty"`
+	// URL of a remote-a2a space (step 5).
 	URL string `yaml:"url,omitempty"`
-	// Publish makes the agent available to other people through the public entrance. Nil: private.
+	// Publish makes the space available to other people through the public entrance. Nil: private.
 	Publish *Publish `yaml:"publish,omitempty"`
 }
 
-// Publish describes how an agent is offered to other people (design §5.1, §6.3).
+// Publish describes how a space is offered to other people (design §5.1, §6.3).
 type Publish struct {
-	// Skill is what the agent does, in one line; it goes on the public card.
+	// Skill is what agents in this space do, in one line; it goes on the public card.
 	Skill string `yaml:"skill,omitempty"`
-	// Tags help other people's agents find it (e.g. art, character).
+	// Tags help other people find it (e.g. art, character).
 	Tags []string `yaml:"tags,omitempty"`
-	// Output lists the MIME types the agent can return (e.g. image/png). Default text/plain.
+	// Output lists the MIME types the space can return (e.g. image/png). Default text/plain.
 	Output []string `yaml:"output,omitempty"`
 	// Input lists the MIME types it accepts. Default text/plain.
 	Input []string `yaml:"input,omitempty"`
@@ -89,7 +96,7 @@ const (
 	ApproveDeny   = "deny"
 )
 
-// Approval is the approval policy of a published agent.
+// Approval is the approval policy of a published space.
 type Approval struct {
 	// Default applies when no rule matches: auto, manual (default) or deny.
 	Default string `yaml:"default,omitempty"`
@@ -187,16 +194,14 @@ type Config struct {
 	// A2A tools that cannot use a Unix socket. It requires the token in tcp.token. Off by default.
 	TCP     string `yaml:"tcp,omitempty"`
 	MaxHops int    `yaml:"maxHops,omitempty"`
-	// Public is the public entrance for published agents (step 4).
+	// Public is the public entrance for published spaces.
 	Public Public `yaml:"public,omitempty"`
 	// Directory is the central directory of hubs (design §7.5).
 	Directory Directory `yaml:"directory,omitempty"`
-	Agents    []Agent   `yaml:"agents"`
+	Spaces    []Space   `yaml:"spaces"`
 }
 
-// Directory configures the central directory: a phone book of hubs and their published agents,
-// so finding other people's agents needs no link. The hub registers its published agents there
-// (when the public entrance is open) and find also searches it.
+// Directory configures the central directory: a phone book of hubs and their published spaces.
 type Directory struct {
 	// URL is the directory's address (e.g. https://directory.example.com). Empty: not used.
 	URL string `yaml:"url,omitempty"`
@@ -204,7 +209,7 @@ type Directory struct {
 	Unlisted bool `yaml:"unlisted,omitempty"`
 }
 
-// DefaultMaxHops limits how deep agent-to-agent call chains can go.
+// DefaultMaxHops limits how deep space-to-space call chains can go.
 const DefaultMaxHops = 5
 
 // Home returns the hub's home directory: $AXPACE_HOME or ~/.axpace.
@@ -220,7 +225,6 @@ func Home() (string, error) {
 }
 
 // SocketPath returns where the hub listens: $AXPACE_SOCKET, then config, then <home>/axpace.sock.
-// Agent processes started by the hub get AXPACE_SOCKET in their environment.
 func SocketPath(home string, c *Config) string {
 	if s := os.Getenv("AXPACE_SOCKET"); s != "" {
 		return s
@@ -234,7 +238,7 @@ func SocketPath(home string, c *Config) string {
 // ErrNotInitialized is returned when config.yaml does not exist.
 var ErrNotInitialized = errors.New("axpace가 초기화되지 않았습니다. 먼저 `axpace init`을 실행하세요")
 
-// Load reads config.yaml from home.
+// Load reads config.yaml from home (migrating legacy `agents:` entries into `spaces:` in memory).
 func Load(home string) (*Config, error) {
 	b, err := os.ReadFile(filepath.Join(home, ConfigFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -246,6 +250,30 @@ func Load(home string) (*Config, error) {
 	var c Config
 	if err := yaml.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", ConfigFile, err)
+	}
+	if len(c.Spaces) == 0 {
+		var legacy struct {
+			Agents []struct {
+				Name        string   `yaml:"name"`
+				Kind        string   `yaml:"kind"`
+				Description string   `yaml:"description"`
+				Cwd         string   `yaml:"cwd"`
+				URL         string   `yaml:"url"`
+				Publish     *Publish `yaml:"publish"`
+			} `yaml:"agents"`
+		}
+		if yaml.Unmarshal(b, &legacy) == nil && len(legacy.Agents) > 0 {
+			for _, a := range legacy.Agents {
+				runner := a.Kind
+				if runner == "local" {
+					runner = RunnerMailbox
+				}
+				c.Spaces = append(c.Spaces, Space{
+					Name: a.Name, Runner: runner, Description: a.Description,
+					Cwd: a.Cwd, URL: a.URL, Publish: a.Publish,
+				})
+			}
+		}
 	}
 	if c.MaxHops <= 0 {
 		c.MaxHops = DefaultMaxHops
@@ -262,21 +290,21 @@ func Save(home string, c *Config) error {
 	return os.WriteFile(filepath.Join(home, ConfigFile), b, 0o600)
 }
 
-// Find returns the agent with the given name, or nil.
-func (c *Config) Find(name string) *Agent {
-	for i := range c.Agents {
-		if c.Agents[i].Name == name {
-			return &c.Agents[i]
+// Find returns the space with the given name, or nil.
+func (c *Config) Find(name string) *Space {
+	for i := range c.Spaces {
+		if c.Spaces[i].Name == name {
+			return &c.Spaces[i]
 		}
 	}
 	return nil
 }
 
-// Remove deletes the agent with the given name and reports whether it existed.
+// Remove deletes the space with the given name and reports whether it existed.
 func (c *Config) Remove(name string) bool {
-	for i := range c.Agents {
-		if c.Agents[i].Name == name {
-			c.Agents = append(c.Agents[:i], c.Agents[i+1:]...)
+	for i := range c.Spaces {
+		if c.Spaces[i].Name == name {
+			c.Spaces = append(c.Spaces[:i], c.Spaces[i+1:]...)
 			return true
 		}
 	}
@@ -293,29 +321,29 @@ func ValidatePeerName(name string) error {
 	return nil
 }
 
-// reservedNames cannot be used for agents.
+// reservedNames cannot be used for spaces.
 var reservedNames = map[string]bool{"me": true, "axpace": true}
 
-// ValidateName checks that name can be used in /a/{name} URLs.
+// ValidateName checks that name can be used in /s/{name} URLs.
 func ValidateName(name string) error {
 	if !nameRe.MatchString(name) {
-		return fmt.Errorf("에이전트 이름 %q: 소문자, 숫자, '-'만 쓸 수 있습니다 (최대 63자)", name)
+		return fmt.Errorf("스페이스 이름 %q: 소문자, 숫자, '-'만 쓸 수 있습니다 (최대 63자)", name)
 	}
 	if reservedNames[name] {
-		return fmt.Errorf("에이전트 이름 %q는 예약되어 있습니다", name)
+		return fmt.Errorf("스페이스 이름 %q는 예약되어 있습니다", name)
 	}
 	return nil
 }
 
-// ValidateKind checks that kind is known and implemented.
-func ValidateKind(kind string) error {
-	for _, k := range SupportedKinds {
-		if k == kind {
+// ValidateRunner checks that runner is known and implemented.
+func ValidateRunner(runner string) error {
+	for _, r := range SupportedRunners {
+		if r == runner {
 			return nil
 		}
 	}
-	if step, ok := PlannedKinds[kind]; ok {
-		return fmt.Errorf("kind %q는 %s에서 지원할 예정입니다", kind, step)
+	if step, ok := PlannedRunners[runner]; ok {
+		return fmt.Errorf("러너 %q는 %s에서 지원할 예정입니다", runner, step)
 	}
-	return fmt.Errorf("알 수 없는 kind %q (지원: %v)", kind, SupportedKinds)
+	return fmt.Errorf("알 수 없는 러너 %q (지원: %v)", runner, SupportedRunners)
 }

@@ -67,7 +67,7 @@ func newInboxCmd() *cobra.Command {
 				for _, p := range proposals {
 					printProposal(out, e, ctx, p)
 				}
-				fmt.Fprintln(out, "  보내기: axpace choose <확인 ID> <번호|peer/agent>   그만두기: axpace choose <확인 ID> --cancel")
+				fmt.Fprintln(out, "  보내기: axpace choose <확인 ID> <번호|peer/space>   그만두기: axpace choose <확인 ID> --cancel")
 				fmt.Fprintln(out)
 			}
 			if len(tasks) > 0 {
@@ -77,7 +77,7 @@ func newInboxCmd() *cobra.Command {
 						fmt.Fprintln(out)
 					}
 					t := ti.Task
-					fmt.Fprintf(out, "task %s  %s  (보낸 쪽 %s, %s)\n", t.ID, ti.Agent, sender(t), when(t))
+					fmt.Fprintf(out, "task %s  %s  (보낸 쪽 %s, %s)\n", t.ID, ti.Space, sender(t), when(t))
 					if len(t.History) > 0 {
 						fmt.Fprintf(out, "  요청: %s\n", oneLine(executor.TextOf(t.History[0]), 100))
 					}
@@ -89,12 +89,12 @@ func newInboxCmd() *cobra.Command {
 				}
 			}
 			if len(pendingWork) > 0 {
-				fmt.Fprintf(out, "■ 에이전트 일감 대기 (%d건)\n", len(pendingWork))
+				fmt.Fprintf(out, "■ 메일함 일감 대기 (%d건)\n", len(pendingWork))
 				for _, item := range pendingWork {
-					fmt.Fprintf(out, "task %s  %s ← %s  (%s)\n", item.TaskID, item.Agent, orDash(item.From), item.CreatedAt.Local().Format("01-02 15:04"))
+					fmt.Fprintf(out, "task %s  %s ← %s  (%s)\n", item.TaskID, item.Space, orDash(item.From), item.CreatedAt.Local().Format("01-02 15:04"))
 					fmt.Fprintf(out, "  요청: %s\n", oneLine(item.Text, 120))
 				}
-				fmt.Fprintln(out, "  처리하기: axpace work watch --agent <이름> --claim   또는   axpace work list")
+				fmt.Fprintln(out, "  처리하기: axpace work watch --space <이름> --claim   또는   axpace work list")
 			}
 			return nil
 		},
@@ -121,13 +121,13 @@ func newReplyCmd() *cobra.Command {
 			if ti.Task.Status.State != a2a.TaskStateInputRequired {
 				return fmt.Errorf("이 작업은 답을 기다리지 않습니다 (상태: %s)", state(ti.Task.Status.State))
 			}
-			if hub.IsPeerRef(ti.Agent) {
+			if hub.IsPeerRef(ti.Space) {
 				// The answer goes to another person: confirm like the request itself.
 				return sendToPeer(cmd, e, hub.ProposeRequest{ReplyTo: args[0], Text: args[1]}, false, timeout)
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
-			client, err := hub.NewClient(ctx, e.socket, ti.Agent, hub.Identity{})
+			client, err := hub.NewClient(ctx, e.socket, ti.Space, hub.Identity{})
 			if err != nil {
 				return err
 			}
@@ -160,16 +160,19 @@ func newMCPCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mcp",
 		Short: "에이전트용 Axpace MCP 서버 (stdio)",
-		Long: "로컬 에이전트가 다른 에이전트를 부르거나(list_agents, find_agents, propose_recipients, send_message, get_task, reply, cancel_task)\n" +
-			"자기 메일함의 일감을 받아 처리할 때(list_work, watch_work, claim_work, complete_work, ask_question, fail_work) 쓰는\n" +
-			"MCP 도구를 stdio로 제공합니다. Claude Code나 Codex의 MCP 서버로 등록해 쓸 수 있습니다.",
+		Long: "스페이스 안에서 실행되는 에이전트가 다른 스페이스를 부르거나(list_spaces, find_spaces, propose_recipients, send_message, get_task, reply, cancel_task)\n" +
+			"mailbox 스페이스의 일감을 받아 처리할 때(list_work, watch_work, claim_work, complete_work, ask_question, fail_work) 쓰는\n" +
+			"MCP 도구를 stdio로 제공합니다. claude 러너에는 자동 주입되며, 수동 세션에서도 MCP 서버로 등록해 쓸 수 있습니다.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if as == "" {
+				as = os.Getenv(executor.EnvSpace)
+			}
 			if as == "" {
 				as = os.Getenv(executor.EnvAgent)
 			}
 			if as == "" {
-				return fmt.Errorf("--as <에이전트>가 필요합니다")
+				return fmt.Errorf("--as <스페이스>가 필요합니다")
 			}
 			socket := os.Getenv(executor.EnvSocket)
 			if socket == "" {
@@ -181,12 +184,12 @@ func newMCPCmd() *cobra.Command {
 			}
 			return mcpserver.Run(cmd.Context(), &mcpserver.Server{
 				Socket:  socket,
-				Agent:   as,
+				Space:   as,
 				Context: os.Getenv(executor.EnvContext),
 			})
 		},
 	}
-	cmd.Flags().StringVar(&as, "as", "", "이 이름의 에이전트로서 호출 (기본: $AXPACE_AGENT)")
+	cmd.Flags().StringVar(&as, "as", "", "이 이름의 스페이스로서 호출 (기본: $AXPACE_SPACE)")
 	return cmd
 }
 
@@ -211,10 +214,10 @@ func oneLine(s string, n int) string {
 // listTasks prints tasks as a table.
 func listTasks(w io.Writer, tasks []hub.TaskInfo) error {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "TASK\t에이전트\t상태\t보낸 쪽\t시각")
+	fmt.Fprintln(tw, "TASK\t스페이스\t상태\t보낸 쪽\t시각")
 	for _, ti := range tasks {
 		t := ti.Task
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", t.ID, ti.Agent, state(t.Status.State), sender(t), when(t))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", t.ID, ti.Space, state(t.Status.State), sender(t), when(t))
 	}
 	return tw.Flush()
 }
