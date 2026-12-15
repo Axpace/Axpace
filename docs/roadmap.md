@@ -20,9 +20,9 @@
 
 ## 장기 목표 (6단계: 네트워크 인프라 · 크레딧 · 격리)
 
-- **중계 서버 (Relay)**
-  - 사용자가 직접 터널을 열지 않아도 허브가 아웃바운드 연결만으로 공개 주소(`https://relay.../h/<허브 ID>`) 확보
-  - 허브 간 프로토콜은 표준 A2A 유지
+- [x] **중계 서버 (Relay)**
+  - 사용자가 직접 터널을 열지 않아도 허브가 아웃바운드 WebSocket+yamux 연결(`/v1/connect`, EdDSA JWT 인증)만으로 공개 주소(`https://relay.../h/<허브 ID>`) 확보 (`axpace relay serve | use | off | status`, `axpace serve --relay`)
+  - 허브 간 프로토콜은 표준 A2A 유지 (SSE 스트리밍·푸시 웹훅·`remote-bridge`·디렉터리 등록 모두 지원)
 - **크레딧 정산 & 평판**
   - 현재 0원으로 자리만 둔 크레딧의 실제 차감·보상 (중앙 원장, 양측 허브 서명 영수증)
   - 작업 평가(`axpace rate`)를 집계해 디렉터리 검색 및 후보 정보에 반영

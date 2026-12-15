@@ -163,8 +163,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := url.Parse(strings.TrimRight(req.URL, "/"))
-	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(s.AllowHTTP && u.Scheme == "http")) {
-		writeErr(w, http.StatusBadRequest, errors.New("공개 주소는 https://호스트 형태여야 합니다"))
+	validPath := u != nil && (u.Path == "" || u.Path == "/" || isRelayHubPath(u.Path))
+	if err != nil || u.Host == "" || !validPath || (u.Scheme != "https" && !(s.AllowHTTP && u.Scheme == "http")) {
+		writeErr(w, http.StatusBadRequest, errors.New("공개 주소는 https://호스트 또는 https://중계서버/h/<허브ID> 형태여야 합니다"))
 		return
 	}
 	// Fetch the hub ourselves: the address must serve cards signed by the same key that signed the token.
@@ -407,6 +408,11 @@ func (r Result) AsPeer() store.Peer {
 // SortByName orders results for stable output (tests).
 func SortByName(rs []Result) {
 	sort.Slice(rs, func(i, j int) bool { return rs[i].HubURL+rs[i].Agent < rs[j].HubURL+rs[j].Agent })
+}
+
+func isRelayHubPath(p string) bool {
+	rest, ok := strings.CutPrefix(strings.TrimRight(p, "/"), "/h/")
+	return ok && strings.HasPrefix(rest, "hub:") && !strings.Contains(rest, "/")
 }
 
 func orNone(s string) string {

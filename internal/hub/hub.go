@@ -27,6 +27,7 @@ import (
 	"github.com/axpace/axpace/internal/catalog"
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
+	"github.com/axpace/axpace/internal/relay"
 	"github.com/axpace/axpace/internal/store"
 )
 
@@ -123,6 +124,9 @@ type Hub struct {
 	bridgeMu sync.Mutex
 	bridges  map[string]http.Handler
 
+	relayMu     sync.RWMutex
+	relayStatus relay.Status
+
 	recMu          sync.Mutex
 	recoveredPeers []recoveredPeer
 }
@@ -203,6 +207,7 @@ func New(opts Options) (*Hub, error) {
 	// Spaces come and go while the hub runs, so /a/ is routed by hand instead of per-space patterns.
 	h.mux.HandleFunc("/a/", h.routeSpace)
 	h.mux.HandleFunc("GET /axpace/api/hub", h.handleHub)
+	h.mux.HandleFunc("GET /axpace/api/relay", h.handleRelayStatus)
 	h.mux.HandleFunc("GET /axpace/api/spaces", h.handleSpaces)
 	h.mux.HandleFunc("GET /axpace/api/spaces/{name}/bridge", h.handleBridgeInfo)
 	h.mux.HandleFunc("POST /axpace/api/spaces/{name}/bridge/rotate", h.handleBridgeInfo)
@@ -933,6 +938,24 @@ func (h *Hub) names() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// SetRelayStatus updates the latest outbound relay tunnel status reported by GET /axpace/api/relay.
+func (h *Hub) SetRelayStatus(st relay.Status) {
+	h.relayMu.Lock()
+	h.relayStatus = st
+	h.relayMu.Unlock()
+}
+
+// RelayStatus returns the current outbound relay tunnel status.
+func (h *Hub) RelayStatus() relay.Status {
+	h.relayMu.RLock()
+	defer h.relayMu.RUnlock()
+	return h.relayStatus
+}
+
+func (h *Hub) handleRelayStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, h.RelayStatus())
 }
 
 func (h *Hub) handleHub(w http.ResponseWriter, r *http.Request) {
