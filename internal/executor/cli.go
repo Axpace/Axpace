@@ -212,6 +212,9 @@ func (c *CLI) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2
 			}
 		}
 		res, err := c.driver.ParseOutput(stdout, stderr, outBytes, runErr, sessionID)
+		if res.SessionID == "" && inv.SessionID != "" && err == nil {
+			res.SessionID = inv.SessionID
+		}
 		if info.Caps.Sessions && !ephemeralIsolation && res.SessionID != "" && c.sessions != nil && ec.ContextID != "" {
 			if serr := c.sessions.Put(context.WithoutCancel(ctx), ec.ContextID, res.SessionID); serr != nil {
 				c.log.Warn("세션 ID 저장 실패", "space", c.space.Name, "err", serr)

@@ -41,11 +41,12 @@ type InvokeRequest struct {
 
 // Invocation holds the built arguments, stdin, optional temp output file, extra owner env, and cleanup hook.
 type Invocation struct {
-	Args    []string
-	Stdin   string
-	OutFile string
-	Env     map[string]string
-	Cleanup func()
+	Args      []string
+	Stdin     string
+	OutFile   string
+	SessionID string
+	Env       map[string]string
+	Cleanup   func()
 }
 
 // InvokeResult holds the parsed response text and optional updated session ID.
