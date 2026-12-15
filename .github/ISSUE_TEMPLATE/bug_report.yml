@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Axpace
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: A clear and concise description of what the bug is.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Exact commands or steps to reproduce the issue.
+      placeholder: |
+        1. axpace space add ...
+        2. axpace send ...
+        3. Observe error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Go version, runner, and isolation mode (if applicable).
+      placeholder: |
+        - OS: macOS 15.x / Ubuntu 24.04
+        - Go version: go1.26.x
+        - Runner: claude / codex / mailbox / remote-a2a / remote-bridge / human
+        - Isolation: process / sandbox / container
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Output
+      description: Paste any relevant CLI output or ~/.axpace/logs/hub.log excerpts (redact any secrets).
+      render: shell
