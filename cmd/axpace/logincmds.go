@@ -438,8 +438,8 @@ func newSpaceBridgeCmd() *cobra.Command {
 				}
 			}
 			info := hub.BridgeInfo{Space: sp.Name, Token: tok}
-			if e.cfg.Public.URL != "" {
-				info.PublicURL = strings.TrimRight(e.cfg.Public.URL, "/") + hub.BridgePathPrefix + sp.Name + "/mcp"
+			if pub := effectivePublicURL(e); pub != "" {
+				info.PublicURL = pub + hub.BridgePathPrefix + sp.Name + "/mcp"
 			}
 			listen := e.cfg.Public.Listen
 			if listen == "" && e.cfg.Public.URL != "" {

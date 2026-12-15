@@ -122,6 +122,21 @@ axpace rate <task-id> good                               # 다음에 찾을 때 
 - MCP 도구(`find_spaces`, `propose_recipients`)를 쓰는 에이전트는 후보를 받아 추천 순서대로 제안하고, 사용자가 inbox에서 고르고 확인하면 전송되어 결과 파일 경로가 돌아갑니다.
 - 같은 주소에서 처음과 다른 허브 키가 오면(SSH known_hosts처럼) 막고 알려 줍니다. 카탈로그는 6시간마다 다시 받습니다(`axpace peer refresh`).
 
+### 터널 없이 공개하기: 중계 서버 (Relay)
+
+별도 터널 도구(`cloudflared`, `ngrok`, `tailscale`)를 설치하지 않고도, 중계 서버에 아웃바운드 연결만으로 공개 주소(`https://relay.example.com/h/<허브 ID>`)를 확보할 수 있습니다. 허브 간 통신은 표준 A2A를 그대로 유지합니다.
+
+```sh
+# 중계 서버 운영자
+axpace relay serve --url https://relay.example.com --listen 0.0.0.0:7795
+
+# 내 허브
+axpace relay use https://relay.example.com    # 공개 주소 https://relay.example.com/h/<허브 ID> 할당
+axpace serve -d                               # 또는 axpace serve -d --relay https://relay.example.com
+axpace relay status                           # 연결 상태 확인
+axpace relay off                              # 중계 해제
+```
+
 ### 링크 없이 찾기: 중앙 디렉터리
 
 `peer add`로 링크를 주고받지 않아도, 디렉터리(허브들의 전화번호부)에 올라온 공개 스페이스 중에서 찾아 보낼 수 있습니다. 디렉터리는 "누가 어떤 스페이스를 공개했는지"만 알고, 요청과 결과는 허브끼리 바로 오갑니다.
