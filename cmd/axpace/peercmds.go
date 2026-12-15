@@ -655,10 +655,10 @@ func newSpacePublishCmd() *cobra.Command {
 			if s.Runner != config.RunnerEcho {
 				fmt.Fprintf(out, "외부 요청 전용 폴더: %s\n", filepath.Join(e.home, config.WorkDir, s.Name))
 			}
-			if e.cfg.Public.URL == "" {
-				fmt.Fprintln(out, "공개 입구가 아직 닫혀 있습니다. 터널을 연 뒤: axpace serve --public <터널 주소>  (또는 config.yaml의 public.url)")
+			if pub := effectivePublicURL(e); pub == "" {
+				fmt.Fprintln(out, "공개 입구가 아직 닫혀 있습니다. 터널을 연 뒤: axpace serve --public <터널 주소>  (또는 axpace relay use <중계 주소>)")
 			} else {
-				fmt.Fprintf(out, "공유 링크: %s\n", e.cfg.Public.URL)
+				fmt.Fprintf(out, "공유 링크: %s\n", pub)
 			}
 			return e.reloadHub(cmd.Context(), out)
 		},

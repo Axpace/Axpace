@@ -100,6 +100,9 @@ func newServeCmd() *cobra.Command {
 			if tcp != "" {
 				e.cfg.TCP = tcp
 			}
+			if publicURL != "" && relayURL != "" {
+				return errors.New("--public과 --relay는 동시에 지정할 수 없습니다")
+			}
 			if publicURL != "" {
 				e.cfg.Public.URL = publicURL
 			}
@@ -116,15 +119,15 @@ func newServeCmd() *cobra.Command {
 			hubID := identity.HubIDOf(priv)
 
 			useRelay := false
-			if e.cfg.Public.URL == "" && e.cfg.Relay.URL != "" {
-				if err := checkBaseURL(e.cfg.Relay.URL); err != nil {
+			if relayURL != "" || (e.cfg.Public.URL == "" && e.cfg.Relay.URL != "") {
+				if err := checkPublicURL(e.cfg.Relay.URL); err != nil {
 					return fmt.Errorf("중계 서버 주소 오류: %w", err)
 				}
 				e.cfg.Public.URL = relay.HubURL(e.cfg.Relay.URL, hubID)
 				useRelay = true
 			}
 			if e.cfg.Public.URL != "" && !useRelay {
-				if err := checkPublicURL(e.cfg.Public.URL); err != nil {
+				if err := checkHubPublicURL(e.cfg.Public.URL); err != nil {
 					return err
 				}
 				if e.cfg.Public.Listen == "" {
@@ -257,7 +260,9 @@ func newServeCmd() *cobra.Command {
 				n++
 				go func() { errc <- h.ServePublic(ctx, pubLn); cancel() }()
 			}
+			var relayDone chan struct{}
 			if useRelay {
+				relayDone = make(chan struct{})
 				rc := &relay.Client{
 					RelayURL: e.cfg.Relay.URL,
 					Key:      priv,
@@ -266,6 +271,7 @@ func newServeCmd() *cobra.Command {
 					OnStatus: h.SetRelayStatus,
 				}
 				go func() {
+					defer close(relayDone)
 					if err := rc.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 						logger.Error("중계 클라이언트 종료", "err", err)
 					}
@@ -274,6 +280,9 @@ func newServeCmd() *cobra.Command {
 			var errs []error
 			for range n {
 				errs = append(errs, <-errc)
+			}
+			if relayDone != nil {
+				<-relayDone
 			}
 			return errors.Join(errs...)
 		},
@@ -287,28 +296,43 @@ func newServeCmd() *cobra.Command {
 	return cmd
 }
 
-func checkBaseURL(s string) error {
+func checkPublicURL(s string) error {
 	u, err := url.Parse(s)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || (u.Path != "" && u.Path != "/") {
-		return fmt.Errorf("주소는 https://호스트 형태여야 합니다: %s", s)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		(u.Path != "" && u.Path != "/") {
+		return fmt.Errorf("공개 주소는 https://호스트 형태여야 합니다: %s", s)
 	}
 	if u.Scheme == "http" && !hub.IsLoopbackHost(u.Host) {
-		fmt.Fprintln(os.Stderr, "주의: 주소가 https가 아닙니다. 토큰과 결과가 암호화되지 않은 채 오갑니다")
+		fmt.Fprintln(os.Stderr, "주의: 공개 주소가 https가 아닙니다. 토큰과 결과가 암호화되지 않은 채 오갑니다")
 	}
 	return nil
 }
 
-// checkPublicURL checks the tunnel or relayed hub address given for the public entrance.
-func checkPublicURL(s string) error {
+// checkHubPublicURL checks the tunnel or relayed hub address given for the public entrance.
+func checkHubPublicURL(s string) error {
 	u, err := url.Parse(s)
 	validPath := u != nil && (u.Path == "" || u.Path == "/" || relay.IsRelayedHubPath(u.Path))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || !validPath {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !validPath {
 		return fmt.Errorf("공개 주소는 https://호스트 또는 https://중계서버/h/<허브ID> 형태여야 합니다: %s", s)
 	}
 	if u.Scheme == "http" && !hub.IsLoopbackHost(u.Host) {
 		fmt.Fprintln(os.Stderr, "주의: 공개 주소가 https가 아닙니다. 토큰과 결과가 암호화되지 않은 채 오갑니다")
 	}
 	return nil
+}
+
+func effectivePublicURL(e *env) string {
+	if e.cfg.Public.URL != "" {
+		return strings.TrimRight(e.cfg.Public.URL, "/")
+	}
+	if e.cfg.Relay.URL != "" {
+		if priv, err := identity.LoadKey(filepath.Join(e.home, config.KeyFile)); err == nil {
+			return relay.HubURL(e.cfg.Relay.URL, identity.HubIDOf(priv))
+		}
+	}
+	return ""
 }
 
 func newWhoamiCmd() *cobra.Command {

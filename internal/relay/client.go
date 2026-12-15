@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -84,8 +86,7 @@ func (c *Client) Run(ctx context.Context) error {
 	delay := minB
 
 	for {
-		started := c.now()
-		err := c.ConnectOnce(ctx)
+		connectedAt, err := c.connectOnce(ctx)
 		if ctx.Err() != nil {
 			c.emit(Status{RelayURL: base, PublicURL: pubURL, Connected: false})
 			return ctx.Err()
@@ -95,28 +96,43 @@ func (c *Client) Run(ctx context.Context) error {
 			errMsg = err.Error()
 		}
 		c.emit(Status{RelayURL: base, PublicURL: pubURL, Connected: false, Error: errMsg})
-		if c.now().Sub(started) > 5*time.Second {
+		if !connectedAt.IsZero() && c.now().Sub(connectedAt) > 5*time.Second {
 			delay = minB
 		}
-		c.log().Warn("중계 서버 연결이 끊어져 다시 연결합니다", "relay", base, "retryIn", delay, "err", err)
+		wait := withJitter(delay)
+		c.log().Warn("중계 서버 연결이 끊어져 다시 연결합니다", "relay", base, "retryIn", wait, "err", err)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(delay):
+		case <-time.After(wait):
 		}
 		delay = min(delay*2, maxB)
 	}
 }
 
+func withJitter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return d
+	}
+	// +/-20% jitter using factor in [0.8, 1.2).
+	factor := 0.8 + 0.4*rand.Float64()
+	return time.Duration(float64(d) * factor)
+}
+
 // ConnectOnce opens one authenticated tunnel session and serves c.Handler until the session ends.
 func (c *Client) ConnectOnce(ctx context.Context) error {
+	_, err := c.connectOnce(ctx)
+	return err
+}
+
+func (c *Client) connectOnce(ctx context.Context) (time.Time, error) {
 	base := strings.TrimRight(strings.TrimSpace(c.RelayURL), "/")
 	hubID := identity.HubIDOf(c.Key)
 	pubURL := HubURL(base, hubID)
 
 	u, err := url.Parse(base)
 	if err != nil || u.Host == "" {
-		return fmt.Errorf("잘못된 중계 서버 주소: %s", c.RelayURL)
+		return time.Time{}, fmt.Errorf("잘못된 중계 서버 주소: %s", c.RelayURL)
 	}
 	switch u.Scheme {
 	case "https":
@@ -124,13 +140,13 @@ func (c *Client) ConnectOnce(ctx context.Context) error {
 	case "http":
 		u.Scheme = "ws"
 	default:
-		return fmt.Errorf("중계 서버 주소는 http(s)여야 합니다: %s", c.RelayURL)
+		return time.Time{}, fmt.Errorf("중계 서버 주소는 http(s)여야 합니다: %s", c.RelayURL)
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + ConnectPath
 
 	tok, err := identity.SignToken(c.Key, base, "", c.now())
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 
 	dialCtx, dialCancel := context.WithTimeout(ctx, 20*time.Second)
@@ -141,25 +157,32 @@ func (c *Client) ConnectOnce(ctx context.Context) error {
 	dialCancel()
 	if err != nil {
 		if resp != nil {
-			return fmt.Errorf("중계 서버 연결 거부 (%s): %w", resp.Status, err)
+			return time.Time{}, fmt.Errorf("중계 서버 연결 거부 (%s): %w", resp.Status, err)
 		}
-		return err
+		return time.Time{}, err
 	}
-	ws.SetReadLimit(-1)
 
-	connCtx, connCancel := context.WithCancel(ctx)
+	// Keep the WebSocket transport context independent of ctx so srv.Shutdown can drain active
+	// HTTP responses gracefully before connCancel aborts the underlying WebSocket.
+	connCtx, connCancel := context.WithCancel(context.Background())
 	defer connCancel()
 	conn := websocket.NetConn(connCtx, ws, websocket.MessageBinary)
 
 	session, err := yamux.Server(conn, yamuxConfig())
 	if err != nil {
 		_ = conn.Close()
-		return err
+		return time.Time{}, err
 	}
 	defer session.Close()
 
-	srv := &http.Server{Handler: c.Handler, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{
+		Handler:           c.Handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		select {
 		case <-ctx.Done():
 			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -170,12 +193,14 @@ func (c *Client) ConnectOnce(ctx context.Context) error {
 		}
 	}()
 
-	c.emit(Status{RelayURL: base, PublicURL: pubURL, Connected: true, ConnectedAt: c.now()})
+	connectedAt := c.now()
+	c.emit(Status{RelayURL: base, PublicURL: pubURL, Connected: true, ConnectedAt: connectedAt})
 	c.log().Info("중계 서버에 연결했습니다", "relay", base, "publicUrl", pubURL)
 
 	err = srv.Serve(session)
+	<-shutdownDone
 	if errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
-		return ctx.Err()
+		return connectedAt, ctx.Err()
 	}
-	return err
+	return connectedAt, err
 }

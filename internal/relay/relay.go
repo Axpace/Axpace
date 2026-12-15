@@ -39,19 +39,29 @@ const (
 	HealthPath  = "/healthz"
 )
 
+const (
+	defaultMaxStreamsPerHub = 128
+	maxSeenTokens           = 100000
+	seenSweepInterval       = 30 * time.Second
+	maxConnectTokenLen      = 4096
+	maxConnectJTILen        = 128
+)
+
+var errTooManyTokens = errors.New("중계 서버 토큰 캐시가 가득 찼습니다")
+
 // HubURL returns the public URL assigned to hubID on relayURL.
 func HubURL(relayURL, hubID string) string {
 	return strings.TrimRight(strings.TrimSpace(relayURL), "/") + HubPrefix + hubID
 }
 
-// IsRelayedHubPath reports whether path is a valid relay hub base path of the form `/h/hub:<hex>`.
+// IsRelayedHubPath reports whether path is a valid relay hub base path of the form `/h/hub:<16-hex>`.
 func IsRelayedHubPath(path string) bool {
-	trimmed := strings.TrimRight(path, "/")
+	trimmed := strings.TrimSuffix(path, "/")
 	rest, ok := strings.CutPrefix(trimmed, HubPrefix)
-	if !ok || rest == "" || strings.Contains(rest, "/") {
+	if !ok {
 		return false
 	}
-	return strings.HasPrefix(rest, "hub:")
+	return identity.ValidHubID(rest)
 }
 
 type hubSession struct {
@@ -67,22 +77,29 @@ type Server struct {
 	URL string
 	// MaxHubs caps concurrent connected hubs (0 = unlimited).
 	MaxHubs int
-	Now     func() time.Time
-	Log     *slog.Logger
+	// MaxStreamsPerHub caps concurrent HTTP/yamux streams per connected hub (default 128).
+	MaxStreamsPerHub int
+	Now              func() time.Time
+	Log              *slog.Logger
 
 	mu       sync.RWMutex
+	closed   bool
 	sessions map[string]*hubSession
-	seen     map[string]time.Time
+
+	seenMu        sync.Mutex
+	seen          map[string]time.Time
+	lastSeenSweep time.Time
 }
 
 // NewServer creates a relay server serving at public base URL selfURL.
 func NewServer(selfURL string) *Server {
 	return &Server{
-		URL:      strings.TrimRight(strings.TrimSpace(selfURL), "/"),
-		Now:      time.Now,
-		Log:      slog.Default(),
-		sessions: map[string]*hubSession{},
-		seen:     map[string]time.Time{},
+		URL:              strings.TrimRight(strings.TrimSpace(selfURL), "/"),
+		MaxStreamsPerHub: defaultMaxStreamsPerHub,
+		Now:              time.Now,
+		Log:              slog.Default(),
+		sessions:         map[string]*hubSession{},
+		seen:             map[string]time.Time{},
 	}
 }
 
@@ -107,8 +124,25 @@ func (s *Server) ConnectedHubs() int {
 	return len(s.sessions)
 }
 
-// Close closes all active hub tunnel sessions.
+// Close closes the relay server and all active hub tunnel sessions, rejecting new connections.
 func (s *Server) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	list := make([]*hubSession, 0, len(s.sessions))
+	for _, hs := range s.sessions {
+		list = append(list, hs)
+	}
+	s.sessions = map[string]*hubSession{}
+	s.mu.Unlock()
+	var errs []error
+	for _, hs := range list {
+		errs = append(errs, hs.session.Close())
+	}
+	return errors.Join(errs...)
+}
+
+// DropAll closes all active hub sessions while keeping the server open for reconnects.
+func (s *Server) DropAll() error {
 	s.mu.Lock()
 	list := make([]*hubSession, 0, len(s.sessions))
 	for _, hs := range s.sessions {
@@ -146,33 +180,58 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-func (s *Server) authenticateHub(r *http.Request) (string, error) {
+func (s *Server) verifyHubToken(r *http.Request) (*identity.Claims, error) {
+	want := strings.TrimRight(strings.TrimSpace(s.URL), "/")
+	if want == "" {
+		return nil, errors.New("중계 서버 URL이 설정되지 않았습니다")
+	}
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || strings.TrimSpace(tok) == "" {
-		return "", errors.New("허브 서명 토큰이 필요합니다")
+		return nil, errors.New("허브 서명 토큰이 필요합니다")
+	}
+	if len(tok) > maxConnectTokenLen {
+		return nil, errors.New("허브 서명 토큰이 너무 깁니다")
 	}
 	now := s.now()
 	claims, err := identity.VerifyToken(tok, func(aud string) bool {
-		return strings.TrimRight(aud, "/") == s.URL
+		return strings.TrimRight(strings.TrimSpace(aud), "/") == want
 	}, now)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.seen) > 1000 {
+	if len(claims.Jti) > maxConnectJTILen {
+		return nil, errors.New("토큰 JTI가 너무 깁니다")
+	}
+	if !identity.ValidHubID(claims.Iss) {
+		return nil, errors.New("유효하지 않은 허브 ID입니다")
+	}
+	return claims, nil
+}
+
+func (s *Server) recordToken(claims *identity.Claims) error {
+	now := s.now()
+	s.seenMu.Lock()
+	defer s.seenMu.Unlock()
+	if s.seen == nil {
+		s.seen = map[string]time.Time{}
+	}
+	if len(s.seen) >= maxSeenTokens || (len(s.seen) > 1000 && now.Sub(s.lastSeenSweep) >= seenSweepInterval) {
 		for k, exp := range s.seen {
 			if now.After(exp) {
 				delete(s.seen, k)
 			}
 		}
+		s.lastSeenSweep = now
+	}
+	if len(s.seen) >= maxSeenTokens {
+		return errTooManyTokens
 	}
 	key := claims.Iss + "/" + claims.Jti
 	if _, dup := s.seen[key]; dup {
-		return "", errors.New("이미 쓴 토큰입니다")
+		return errors.New("이미 쓴 토큰입니다")
 	}
 	s.seen[key] = time.Unix(claims.Exp, 0).Add(2 * time.Minute)
-	return claims.Iss, nil
+	return nil
 }
 
 func yamuxConfig() *yamux.Config {
@@ -185,19 +244,39 @@ func yamuxConfig() *yamux.Config {
 }
 
 func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
-	hubID, err := s.authenticateHub(r)
+	claims, err := s.verifyHubToken(r)
 	if err != nil {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="axpace-relay"`)
 		writeErr(w, http.StatusUnauthorized, err)
 		return
 	}
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		writeErr(w, http.StatusUpgradeRequired, errors.New("WebSocket 업그레이드가 필요합니다"))
+		return
+	}
 
+	hubID := claims.Iss
 	s.mu.RLock()
+	closed := s.closed
 	_, replacing := s.sessions[hubID]
 	count := len(s.sessions)
 	s.mu.RUnlock()
+	if closed {
+		writeErr(w, http.StatusServiceUnavailable, errors.New("중계 서버가 종료 중입니다"))
+		return
+	}
 	if !replacing && s.MaxHubs > 0 && count >= s.MaxHubs {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("중계 서버 최대 연결 수에 도달했습니다"))
+		return
+	}
+
+	if err := s.recordToken(claims); err != nil {
+		if errors.Is(err, errTooManyTokens) {
+			writeErr(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer realm="axpace-relay"`)
+		writeErr(w, http.StatusUnauthorized, err)
 		return
 	}
 
@@ -208,7 +287,6 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		s.log().Warn("웹소켓 업그레이드 실패", "hub", hubID, "err", err)
 		return
 	}
-	ws.SetReadLimit(-1) // Individual HTTP request sizes are enforced by the target hub.
 
 	connCtx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -221,26 +299,36 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	maxStreams := s.MaxStreamsPerHub
+	if maxStreams <= 0 {
+		maxStreams = defaultMaxStreamsPerHub
+	}
 	targetURL, _ := url.Parse("http://axpace-hub")
 	tr := &http.Transport{
 		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
 			return session.Open()
 		},
+		MaxConnsPerHost:       maxStreams,
+		MaxIdleConnsPerHost:   min(32, maxStreams),
 		DisableCompression:    true,
 		IdleConnTimeout:       90 * time.Second,
 		ExpectContinueTimeout: 2 * time.Second,
+	}
+	defer tr.CloseIdleConnections()
+
+	relayProto := "http"
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.URL)), "https://") {
+		relayProto = "https"
 	}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(targetURL)
 			pr.Out.Host = pr.In.Host
-			if proto := pr.In.Header.Get("X-Forwarded-Proto"); proto != "" {
-				pr.Out.Header.Set("X-Forwarded-Proto", proto)
-			} else if pr.In.TLS != nil {
-				pr.Out.Header.Set("X-Forwarded-Proto", "https")
-			} else {
-				pr.Out.Header.Set("X-Forwarded-Proto", "http")
+			proto := relayProto
+			if pr.In.TLS != nil {
+				proto = "https"
 			}
+			pr.Out.Header.Set("X-Forwarded-Proto", proto)
 			pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
 			pr.Out.Header.Set("X-Forwarded-Prefix", HubPrefix+hubID)
 		},
@@ -254,7 +342,17 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	hs := &hubSession{hubID: hubID, session: session, proxy: rp, since: s.now()}
 
 	s.mu.Lock()
-	old := s.sessions[hubID]
+	if s.closed {
+		s.mu.Unlock()
+		_ = session.Close()
+		return
+	}
+	old, replacing := s.sessions[hubID]
+	if !replacing && s.MaxHubs > 0 && len(s.sessions) >= s.MaxHubs {
+		s.mu.Unlock()
+		_ = session.Close()
+		return
+	}
 	s.sessions[hubID] = hs
 	s.mu.Unlock()
 	if old != nil {
@@ -280,10 +378,30 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, HubPrefix)
 	hubID, tail, hasSlash := strings.Cut(rest, "/")
-	if hubID == "" || !strings.HasPrefix(hubID, "hub:") {
+	if !identity.ValidHubID(hubID) {
 		http.NotFound(w, r)
 		return
 	}
+	var rawTail string
+	var rawHasSlash bool
+	if r.URL.RawPath != "" {
+		rawRest, ok := strings.CutPrefix(r.URL.RawPath, HubPrefix)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		var rawHubID string
+		rawHubID, rawTail, rawHasSlash = strings.Cut(rawRest, "/")
+		if strings.Contains(rawHubID, "%2F") || strings.Contains(rawHubID, "%2f") {
+			writeErr(w, http.StatusBadRequest, errors.New("잘못된 허브 경로입니다"))
+			return
+		}
+		if rawHubID != hubID {
+			http.NotFound(w, r)
+			return
+		}
+	}
+
 	s.mu.RLock()
 	hs := s.sessions[hubID]
 	s.mu.RUnlock()
@@ -298,7 +416,15 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	} else {
 		r2.URL.Path = "/"
 	}
-	r2.URL.RawPath = ""
+	if r.URL.RawPath != "" {
+		if rawHasSlash {
+			r2.URL.RawPath = "/" + rawTail
+		} else {
+			r2.URL.RawPath = "/"
+		}
+	} else {
+		r2.URL.RawPath = ""
+	}
 	hs.proxy.ServeHTTP(w, r2)
 }
 

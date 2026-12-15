@@ -943,8 +943,12 @@ func (h *Hub) names() []string {
 // SetRelayStatus updates the latest outbound relay tunnel status reported by GET /axpace/api/relay.
 func (h *Hub) SetRelayStatus(st relay.Status) {
 	h.relayMu.Lock()
+	was := h.relayStatus.Connected
 	h.relayStatus = st
 	h.relayMu.Unlock()
+	if !was && st.Connected {
+		h.kickDirectory()
+	}
 }
 
 // RelayStatus returns the current outbound relay tunnel status.

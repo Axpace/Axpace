@@ -64,14 +64,31 @@ func Fetch(ctx context.Context, client *http.Client, rawURL string) (store.Peer,
 			// Not an Axpace hub: an ordinary A2A agent at the site's well-known card.
 			return fromCard(ctx, client, base, base+a2asrv.WellKnownAgentCardPath)
 		}
+		if err == nil {
+			err = errors.New("hubId가 비어 있습니다")
+		}
 		return store.Peer{}, fmt.Errorf("중계 허브(%s)의 에이전트 목록을 받을 수 없습니다: %w", base, err)
 	}
 	return fromCard(ctx, client, base, base)
 }
 
 func isRelayedHubBasePath(p string) bool {
-	rest, ok := strings.CutPrefix(strings.TrimRight(p, "/"), "/h/")
-	return ok && strings.HasPrefix(rest, "hub:") && !strings.Contains(rest, "/")
+	rest, ok := strings.CutPrefix(strings.TrimSuffix(p, "/"), "/h/")
+	return ok && identity.ValidHubID(rest)
+}
+
+func relayedHubIDFromPath(p string) (string, bool) {
+	rest, ok := strings.CutPrefix(strings.TrimSuffix(p, "/"), "/h/")
+	if !ok {
+		return "", false
+	}
+	if identity.ValidHubID(rest) {
+		return rest, true
+	}
+	if before, _, hasA := strings.Cut(rest, "/a/"); hasA && identity.ValidHubID(before) {
+		return before, true
+	}
+	return "", false
 }
 
 // FetchCard retrieves an A2A AgentCard from rawURL, which may be a base URL
@@ -212,12 +229,14 @@ func DefaultName(p store.Peer) string {
 	if p.HubName != "" {
 		return Slug(p.HubName)
 	}
-	if u, err := url.Parse(p.URL); err == nil && isRelayedHubBasePath(u.Path) {
-		id := strings.TrimPrefix(strings.TrimRight(u.Path, "/"), "/h/hub:")
-		if len(id) > 8 {
-			id = id[:8]
+	if u, err := url.Parse(p.URL); err == nil {
+		if id, ok := relayedHubIDFromPath(u.Path); ok {
+			short := strings.TrimPrefix(id, "hub:")
+			if len(short) > 8 {
+				short = short[:8]
+			}
+			return Slug("hub-" + short)
 		}
-		return Slug("hub-" + id)
 	}
 	u, err := url.Parse(p.URL)
 	if err != nil {
