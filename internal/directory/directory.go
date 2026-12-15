@@ -162,9 +162,16 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	u, err := url.Parse(strings.TrimRight(req.URL, "/"))
-	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(s.AllowHTTP && u.Scheme == "http")) {
-		writeErr(w, http.StatusBadRequest, errors.New("공개 주소는 https://호스트 형태여야 합니다"))
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(req.URL), "/"))
+	relayHubID, isRelay := relayHubIDFromPath(u)
+	validPath := u != nil && (u.Path == "" || u.Path == "/" || isRelay)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		!validPath || (u.Scheme != "https" && !(s.AllowHTTP && u.Scheme == "http")) {
+		writeErr(w, http.StatusBadRequest, errors.New("공개 주소는 https://호스트 또는 https://중계서버/h/<허브ID> 형태여야 합니다"))
+		return
+	}
+	if isRelay && relayHubID != hubID {
+		writeErr(w, http.StatusForbidden, fmt.Errorf("중계 경로의 허브(%s)는 요청한 허브(%s)와 다릅니다", relayHubID, hubID))
 		return
 	}
 	// Fetch the hub ourselves: the address must serve cards signed by the same key that signed the token.
@@ -407,6 +414,17 @@ func (r Result) AsPeer() store.Peer {
 // SortByName orders results for stable output (tests).
 func SortByName(rs []Result) {
 	sort.Slice(rs, func(i, j int) bool { return rs[i].HubURL+rs[i].Agent < rs[j].HubURL+rs[j].Agent })
+}
+
+func relayHubIDFromPath(u *url.URL) (string, bool) {
+	if u == nil {
+		return "", false
+	}
+	rest, ok := strings.CutPrefix(strings.TrimSuffix(u.Path, "/"), "/h/")
+	if !ok || !identity.ValidHubID(rest) {
+		return "", false
+	}
+	return rest, true
 }
 
 func orNone(s string) string {

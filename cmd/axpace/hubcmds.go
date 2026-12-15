@@ -20,6 +20,7 @@ import (
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/hub"
 	"github.com/axpace/axpace/internal/identity"
+	"github.com/axpace/axpace/internal/relay"
 	"github.com/axpace/axpace/internal/store"
 )
 
@@ -57,7 +58,7 @@ func newInitCmd() *cobra.Command {
 }
 
 func newServeCmd() *cobra.Command {
-	var socket, tcp, publicURL, publicListen string
+	var socket, tcp, publicURL, publicListen, relayURL string
 	var background bool
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -86,6 +87,9 @@ func newServeCmd() *cobra.Command {
 				if publicListen != "" {
 					extra = append(extra, "--public-listen", publicListen)
 				}
+				if relayURL != "" {
+					extra = append(extra, "--relay", relayURL)
+				}
 				if err := e.startDaemon(cmd.Context(), extra...); err != nil {
 					return err
 				}
@@ -96,14 +100,34 @@ func newServeCmd() *cobra.Command {
 			if tcp != "" {
 				e.cfg.TCP = tcp
 			}
+			if publicURL != "" && relayURL != "" {
+				return errors.New("--public과 --relay는 동시에 지정할 수 없습니다")
+			}
 			if publicURL != "" {
 				e.cfg.Public.URL = publicURL
 			}
 			if publicListen != "" {
 				e.cfg.Public.Listen = publicListen
 			}
-			if e.cfg.Public.URL != "" {
-				if err := checkPublicURL(e.cfg.Public.URL); err != nil {
+			if relayURL != "" {
+				e.cfg.Relay.URL = relayURL
+			}
+			priv, err := identity.LoadKey(filepath.Join(e.home, config.KeyFile))
+			if err != nil {
+				return err
+			}
+			hubID := identity.HubIDOf(priv)
+
+			useRelay := false
+			if relayURL != "" || (e.cfg.Public.URL == "" && e.cfg.Relay.URL != "") {
+				if err := checkPublicURL(e.cfg.Relay.URL); err != nil {
+					return fmt.Errorf("중계 서버 주소 오류: %w", err)
+				}
+				e.cfg.Public.URL = relay.HubURL(e.cfg.Relay.URL, hubID)
+				useRelay = true
+			}
+			if e.cfg.Public.URL != "" && !useRelay {
+				if err := checkHubPublicURL(e.cfg.Public.URL); err != nil {
 					return err
 				}
 				if e.cfg.Public.Listen == "" {
@@ -119,11 +143,6 @@ func newServeCmd() *cobra.Command {
 					return err
 				}
 			}
-			priv, err := identity.LoadKey(filepath.Join(e.home, config.KeyFile))
-			if err != nil {
-				return err
-			}
-			hubID := identity.HubIDOf(priv)
 
 			ln, err := hub.Listen(e.socket)
 			if err != nil {
@@ -137,7 +156,7 @@ func newServeCmd() *cobra.Command {
 				}
 			}
 			var pubLn net.Listener
-			if e.cfg.Public.URL != "" {
+			if e.cfg.Public.URL != "" && !useRelay {
 				if pubLn, err = net.Listen("tcp", e.cfg.Public.Listen); err != nil {
 					ln.Close()
 					if tcpLn != nil {
@@ -204,6 +223,9 @@ func newServeCmd() *cobra.Command {
 			if pubLn != nil {
 				fmt.Fprintf(out, "공개 입구: %s → %s (터널이 이 주소로 연결되어야 합니다)\n", e.cfg.Public.URL, pubLn.Addr())
 				fmt.Fprintf(out, "공유 링크: %s (다른 사람은 axpace peer add %s)\n", e.cfg.Public.URL, e.cfg.Public.URL)
+			} else if useRelay {
+				fmt.Fprintf(out, "중계 터널: %s (아웃바운드 연결, 별도 터널 불필요)\n", e.cfg.Relay.URL)
+				fmt.Fprintf(out, "공유 링크: %s (다른 사람은 axpace peer add %s)\n", e.cfg.Public.URL, e.cfg.Public.URL)
 			}
 			if e.cfg.Directory.URL != "" {
 				fmt.Fprintf(out, "디렉터리: %s (공개 스페이스를 올리고 find에서 함께 찾음)\n", e.cfg.Directory.URL)
@@ -238,9 +260,29 @@ func newServeCmd() *cobra.Command {
 				n++
 				go func() { errc <- h.ServePublic(ctx, pubLn); cancel() }()
 			}
+			var relayDone chan struct{}
+			if useRelay {
+				relayDone = make(chan struct{})
+				rc := &relay.Client{
+					RelayURL: e.cfg.Relay.URL,
+					Key:      priv,
+					Handler:  h.PublicHandler(),
+					Log:      logger.With("component", "relay"),
+					OnStatus: h.SetRelayStatus,
+				}
+				go func() {
+					defer close(relayDone)
+					if err := rc.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+						logger.Error("중계 클라이언트 종료", "err", err)
+					}
+				}()
+			}
 			var errs []error
 			for range n {
 				errs = append(errs, <-errc)
+			}
+			if relayDone != nil {
+				<-relayDone
 			}
 			return errors.Join(errs...)
 		},
@@ -250,19 +292,47 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&tcp, "tcp", "", "일반 A2A 도구용 TCP 입구도 열기, 예: 127.0.0.1:7777 (토큰 필요, 루프백만, 기본 꺼짐)")
 	cmd.Flags().StringVar(&publicURL, "public", "", "내 터널 주소, 예: https://my-hub.example.com (공개 입구를 엶. config의 public.url)")
 	cmd.Flags().StringVar(&publicListen, "public-listen", "", "공개 입구가 듣는 주소 (기본 127.0.0.1:7780, 터널을 여기로 연결)")
+	cmd.Flags().StringVar(&relayURL, "relay", "", "중계 서버 주소, 예: https://relay.example.com (터널 없이 공개 주소 확보)")
 	return cmd
 }
 
-// checkPublicURL checks the tunnel address given for the public entrance.
 func checkPublicURL(s string) error {
 	u, err := url.Parse(s)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || (u.Path != "" && u.Path != "/") {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		(u.Path != "" && u.Path != "/") {
 		return fmt.Errorf("공개 주소는 https://호스트 형태여야 합니다: %s", s)
 	}
 	if u.Scheme == "http" && !hub.IsLoopbackHost(u.Host) {
 		fmt.Fprintln(os.Stderr, "주의: 공개 주소가 https가 아닙니다. 토큰과 결과가 암호화되지 않은 채 오갑니다")
 	}
 	return nil
+}
+
+// checkHubPublicURL checks the tunnel or relayed hub address given for the public entrance.
+func checkHubPublicURL(s string) error {
+	u, err := url.Parse(s)
+	validPath := u != nil && (u.Path == "" || u.Path == "/" || relay.IsRelayedHubPath(u.Path))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !validPath {
+		return fmt.Errorf("공개 주소는 https://호스트 또는 https://중계서버/h/<허브ID> 형태여야 합니다: %s", s)
+	}
+	if u.Scheme == "http" && !hub.IsLoopbackHost(u.Host) {
+		fmt.Fprintln(os.Stderr, "주의: 공개 주소가 https가 아닙니다. 토큰과 결과가 암호화되지 않은 채 오갑니다")
+	}
+	return nil
+}
+
+func effectivePublicURL(e *env) string {
+	if e.cfg.Public.URL != "" {
+		return strings.TrimRight(e.cfg.Public.URL, "/")
+	}
+	if e.cfg.Relay.URL != "" {
+		if priv, err := identity.LoadKey(filepath.Join(e.home, config.KeyFile)); err == nil {
+			return relay.HubURL(e.cfg.Relay.URL, identity.HubIDOf(priv))
+		}
+	}
+	return ""
 }
 
 func newWhoamiCmd() *cobra.Command {
