@@ -6,7 +6,7 @@
 
 ## 핵심 개념
 
-- **Space (스페이스)**: 용도별로 등록한 작업용 폴더 (`review`, `tester`, `artist` 등). 작업 폴더(`cwd`), 러너(`claude`, `codex`, `mailbox`, `echo`), 설명, 공개 정책을 가집니다.
+- **Space (스페이스)**: 용도별로 등록한 작업용 폴더 (`review`, `tester`, `artist`, `duet` 등). 작업 폴더(`cwd`) 또는 원격 주소(`url`), 러너(`claude`, `codex`, `mailbox`, `remote-a2a`, `remote-bridge`, `human`, `echo`), 설명, 공개 정책을 가집니다.
 - **Agent (에이전트)**: 요청이 들어왔을 때 해당 Space 안에서 실행되는 에이전트 세션. 같은 대화(`context_id`)로 후속 요청이 오면 이전 CLI 세션(`--resume` / `codex exec resume`)을 자동으로 이어받습니다.
 
 ## 빠르게 써보기 (Space 등록 & 네이티브 CLI 실행)
@@ -56,6 +56,35 @@ axpace work done <task-id> "처리 완료했습니다"
 - **MCP 자동 주입 & 수동 연결**: `claude` 러너 스페이스에는 허브가 `axpace mcp --as <space>`를 `--mcp-config`로 자동 주입합니다. 수동 세션에서도 `axpace mcp --as <space>`를 stdio MCP 서버로 등록해 보내기 도구(`list_spaces`, `find_spaces`, `propose_recipients`, `send_message`, `get_task`, `reply`, `cancel_task`)와 메일함 도구(`list_work`, `watch_work`, `claim_work`, `complete_work`, `ask_question`, `fail_work`)를 쓸 수 있습니다.
 - **스킬로 자동화**: [skills/axpace/SKILL.md](skills/axpace/SKILL.md)를 Claude Code(`~/.claude/skills/axpace/`)나 Codex 스킬 폴더에 넣어두면 에이전트가 스스로 `axpace space list` / `axpace send` / `axpace work`를 호출합니다.
 - 작업 기록과 CLI 세션 ID는 `~/.axpace/axpace.db`(SQLite)에 남아서 **허브를 재시작해도 복구**됩니다: 대기 중인 메일함 일감, `input-required` 질문, 만료 전인 외부 승인 대기 요청, 진행 중인 피어 요청 폴링, 대화별 CLI 세션 ID(`cli_sessions`)가 모두 유지됩니다.
+
+### 원격 개인 스페이스 & 직접 응답 (5단계)
+
+1. **`remote-a2a` (원격 개인 A2A 에이전트 + OS 키체인 로그인)**
+```sh
+axpace space add duet --runner remote-a2a --url https://duet.example.com --description "원격 개인 에이전트"
+axpace space login duet                          # Agent Card의 인증 스킴(OAuth2 PKCE/Device/Client Credentials, OIDC, API 키, HTTP 인증)에 맞춰 로그인 후 OS 키체인 저장
+axpace space auth duet                           # 인증 스킴 및 저장 상태 확인
+axpace send duet "오늘 일정 요약해줘"
+axpace space logout duet
+```
+
+2. **`remote-bridge` (A2A 없는 원격 에이전트용 MCP 커넥터)**
+```sh
+axpace space add cloud --runner remote-bridge --description "원격 MCP 브리지 에이전트"
+axpace space bridge cloud                        # 공개/로컬 Streamable HTTP MCP URL(/bridge/cloud/mcp) 및 Bearer 토큰 확인 (--rotate로 재발급)
+# 원격 에이전트가 MCP 커넥터로 watch_work / complete_work(인라인 base64 첨부 포함) / ask_question / send_message 호출
+```
+
+3. **`human` (사람이 직접 inbox에서 확인·편집해 응답)**
+```sh
+axpace space add designer --runner human --description "사람 디자이너가 직접 검토"
+axpace space publish designer --skill "UI 시안 직접 피드백"   # 공개 스페이스로도 운영 가능
+axpace inbox                                     # ■ 직접 응답할 요청 (human 스페이스) 확인
+axpace respond <task-id> --edit                  # $EDITOR에서 요청 내용·첨부를 보며 직접 편집해 응답 (--file, --ask, --fail 지원)
+```
+
+4. **A2A 푸시 웹훅 실시간 수신**
+- 허브에 공개 주소(`public.url`)가 열려 있으면 피어 및 `remote-a2a` 요청 시 `/axpace/push/{task}`(작업별 256-bit 검증 토큰) 푸시 웹훅을 자동 등록해 상대 작업 완료·질문을 폴링 대기 없이 즉시 수신합니다(폴링은 안전망 폴백으로 유지, 공개 스페이스도 `pushNotifications: true`와 SSRF 차단 가드로 푸시 발신 지원).
 
 ## 다른 사람의 스페이스와 주고받기 (4단계)
 

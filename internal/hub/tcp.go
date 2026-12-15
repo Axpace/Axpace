@@ -33,6 +33,11 @@ func (h *Hub) TCPHandler(token string) http.Handler {
 			h.mux.ServeHTTP(w, r)
 			return
 		}
+		// remote-bridge MCP endpoints authenticate with their own per-space bridge token.
+		if strings.HasPrefix(r.URL.Path, BridgePathPrefix) {
+			h.mux.ServeHTTP(w, r)
+			return
+		}
 		got := []byte(r.Header.Get("Authorization"))
 		if subtle.ConstantTimeCompare(got, want) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")

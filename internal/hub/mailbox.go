@@ -22,10 +22,26 @@ const maxWaitSeconds = 55
 func (h *Hub) mailboxRoutes() {
 	m := h.mux
 	m.HandleFunc("GET /axpace/api/work", h.handleWorkList)
+	m.HandleFunc("GET /axpace/api/work/{task}", h.handleWorkGet)
 	m.HandleFunc("POST /axpace/api/work/{task}/claim", h.handleWorkClaim)
 	m.HandleFunc("POST /axpace/api/work/{task}/done", h.handleWorkDone)
 	m.HandleFunc("POST /axpace/api/work/{task}/ask", h.handleWorkAsk)
 	m.HandleFunc("POST /axpace/api/work/{task}/fail", h.handleWorkFail)
+}
+
+func (h *Hub) handleWorkGet(w http.ResponseWriter, r *http.Request) {
+	taskID := a2a.TaskID(r.PathValue("task"))
+	mb, err := h.mailboxForTask(taskID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	item, err := mb.Get(taskID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
 }
 
 func (h *Hub) mailboxForSpace(name string) (*executor.Mailbox, error) {
@@ -34,7 +50,7 @@ func (h *Hub) mailboxForSpace(name string) (*executor.Mailbox, error) {
 		return nil, fmt.Errorf("없는 스페이스입니다: %s", name)
 	}
 	if s.mailbox == nil {
-		return nil, fmt.Errorf("%s는 메일함 러너(mailbox) 스페이스가 아닙니다", name)
+		return nil, fmt.Errorf("%s는 메일함 기반 스페이스(mailbox, remote-bridge, human)가 아닙니다", name)
 	}
 	return s.mailbox, nil
 }

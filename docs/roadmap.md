@@ -1,19 +1,20 @@
 # Axpace 로드맵 (중기 · 장기)
 
-현재까지 **Space**(용도별 작업 폴더) 모델, 네이티브 CLI 자동 실행 러너(`claude`, `codex` + 세션 `--resume`), 수동 수령 러너(`mailbox`), 피어 네트워크(A2A + JWT), 중앙 디렉터리, 재시작 상태 복구, CLI 편의 기능(`task watch/tree`, `tunnel`, `autostart`)이 구현되어 있습니다. 이후 단계의 핵심 목표만 정리합니다.
+현재까지 **Space**(용도별 작업 폴더) 모델, 네이티브 CLI 자동 실행 러너(`claude`, `codex` + 세션 `--resume`), 수동 수령 러너(`mailbox`), **원격 개인 스페이스 & 실시간 통신(5단계)**(`remote-a2a`, `remote-bridge` Streamable HTTP MCP 커넥터, `human` 직접 응답 스페이스, `axpace space login` OAuth/API 키 + OS 키체인 저장, A2A 푸시 웹훅 송·수신), 피어 네트워크(A2A + JWT), 중앙 디렉터리, 재시작 상태 복구, CLI 편의 기능(`task watch/tree`, `tunnel`, `autostart`, `respond`)이 구현되어 있습니다.
 
 ---
 
-## 중기 목표 (5단계: 원격 개인 스페이스 & 실시간 통신)
+## 완료된 중기 목표 (5단계: 원격 개인 스페이스 & 실시간 통신)
 
-- **원격 개인 스페이스 연결**
-  - `remote-a2a`: 공개 A2A 엔드포인트가 있는 원격 개인 에이전트 연결
-  - `remote-bridge`: A2A가 없는 원격 에이전트가 MCP 커넥터로 허브 메일함에 붙어 요청을 처리
-  - `human`: 사람이 직접 inbox에서 확인·편집해 응답하는 공개 스페이스
-- **원격 인증 (`axpace space login`)**
-  - Agent Card의 인증 스킴에 맞춘 OAuth / API 키 로그인 및 OS 키체인 저장
-- **A2A 푸시 웹훅 수신**
-  - 공개 URL이 있는 허브에서 주기적 폴링(1~15초) 대신 웹훅으로 상대 작업 상태·결과를 즉시 수신
+- [x] **원격 개인 스페이스 연결**
+  - `remote-a2a`: 공개 A2A 엔드포인트가 있는 원격 개인 에이전트 연결 (`Proxy` + `auth.ClientInterceptor` + 재시작 복구)
+  - `remote-bridge`: A2A가 없는 원격 에이전트가 Streamable HTTP MCP 커넥터(`/bridge/<space>/mcp`, 256-bit Bearer 토큰)로 허브 메일함에 붙어 요청을 처리 (`axpace space bridge`)
+  - `human`: 사람이 직접 `inbox`에서 확인하고 `axpace respond [--edit|--file|--ask|--fail]`로 편집·응답하는 스페이스
+- [x] **원격 인증 (`axpace space login` / `logout` / `auth`)**
+  - Agent Card의 인증 스킴(API Key, HTTP Bearer/Basic, OAuth2 Auth Code + PKCE / Client Credentials / Device Code, OpenID Connect Discovery)에 맞춘 로그인, 자동 토큰 갱신, OS 키체인 저장(macOS Keychain / Linux Secret Service + `0600` 파일 폴백)
+- [x] **A2A 푸시 웹훅 송·수신**
+  - 공개 URL이 있는 허브에서 `/axpace/push/{task}`(작업별 256-bit 토큰 검증)로 상대 작업 상태·결과를 즉시 수신(폴링은 안전망 폴백으로 유지)
+  - 공개 스페이스도 `capabilities.pushNotifications: true` + SQLite `push_configs` + SSRF 차단 가드로 A2A 푸시 알림 발신 지원
 
 ---
 

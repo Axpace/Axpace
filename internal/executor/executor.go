@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
@@ -60,7 +61,14 @@ type Deps struct {
 	Persist func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error
 	// OutFiles collects result files from a published space's out/ folder when a recovered remote task completes.
 	OutFiles func(contextID string) []*a2a.Artifact
-	Logger   *slog.Logger
+	// RemoteA2A dependencies (step 5: RunnerRemoteA2A).
+	Links      Links
+	RemoteDial func(ctx context.Context, sub string) (RemoteClient, error)
+	CanPush    func() bool
+	Push       PushReceiver
+	PollMin    time.Duration
+	PollMax    time.Duration
+	Logger     *slog.Logger
 }
 
 // WorkSpace gives each external conversation of a published space its own folder
@@ -99,10 +107,26 @@ func New(space config.Space, d Deps) (a2asrv.AgentExecutor, error) {
 	switch space.Runner {
 	case config.RunnerEcho:
 		return &Echo{Name: space.Name, Caller: d.Caller}, nil
-	case config.RunnerMailbox:
+	case config.RunnerMailbox, config.RunnerRemoteBridge, config.RunnerHuman:
 		return NewMailbox(space, d), nil
 	case config.RunnerClaude, config.RunnerCodex:
 		return NewCLI(space, d)
+	case config.RunnerRemoteA2A:
+		if d.RemoteDial == nil || d.Links == nil {
+			return nil, fmt.Errorf("remote-a2a 스페이스 %s의 원격 연결 설정이 없습니다", space.Name)
+		}
+		return &Proxy{
+			Ref:           space.Name,
+			PersonalSpace: true,
+			Dial:          d.RemoteDial,
+			Links:         d.Links,
+			CanPush:       d.CanPush,
+			Push:          d.Push,
+			FilesDir:      d.FilesDir,
+			PollMin:       d.PollMin,
+			PollMax:       d.PollMax,
+			Logger:        d.Logger,
+		}, nil
 	default:
 		return nil, config.ValidateRunner(space.Runner)
 	}

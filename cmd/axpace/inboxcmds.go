@@ -12,6 +12,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/spf13/cobra"
 
+	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/hub"
 	"github.com/axpace/axpace/internal/mcpserver"
@@ -88,10 +89,46 @@ func newInboxCmd() *cobra.Command {
 					fmt.Fprintln(out)
 				}
 			}
-			if len(pendingWork) > 0 {
-				fmt.Fprintf(out, "■ 메일함 일감 대기 (%d건)\n", len(pendingWork))
-				for _, item := range pendingWork {
-					fmt.Fprintf(out, "task %s  %s ← %s  (%s)\n", item.TaskID, item.Space, orDash(item.From), item.CreatedAt.Local().Format("01-02 15:04"))
+			var humanWork, otherWork []executor.WorkItem
+			for _, item := range pendingWork {
+				if item.Runner == config.RunnerHuman {
+					humanWork = append(humanWork, item)
+				} else {
+					otherWork = append(otherWork, item)
+				}
+			}
+			if len(humanWork) > 0 {
+				fmt.Fprintf(out, "■ 직접 응답할 요청 (human 스페이스 %d건)\n", len(humanWork))
+				for _, item := range humanWork {
+					tag := ""
+					if item.FollowUp {
+						tag = " [답변 도착]"
+					}
+					if item.Remote {
+						tag += " [외부 요청]"
+					}
+					fmt.Fprintf(out, "task %s  %s ← %s  (%s)%s\n", item.TaskID, item.Space, orDash(item.From), item.CreatedAt.Local().Format("01-02 15:04"), tag)
+					fmt.Fprintf(out, "  요청: %s\n", indent(oneLine(item.Text, 300), "        "))
+					if len(item.Files) > 0 {
+						fmt.Fprintf(out, "  첨부: %s\n", strings.Join(item.Files, ", "))
+					}
+					if item.OutDir != "" {
+						fmt.Fprintf(out, "  결과 폴더: %s\n", item.OutDir)
+					}
+				}
+				fmt.Fprintln(out, "  응답하기: axpace respond <task-id> \"<응답>\"   편집기: axpace respond <task-id> --edit   질문: axpace respond <task-id> --ask \"<질문>\"")
+				if len(otherWork) > 0 {
+					fmt.Fprintln(out)
+				}
+			}
+			if len(otherWork) > 0 {
+				fmt.Fprintf(out, "■ 메일함 일감 대기 (%d건)\n", len(otherWork))
+				for _, item := range otherWork {
+					runner := ""
+					if item.Runner == config.RunnerRemoteBridge {
+						runner = " [remote-bridge]"
+					}
+					fmt.Fprintf(out, "task %s  %s ← %s  (%s)%s\n", item.TaskID, item.Space, orDash(item.From), item.CreatedAt.Local().Format("01-02 15:04"), runner)
 					fmt.Fprintf(out, "  요청: %s\n", oneLine(item.Text, 120))
 				}
 				fmt.Fprintln(out, "  처리하기: axpace work watch --space <이름> --claim   또는   axpace work list")
