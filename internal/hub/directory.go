@@ -240,6 +240,9 @@ func (h *Hub) searchDirectory(ctx context.Context, query, output string) ([]Cand
 		ref := name + "/" + r.Agent
 		c := cardCandidate(ref, &card)
 		c.HubID, c.Signed, c.Source, c.Hub = r.HubID, true, SourceDirectory, r.HubURL
+		if r.Reputation != nil {
+			c.GlobalGood, c.GlobalBad = r.Reputation.Good, r.Reputation.Bad
+		}
 		out = append(out, c)
 		hits[ref] = dirHit{URL: r.HubURL, HubID: r.HubID, HubName: r.HubName}
 	}

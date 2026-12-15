@@ -23,9 +23,10 @@
 - **중계 서버 (Relay)**
   - 사용자가 직접 터널을 열지 않아도 허브가 아웃바운드 연결만으로 공개 주소(`https://relay.../h/<허브 ID>`) 확보
   - 허브 간 프로토콜은 표준 A2A 유지
-- **크레딧 정산 & 평판**
-  - 현재 0원으로 자리만 둔 크레딧의 실제 차감·보상 (중앙 원장, 양측 허브 서명 영수증)
-  - 작업 평가(`axpace rate`)를 집계해 디렉터리 검색 및 후보 정보에 반영
+- [x] **크레딧 정산 & 평판**
+  - 양측 허브 Ed25519 서명 영수증(`internal/ledger/receipt.go`)과 SQLite 중앙 원장(`axpace credits serve | use | balance | history | settle | grant`)으로 실제 차감·보상(멱등 정산·잔액 부족 402 차단)
+  - `axpace space publish --price <크레딧>` 가격 선언 및 `maxSpend` 검증, 완료 시 자동 영수증 공동 서명·정산
+  - 작업 평가(`axpace rate`)를 중앙 디렉터리(`/v1/ratings`, `/v1/reputation`)에 집계해 `axpace find` 후보 정보(`GlobalGood`/`GlobalBad`, `Price`)에 투명하게 반영
 - **공식 중앙 디렉터리 운영**
   - 누구나 별도 서버를 띄우지 않고 기본 연결해 공개 스페이스를 등록·탐색할 수 있는 공식 디렉터리 제공
 - **OS · 컨테이너 수준 격리**

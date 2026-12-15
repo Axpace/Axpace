@@ -87,6 +87,8 @@ type Options struct {
 	RefreshEvery time.Duration
 	// Directory is the central directory to list published spaces in and to search (optional).
 	Directory config.Directory
+	// Ledger is the central credit ledger for settling dual-signed task receipts (optional).
+	Ledger config.Ledger
 	// RegisterEvery is how often the directory listing is renewed (default 6 h).
 	RegisterEvery time.Duration
 	// Credentials stores OAuth/API key tokens for remote-a2a spaces and bridge tokens for remote-bridge spaces.
@@ -122,6 +124,9 @@ type Hub struct {
 
 	bridgeMu sync.Mutex
 	bridges  map[string]http.Handler
+
+	ledgerMu  sync.RWMutex
+	ledgerCfg config.Ledger
 
 	recMu          sync.Mutex
 	recoveredPeers []recoveredPeer
@@ -186,6 +191,7 @@ func New(opts Options) (*Hub, error) {
 		dir:        newDirState(opts.Directory),
 		pushSender: newPushSender(opts.AllowLocalPush),
 		bridges:    map[string]http.Handler{},
+		ledgerCfg:  opts.Ledger,
 	}
 	h.push = newPushBroker(h)
 	for _, sc := range opts.Spaces {
@@ -213,6 +219,7 @@ func New(opts Options) (*Hub, error) {
 	h.mux.HandleFunc("/p/", h.routePeer)
 	h.mux.HandleFunc(BridgePathPrefix, h.routeBridge)
 	h.networkRoutes()
+	h.creditRoutes()
 	h.mailboxRoutes()
 	return h, nil
 }
@@ -297,7 +304,7 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 				return nil, err
 			}
 		}
-		pubExec = &gate{inner: inner, hub: h, space: sc.Name, policy: sc.Publish.Approval, workSpace: ws}
+		pubExec = &gate{inner: inner, hub: h, space: sc.Name, policy: sc.Publish.Approval, price: max(sc.Publish.Price, 0), workSpace: ws}
 	}
 	url := h.SpaceURL(sc.Name)
 	desc := sc.Description
@@ -701,8 +708,8 @@ func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCont
 		m := *send.Message
 		m.Metadata = make(map[string]any, len(send.Message.Metadata)+3)
 		for k, v := range send.Message.Metadata {
-			// Another hub can't speak for this hub: only its hop count is kept.
-			if who.remote && strings.HasPrefix(k, "axpace/") && k != executor.MetaHops {
+			// Another hub can't speak for this hub: only its hop count and declared maxSpend are kept.
+			if who.remote && strings.HasPrefix(k, "axpace/") && k != executor.MetaHops && k != executor.MetaCredits {
 				continue
 			}
 			m.Metadata[k] = v
@@ -984,6 +991,7 @@ func (h *Hub) handleReload(w http.ResponseWriter, r *http.Request) {
 	}
 	ch := h.SetSpaces(c.Spaces)
 	h.SetDirectory(c.Directory)
+	h.SetLedger(c.Ledger)
 	writeJSON(w, http.StatusOK, ch)
 }
 

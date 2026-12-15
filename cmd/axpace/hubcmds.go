@@ -170,6 +170,7 @@ func newServeCmd() *cobra.Command {
 				OnShutdown: stop,
 				Reload:     func() (*config.Config, error) { return config.Load(e.home) },
 				Directory:  e.cfg.Directory,
+				Ledger:     e.cfg.Ledger,
 				Socket:     e.socket, AxpaceBin: exe, HubID: hubID,
 				MaxHops: e.cfg.MaxHops, Spaces: e.cfg.Spaces,
 				DB: db, Logger: logger,
