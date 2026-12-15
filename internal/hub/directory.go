@@ -40,14 +40,16 @@ type DirectoryStatus struct {
 // dirHit is an agent found in the directory, remembered so a proposal can name it.
 type dirHit struct {
 	URL, HubID, HubName string
+	Price               int
 }
 
 type dirState struct {
-	mu     sync.Mutex
-	cfg    config.Directory
-	status DirectoryStatus
-	hits   map[string]dirHit // ref (name/agent) → hub
-	kick   chan struct{}
+	mu        sync.Mutex
+	cfg       config.Directory
+	status    DirectoryStatus
+	wasListed bool
+	hits      map[string]dirHit // ref (name/agent) → hub
+	kick      chan struct{}
 }
 
 func newDirState(cfg config.Directory) *dirState {
@@ -65,14 +67,16 @@ func (h *Hub) SetDirectory(cfg config.Directory) {
 	d := h.dir
 	d.mu.Lock()
 	old := d.cfg
+	oldWasListed := d.wasListed
 	d.cfg = cfg
 	if old.URL != cfg.URL {
 		d.hits = map[string]dirHit{}
 		d.status = DirectoryStatus{}
+		d.wasListed = false
 	}
 	d.mu.Unlock()
 	if old != cfg {
-		if old.URL != "" && old.URL != cfg.URL && h.opts.Key != nil {
+		if old.URL != "" && old.URL != cfg.URL && h.opts.Key != nil && oldWasListed {
 			// Leave the old directory so it doesn't keep showing this hub.
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -100,45 +104,66 @@ func (h *Hub) dirClient(u string) *directory.Client {
 // it publishes nothing, is unlisted or has no public entrance. The directory fetches the public
 // address itself, so the public entrance must be reachable.
 func (h *Hub) RegisterDirectory(ctx context.Context) (DirectoryStatus, error) {
-	cfg := h.dir.config()
+	h.dir.mu.Lock()
+	cfg := h.dir.cfg
+	wasListed := h.dir.wasListed
+	h.dir.mu.Unlock()
+
 	st := DirectoryStatus{URL: cfg.URL, Unlisted: cfg.Unlisted}
 	if cfg.URL == "" {
 		return st, nil
 	}
 	if h.opts.Key == nil {
 		st.Note = "허브 키가 없습니다"
-		return h.setDirStatus(st), nil
+		return h.setDirStatus(st, false), nil
 	}
-	var err error
+	var (
+		err    error
+		listed = wasListed
+	)
 	c := h.dirClient(cfg.URL)
 	switch {
 	case cfg.Unlisted:
 		st.Note = "목록에 올리지 않음 (찾기만 함)"
-		err = c.Unregister(ctx)
+		if wasListed {
+			if err = c.Unregister(ctx); err == nil {
+				listed = false
+			}
+		}
 	case !h.PublicEnabled():
 		st.Note = "공개 입구가 닫혀 있어 찾기만 합니다 (axpace serve --public <터널 주소>)"
-		err = c.Unregister(ctx)
+		if wasListed {
+			if err = c.Unregister(ctx); err == nil {
+				listed = false
+			}
+		}
 	case len(h.publishedSpaces()) == 0:
 		st.Note = "공개한 스페이스가 없어 찾기만 합니다 (axpace space publish)"
-		err = c.Unregister(ctx)
+		if wasListed {
+			if err = c.Unregister(ctx); err == nil {
+				listed = false
+			}
+		}
 	default:
 		var e directory.Entry
 		e, err = c.Register(ctx, strings.TrimRight(h.opts.Public.URL, "/"))
 		if err == nil {
 			st.Agents, st.Listed, st.RegisteredAt = len(e.Agents), len(e.Agents) > 0, h.opts.Now()
+			listed = st.Listed
 		}
 	}
 	if err != nil {
 		st.Error = err.Error()
 	}
-	return h.setDirStatus(st), err
+	return h.setDirStatus(st, listed), err
 }
 
-func (h *Hub) setDirStatus(st DirectoryStatus) DirectoryStatus {
+func (h *Hub) setDirStatus(st DirectoryStatus, listed bool) DirectoryStatus {
 	h.dir.mu.Lock()
 	defer h.dir.mu.Unlock()
 	if st.URL == h.dir.cfg.URL {
 		h.dir.status = st
+		h.dir.wasListed = listed
 	}
 	return st
 }
@@ -240,8 +265,11 @@ func (h *Hub) searchDirectory(ctx context.Context, query, output string) ([]Cand
 		ref := name + "/" + r.Agent
 		c := cardCandidate(ref, &card)
 		c.HubID, c.Signed, c.Source, c.Hub = r.HubID, true, SourceDirectory, r.HubURL
+		if r.Reputation != nil {
+			c.GlobalGood, c.GlobalBad = r.Reputation.Good, r.Reputation.Bad
+		}
 		out = append(out, c)
-		hits[ref] = dirHit{URL: r.HubURL, HubID: r.HubID, HubName: r.HubName}
+		hits[ref] = dirHit{URL: r.HubURL, HubID: r.HubID, HubName: r.HubName, Price: c.Price}
 	}
 	h.dir.mu.Lock()
 	if h.dir.cfg.URL == cfg.URL {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"math"
 	"mime"
 	"net/url"
 	"os"
@@ -80,7 +81,9 @@ type Proxy struct {
 	FilesDir string
 	// PollMin and PollMax bound how often the remote task is checked (default 1s and 15s).
 	PollMin, PollMax time.Duration
-	Logger           *slog.Logger
+	// OnComplete is invoked when a remote task transitions to completed (e.g. to co-sign credit receipts).
+	OnComplete func(ctx context.Context, localTaskID a2a.TaskID, remote *a2a.Task)
+	Logger     *slog.Logger
 }
 
 var _ a2asrv.AgentExecutor = (*Proxy)(nil)
@@ -115,7 +118,30 @@ func (p *Proxy) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Se
 			MetaHops: Hops(ec.Message),
 		}
 		if !p.PersonalSpace {
-			meta[MetaCredits] = 0
+			maxSpend := 0
+			if ec.Message != nil && ec.Message.Metadata != nil {
+				switch v := ec.Message.Metadata[MetaCredits].(type) {
+				case int:
+					maxSpend = max(v, 0)
+				case int64:
+					if v > 0 {
+						if v > int64(math.MaxInt) {
+							maxSpend = math.MaxInt
+						} else {
+							maxSpend = int(v)
+						}
+					}
+				case float64:
+					if !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
+						if v >= float64(math.MaxInt) {
+							maxSpend = math.MaxInt
+						} else {
+							maxSpend = int(v)
+						}
+					}
+				}
+			}
+			meta[MetaCredits] = maxSpend
 		}
 		out := &a2a.Message{
 			ID:       a2a.NewMessageID(),
@@ -295,6 +321,9 @@ func (p *Proxy) follow(ctx context.Context, ec *a2asrv.ExecutorContext, c Remote
 		}
 		switch {
 		case st.Terminal() || st == a2a.TaskStateInputRequired || st == a2a.TaskStateAuthRequired:
+			if st == a2a.TaskStateCompleted && p.OnComplete != nil {
+				p.OnComplete(context.WithoutCancel(ctx), ec.TaskID, remote)
+			}
 			st, msg := p.finalStatusMessage(ec, st, remote.Status.Message, note)
 			yield(a2a.NewStatusUpdateEvent(ec, st, msg), nil)
 			return
@@ -355,6 +384,9 @@ func (p *Proxy) follow(ctx context.Context, ec *a2asrv.ExecutorContext, c Remote
 					if t, err := c.GetTask(ctx, &a2a.GetTaskRequest{ID: remote.ID}); err == nil && t != nil {
 						remote = t
 						continue
+					}
+					if pst == a2a.TaskStateCompleted && p.OnComplete != nil {
+						p.OnComplete(context.WithoutCancel(ctx), ec.TaskID, &a2a.Task{ID: remote.ID, Status: v.Status})
 					}
 					st, msg := p.finalStatusMessage(ec, pst, v.Status.Message, pnote)
 					yield(a2a.NewStatusUpdateEvent(ec, st, msg), nil)
@@ -556,6 +588,9 @@ func (p *Proxy) Resume(ctx context.Context, localTask *a2a.Task, link store.Remo
 			}
 			switch {
 			case st.Terminal() || st == a2a.TaskStateInputRequired || st == a2a.TaskStateAuthRequired:
+				if st == a2a.TaskStateCompleted && p.OnComplete != nil {
+					p.OnComplete(context.WithoutCancel(ctx), localTask.ID, remote)
+				}
 				if st == a2a.TaskStateAuthRequired {
 					st = a2a.TaskStateFailed
 					if p.PersonalSpace {

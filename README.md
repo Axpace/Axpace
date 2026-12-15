@@ -139,6 +139,37 @@ axpace rate <task-id> good                               # 다음에 찾을 때 
 - MCP 도구(`find_spaces`, `propose_recipients`)를 쓰는 에이전트는 후보를 받아 추천 순서대로 제안하고, 사용자가 inbox에서 고르고 확인하면 전송되어 결과 파일 경로가 돌아갑니다.
 - 같은 주소에서 처음과 다른 허브 키가 오면(SSH known_hosts처럼) 막고 알려 줍니다. 카탈로그는 6시간마다 다시 받습니다(`axpace peer refresh`).
 
+### 터널 없이 공개하기: 중계 서버 (Relay)
+
+별도 터널 도구(`cloudflared`, `ngrok`, `tailscale`)를 설치하지 않고도, 중계 서버에 아웃바운드 연결만으로 공개 주소(`https://relay.example.com/h/<허브 ID>`)를 확보할 수 있습니다. 허브 간 통신은 표준 A2A를 그대로 유지합니다.
+
+```sh
+# 중계 서버 운영자
+axpace relay serve --url https://relay.example.com --listen 0.0.0.0:7795
+
+# 내 허브
+axpace relay use https://relay.example.com    # 공개 주소 https://relay.example.com/h/<허브 ID> 할당
+axpace serve -d                               # 또는 axpace serve -d --relay https://relay.example.com
+axpace relay status                           # 연결 상태 확인
+axpace relay off                              # 중계 해제
+```
+
+### 크레딧 정산 & 평판
+
+공개 스페이스에 `--price`로 크레딧 가격을 설정하고, 중앙 원장(`axpace credits serve`)과 양측 허브 Ed25519 서명 영수증으로 완료 시 자동 정산할 수 있습니다. `axpace rate` 평가는 연결된 중앙 디렉터리에도 집계되어 `axpace find` 후보 정보에 함께 표시됩니다.
+
+```sh
+# 중앙 원장 운영자
+axpace credits serve --url https://ledger.example.com --listen 0.0.0.0:7792
+
+# 내 허브
+axpace credits use https://ledger.example.com
+axpace credits balance                         # 잔액 확인
+axpace credits history                         # 정산·지급 내역
+axpace credits settle                          # 미정산 영수증 재시도
+axpace space publish artist --skill "컨셉 아트" --price 15
+```
+
 ### 링크 없이 찾기: 중앙 디렉터리
 
 `peer add`로 링크를 주고받지 않아도, 디렉터리(허브들의 전화번호부)에 올라온 공개 스페이스 중에서 찾아 보낼 수 있습니다. 디렉터리는 "누가 어떤 스페이스를 공개했는지"만 알고, 요청과 결과는 허브끼리 바로 오갑니다.
@@ -147,12 +178,15 @@ axpace rate <task-id> good                               # 다음에 찾을 때 
 # 디렉터리 운영자
 axpace directory serve --url https://directory.example.com --listen 127.0.0.1:7790
 
-# 모든 허브
-axpace directory use https://directory.example.com              # 공개 스페이스를 올리고, find에서 함께 찾음
+# 모든 허브 (별도 설정 없으면 공식 기본 디렉터리 https://directory.axpace.dev 사용)
+axpace directory use                                            # 공식 기본 디렉터리 연결
+axpace directory use https://directory.example.com              # 자체 디렉터리 지정
 axpace directory use https://directory.example.com --unlisted   # 찾기만, 내 허브는 올리지 않음
 axpace directory                                                # 등록 상태
-axpace directory off
+axpace directory off                                            # 디렉터리 끄기 (AXPACE_DIRECTORY=off)
 ```
+
+공식/자체 디렉터리의 Docker Compose · Fly.io · systemd 배포 방법은 [docs/directory-hosting.md](docs/directory-hosting.md)를 참고하세요.
 
 ### 연결 구조
 

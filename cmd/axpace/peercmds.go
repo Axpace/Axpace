@@ -302,6 +302,12 @@ func newFindCmd() *cobra.Command {
 				if len(x.Output) > 0 {
 					fmt.Fprintf(out, "  결과 형식: %s\n", strings.Join(dedupe(x.Output), ", "))
 				}
+				if x.Price > 0 {
+					fmt.Fprintf(out, "  가격: %d 크레딧/요청\n", x.Price)
+				}
+				if x.GlobalGood+x.GlobalBad > 0 {
+					fmt.Fprintf(out, "  전체 평판: 좋음 %d, 나쁨 %d\n", x.GlobalGood, x.GlobalBad)
+				}
 				if x.Good+x.Bad > 0 {
 					fmt.Fprintf(out, "  내 평가: 좋음 %d, 나쁨 %d\n", x.Good, x.Bad)
 				}
@@ -355,6 +361,9 @@ func printProposal(w io.Writer, e *env, ctx context.Context, p *store.Proposal) 
 			where = c.HubID + "  " + c.URL + "  (디렉터리에서 찾음, 고르면 목록에 추가)"
 		}
 		fmt.Fprintf(w, "    %d. %s  %s\n", i+1, c.Agent, where)
+		if c.Price > 0 {
+			fmt.Fprintf(w, "       비용: %d 크레딧\n", c.Price)
+		}
 		if c.Reason != "" {
 			fmt.Fprintf(w, "       이유: %s\n", c.Reason)
 		}
@@ -581,16 +590,16 @@ func newApproveCmd(approve bool) *cobra.Command {
 
 func newSpacePublishCmd() *cobra.Command {
 	var (
-		p                              config.Publish
-		approval                       string
-		perDay, concurrent, maxInputMB int
-		isolationMode                  string
-		containerRuntime               string
-		containerImage                 string
-		containerNetwork               string
-		containerMemory                string
-		containerCPUs                  string
-		containerEnv                   []string
+		p                                     config.Publish
+		approval                              string
+		perDay, concurrent, maxInputMB, price int
+		isolationMode                         string
+		containerRuntime                      string
+		containerImage                        string
+		containerNetwork                      string
+		containerMemory                       string
+		containerCPUs                         string
+		containerEnv                          []string
 	)
 	cmd := &cobra.Command{
 		Use:   "publish <이름>",
@@ -642,6 +651,8 @@ func newSpacePublishCmd() *cobra.Command {
 					p.Approval.Default = old.Approval.Default
 				}
 				p.Approval.Rules, p.Approval.Limits = old.Approval.Rules, old.Approval.Limits
+				p.Approval.Rules, p.Approval.Limits = old.Approval.Rules, old.Approval.Limits
+				p.Price = old.Price
 				p.Isolation = old.Isolation.Clone()
 			}
 			flags := cmd.Flags()
@@ -693,13 +704,19 @@ func newSpacePublishCmd() *cobra.Command {
 			if maxInputMB > 0 {
 				p.Approval.Limits.MaxInputMB = maxInputMB
 			}
+			if cmd.Flags().Changed("price") {
+				if price < 0 {
+					return errors.New("--price는 0 이상이어야 합니다")
+				}
+				p.Price = price
+			}
 			s.Publish = &p
 			if err := config.Save(e.home, e.cfg); err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
 			lim := p.Approval.Limits.WithDefaults()
-			fmt.Fprintf(out, "공개했습니다: %s (승인: %s, 하루 %d건/허브, 동시 %d건)\n", s.Name, p.Approval.Default, lim.PerPeerPerDay, lim.Concurrent)
+			fmt.Fprintf(out, "공개했습니다: %s (승인: %s, 가격: %d 크레딧, 하루 %d건/허브, 동시 %d건)\n", s.Name, p.Approval.Default, p.Price, lim.PerPeerPerDay, lim.Concurrent)
 			if s.Runner != config.RunnerEcho {
 				fmt.Fprintf(out, "외부 요청 전용 폴더: %s\n", filepath.Join(e.home, config.WorkDir, s.Name))
 			}
@@ -719,10 +736,10 @@ func newSpacePublishCmd() *cobra.Command {
 					fmt.Fprintln(out, "참고: OS/컨테이너 격리는 claude·codex 러너의 외부 요청에만 적용됩니다.")
 				}
 			}
-			if e.cfg.Public.URL == "" {
-				fmt.Fprintln(out, "공개 입구가 아직 닫혀 있습니다. 터널을 연 뒤: axpace serve --public <터널 주소>  (또는 config.yaml의 public.url)")
+			if pub := effectivePublicURL(e); pub == "" {
+				fmt.Fprintln(out, "공개 입구가 아직 닫혀 있습니다. 터널을 연 뒤: axpace serve --public <터널 주소>  (또는 axpace relay use <중계 주소>)")
 			} else {
-				fmt.Fprintf(out, "공유 링크: %s\n", e.cfg.Public.URL)
+				fmt.Fprintf(out, "공유 링크: %s\n", pub)
 			}
 			return e.reloadHub(cmd.Context(), out)
 		},
@@ -737,6 +754,7 @@ func newSpacePublishCmd() *cobra.Command {
 	f.IntVar(&perDay, "per-day", 0, "허브 하나가 하루에 보낼 수 있는 요청 수 (기본 20)")
 	f.IntVar(&concurrent, "concurrent", 0, "동시에 처리할 요청 수 (기본 2)")
 	f.IntVar(&maxInputMB, "max-input-mb", 0, "요청 하나의 최대 크기 MB (기본 20)")
+	f.IntVar(&price, "price", 0, "요청당 크레딧 가격 (기본 0: 무료)")
 	f.StringVar(&isolationMode, "isolation", "", "외부 요청 격리 모드: process(기본), sandbox(macOS/Linux OS 샌드박스), container(Docker/Podman)")
 	f.StringVar(&containerRuntime, "container-runtime", "", "컨테이너 런타임: docker 또는 podman (기본: 자동 감지)")
 	f.StringVar(&containerImage, "container-image", "", "container 모드에서 실행할 이미지")
@@ -786,11 +804,19 @@ func newRateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var res map[string]string
+			var res struct {
+				Agent  string `json:"agent"`
+				Rating string `json:"rating"`
+				Synced bool   `json:"synced"`
+			}
 			if err := e.adminDo(cmd.Context(), http.MethodPost, "/axpace/api/rate", map[string]string{"task": args[0], "rating": args[1]}, &res); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "기록했습니다: %s → %s\n", res["agent"], res["rating"])
+			suffix := ""
+			if res.Synced {
+				suffix = " (디렉터리 평판에 반영됨)"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "기록했습니다: %s → %s%s\n", res.Agent, res.Rating, suffix)
 			return nil
 		},
 	}

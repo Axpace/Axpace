@@ -18,6 +18,7 @@ import (
 
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
+	"github.com/axpace/axpace/internal/ledger"
 	"github.com/axpace/axpace/internal/store"
 )
 
@@ -56,6 +57,7 @@ type gate struct {
 	hub       *Hub
 	space     string
 	policy    config.Approval
+	price     int
 	workSpace *executor.WorkSpace
 }
 
@@ -108,6 +110,16 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 			reject(fmt.Sprintf("하루 요청 한도(%d건)를 넘었습니다", limits.PerPeerPerDay))
 			return
 		}
+		if g.price > 0 {
+			if sender == Anonymous {
+				reject("유료 스페이스는 서명된 허브 요청만 받습니다")
+				return
+			}
+			if maxSpend := messageMaxSpend(ec.Message); maxSpend < g.price {
+				reject(fmt.Sprintf("크레딧 한도(%d)가 가격(%d)보다 낮습니다", maxSpend, g.price))
+				return
+			}
+		}
 		action := g.policy.Decide(sender)
 		if sender == Anonymous {
 			action = stricter(action, g.hub.opts.Public.Anonymous)
@@ -117,8 +129,10 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 			reject("이 스페이스는 요청을 받지 않습니다")
 			return
 		case config.ApproveAuto:
+			_ = db.Record(ctx, string(ec.TaskID), store.LedgerIn, sender, g.space, g.price)
 			_ = db.PutApproval(ctx, store.Approval{TaskID: string(ec.TaskID), Agent: g.space, Sender: sender, Status: store.ApprovalAuto})
 		default:
+			_ = db.Record(ctx, string(ec.TaskID), store.LedgerIn, sender, g.space, g.price)
 			ch := make(chan decision, 1)
 			g.hub.gate.mu.Lock()
 			g.hub.gate.waiting[ec.TaskID] = ch
@@ -184,7 +198,7 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 			g.hub.gate.running[g.space]--
 			g.hub.gate.mu.Unlock()
 		}()
-		_ = db.Record(ctx, string(ec.TaskID), store.LedgerIn, sender, g.space, 0)
+		_ = db.Record(ctx, string(ec.TaskID), store.LedgerIn, sender, g.space, g.price)
 		g.run(ctx, ec, sender, yield)
 	}
 }
@@ -203,11 +217,37 @@ func (g *gate) run(ctx context.Context, ec *a2asrv.ExecutorContext, sender strin
 		ec = &ec2
 	}
 	for ev, err := range g.inner.Execute(ctx, ec) {
-		if err == nil && g.workSpace != nil {
+		if err == nil {
 			if st, ok := ev.(*a2a.TaskStatusUpdateEvent); ok && st.Status.State == a2a.TaskStateCompleted {
-				for _, art := range g.outFiles(ec) {
-					if !yield(art, nil) {
-						return
+				if g.workSpace != nil {
+					for _, art := range g.outFiles(ec) {
+						if !yield(art, nil) {
+							return
+						}
+					}
+				}
+				if lockedPrice := g.lockedPrice(ctx, ec.TaskID); lockedPrice > 0 && isRemote(sender) && sender != Anonymous && g.hub.opts.Key != nil {
+					rcpt := ledger.Receipt{
+						Payload: ledger.ReceiptPayload{
+							TaskID:       string(ec.TaskID),
+							RequesterHub: sender,
+							ProviderHub:  g.hub.opts.HubID,
+							Space:        g.space,
+							Amount:       int64(lockedPrice),
+							CompletedAt:  g.hub.opts.Now().Unix(),
+							LedgerURL:    g.hub.ledgerURL(),
+						},
+					}
+					if serr := rcpt.SignProvider(g.hub.opts.Key); serr == nil {
+						cp := *st
+						if cp.Status.Message == nil {
+							cp.Status.Message = a2a.NewMessageForTask(a2a.MessageRoleAgent, ec)
+						} else {
+							mc := *cp.Status.Message
+							cp.Status.Message = &mc
+						}
+						cp.Status.Message.SetMeta(ledger.MetaReceipt, rcpt)
+						ev = &cp
 					}
 				}
 			}
@@ -216,6 +256,13 @@ func (g *gate) run(ctx context.Context, ec *a2asrv.ExecutorContext, sender strin
 			return
 		}
 	}
+}
+
+func (g *gate) lockedPrice(ctx context.Context, taskID a2a.TaskID) int {
+	if dir, _, credits, ok, err := g.hub.opts.DB.LedgerEntry(ctx, string(taskID)); err == nil && ok && dir == store.LedgerIn {
+		return max(credits, 0)
+	}
+	return max(g.price, 0)
 }
 
 // onlySafeParts drops links to local files a stranger might point the agent at (file:///etc/...).
@@ -373,7 +420,11 @@ func (h *Hub) Decide(ctx context.Context, taskID a2a.TaskID, approve bool, reaso
 	if err := h.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalApproved}); err != nil {
 		return err
 	}
-	_ = h.opts.DB.Record(ctx, string(taskID), store.LedgerIn, ap.Sender, ap.Agent, 0)
+	price := max(s.cfg.Publish.Price, 0)
+	if dir, _, credits, ok, lerr := h.opts.DB.LedgerEntry(ctx, string(taskID)); lerr == nil && ok && dir == store.LedgerIn && credits > 0 {
+		price = credits
+	}
+	_ = h.opts.DB.Record(ctx, string(taskID), store.LedgerIn, ap.Sender, ap.Agent, price)
 	if s.mailbox != nil {
 		return s.mailbox.Restore(at.Task)
 	}
