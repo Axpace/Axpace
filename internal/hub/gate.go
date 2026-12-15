@@ -54,7 +54,7 @@ func newGateState() *gateState {
 type gate struct {
 	inner     a2asrv.AgentExecutor
 	hub       *Hub
-	agent     string
+	space     string
 	policy    config.Approval
 	workSpace *executor.WorkSpace
 }
@@ -86,7 +86,7 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 		db := g.hub.opts.DB
 		task := a2a.NewSubmittedTask(ec, ec.Message)
 		reject := func(reason string) {
-			_ = db.PutApproval(context.WithoutCancel(ctx), store.Approval{TaskID: string(ec.TaskID), Agent: g.agent, Sender: sender, Status: store.ApprovalRejected, Reason: reason})
+			_ = db.PutApproval(context.WithoutCancel(ctx), store.Approval{TaskID: string(ec.TaskID), Agent: g.space, Sender: sender, Status: store.ApprovalRejected, Reason: reason})
 			if !yield(task, nil) {
 				return
 			}
@@ -99,7 +99,7 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 			reject(fmt.Sprintf("요청이 너무 큽니다 (%d MB 이하만 받습니다)", limits.MaxInputMB))
 			return
 		}
-		n, err := db.CountRequests(ctx, g.agent, sender, g.hub.opts.Now().Add(-24*time.Hour))
+		n, err := db.CountRequests(ctx, g.space, sender, g.hub.opts.Now().Add(-24*time.Hour))
 		if err != nil {
 			reject("요청을 확인하지 못했습니다: " + err.Error())
 			return
@@ -114,10 +114,10 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 		}
 		switch action {
 		case config.ApproveDeny:
-			reject("이 에이전트는 요청을 받지 않습니다")
+			reject("이 스페이스는 요청을 받지 않습니다")
 			return
 		case config.ApproveAuto:
-			_ = db.PutApproval(ctx, store.Approval{TaskID: string(ec.TaskID), Agent: g.agent, Sender: sender, Status: store.ApprovalAuto})
+			_ = db.PutApproval(ctx, store.Approval{TaskID: string(ec.TaskID), Agent: g.space, Sender: sender, Status: store.ApprovalAuto})
 		default:
 			ch := make(chan decision, 1)
 			g.hub.gate.mu.Lock()
@@ -128,7 +128,7 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 				delete(g.hub.gate.waiting, ec.TaskID)
 				g.hub.gate.mu.Unlock()
 			}()
-			if err := db.PutApproval(ctx, store.Approval{TaskID: string(ec.TaskID), Agent: g.agent, Sender: sender, Status: store.ApprovalPending}); err != nil {
+			if err := db.PutApproval(ctx, store.Approval{TaskID: string(ec.TaskID), Agent: g.space, Sender: sender, Status: store.ApprovalPending}); err != nil {
 				reject("요청을 기록하지 못했습니다: " + err.Error())
 				return
 			}
@@ -136,14 +136,14 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 			if !yield(task, nil) {
 				return
 			}
-			g.hub.log.Info("다른 허브의 요청이 승인을 기다립니다", "agent", g.agent, "task", ec.TaskID, "from", sender)
+			g.hub.log.Info("다른 허브의 요청이 승인을 기다립니다", "space", g.space, "task", ec.TaskID, "from", sender)
 			timer := time.NewTimer(time.Duration(limits.PendingHours) * time.Hour)
 			defer timer.Stop()
 			select {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
-				_ = db.PutApproval(context.WithoutCancel(ctx), store.Approval{TaskID: string(ec.TaskID), Agent: g.agent, Sender: sender, Status: store.ApprovalRejected, Reason: "승인 시간 초과"})
+				_ = db.PutApproval(context.WithoutCancel(ctx), store.Approval{TaskID: string(ec.TaskID), Agent: g.space, Sender: sender, Status: store.ApprovalRejected, Reason: "승인 시간 초과"})
 				msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(fmt.Sprintf("제공자가 %d시간 안에 승인하지 않았습니다", limits.PendingHours)))
 				yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateRejected, msg), nil)
 				return
@@ -165,9 +165,9 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 
 		// Concurrency is checked when the work starts, so approved requests wait their turn instead of failing.
 		g.hub.gate.mu.Lock()
-		busy := g.hub.gate.running[g.agent] >= limits.Concurrent
+		busy := g.hub.gate.running[g.space] >= limits.Concurrent
 		if !busy {
-			g.hub.gate.running[g.agent]++
+			g.hub.gate.running[g.space]++
 		}
 		g.hub.gate.mu.Unlock()
 		if busy {
@@ -181,10 +181,10 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 		}
 		defer func() {
 			g.hub.gate.mu.Lock()
-			g.hub.gate.running[g.agent]--
+			g.hub.gate.running[g.space]--
 			g.hub.gate.mu.Unlock()
 		}()
-		_ = db.Record(ctx, string(ec.TaskID), store.LedgerIn, sender, g.agent, 0)
+		_ = db.Record(ctx, string(ec.TaskID), store.LedgerIn, sender, g.space, 0)
 		g.run(ctx, ec, sender, yield)
 	}
 }
@@ -197,7 +197,7 @@ func (g *gate) run(ctx context.Context, ec *a2asrv.ExecutorContext, sender strin
 		ec2 := *ec
 		m := *ec.Message
 		note := a2a.NewTextPart(fmt.Sprintf("[Axpace] 이 요청은 다른 사람(%s)이 보냈습니다. 전용 폴더(%s) 안에서 처리하고, "+
-			"결과 파일은 %s/ 폴더에 두거나 axpace work done --file로 전달하세요.", sender, dir, executor.OutDir))
+			"결과 파일은 %s/ 폴더에 두세요.", sender, dir, executor.OutDir))
 		m.Parts = append([]*a2a.Part{note}, onlySafeParts(ec.Message.Parts)...)
 		ec2.Message = &m
 		ec = &ec2
@@ -244,7 +244,7 @@ func (g *gate) outFiles(ec *a2asrv.ExecutorContext) []*a2a.TaskArtifactUpdateEve
 	if err != nil {
 		return nil
 	}
-	key := g.agent + "/" + ec.ContextID
+	key := g.space + "/" + ec.ContextID
 	g.hub.gate.mu.Lock()
 	sent := g.hub.gate.sent[key]
 	if sent == nil {
@@ -305,7 +305,7 @@ func (g *gate) Cancel(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2
 		case ch <- decision{approve: false, reason: "요청자가 취소했습니다"}:
 		default:
 		}
-		_ = g.hub.opts.DB.PutApproval(ctx, store.Approval{TaskID: string(ec.TaskID), Agent: g.agent, Status: store.ApprovalRejected, Reason: "요청자가 취소함"})
+		_ = g.hub.opts.DB.PutApproval(ctx, store.Approval{TaskID: string(ec.TaskID), Agent: g.space, Status: store.ApprovalRejected, Reason: "요청자가 취소함"})
 		return func(yield func(a2a.Event, error) bool) {
 			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCanceled, nil), nil)
 		}
@@ -356,11 +356,11 @@ func (h *Hub) Decide(ctx context.Context, taskID a2a.TaskID, approve bool, reaso
 		}
 		return h.opts.DB.SetTaskStatus(ctx, ap.Agent, taskID, a2a.TaskStateRejected, reason)
 	}
-	a, ok := h.agent(ap.Agent)
-	if !ok || a.mailbox == nil || a.cfg.Publish == nil {
-		return fmt.Errorf("에이전트 %s가 공개 로컬 에이전트가 아닙니다", ap.Agent)
+	s, ok := h.space(ap.Agent)
+	if !ok || s.pubExec == nil || s.cfg.Publish == nil {
+		return fmt.Errorf("스페이스 %s가 공개 스페이스가 아닙니다", ap.Agent)
 	}
-	lim := a.cfg.Publish.Approval.Limits.WithDefaults()
+	lim := s.cfg.Publish.Approval.Limits.WithDefaults()
 	if h.opts.Now().After(ap.CreatedAt.Add(time.Duration(lim.PendingHours) * time.Hour)) {
 		_ = h.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalRejected, Reason: "승인 시간 초과"})
 		_ = h.opts.DB.SetTaskStatus(ctx, ap.Agent, taskID, a2a.TaskStateRejected, fmt.Sprintf("제공자가 %d시간 안에 승인하지 않았습니다", lim.PendingHours))
@@ -374,7 +374,11 @@ func (h *Hub) Decide(ctx context.Context, taskID a2a.TaskID, approve bool, reaso
 		return err
 	}
 	_ = h.opts.DB.Record(ctx, string(taskID), store.LedgerIn, ap.Sender, ap.Agent, 0)
-	return a.mailbox.Restore(at.Task)
+	if s.mailbox != nil {
+		return s.mailbox.Restore(at.Task)
+	}
+	h.runRecoveredApproval(s, at.Task, ap.Sender)
+	return nil
 }
 
 func messageSize(m *a2a.Message) int64 {

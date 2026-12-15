@@ -42,14 +42,14 @@ func newInitCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cfg := &config.Config{MaxHops: config.DefaultMaxHops, Agents: []config.Agent{}}
+			cfg := &config.Config{MaxHops: config.DefaultMaxHops, Spaces: []config.Space{}}
 			if err := config.Save(home, cfg); err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "초기화했습니다: %s\n", home)
 			fmt.Fprintf(out, "허브 ID: %s\n", identity.HubIDOf(priv))
-			fmt.Fprintln(out, "다음: axpace agent add claude, axpace agent add codex, 그리고 axpace serve -d")
+			fmt.Fprintln(out, "다음: axpace space add review --runner claude --cwd <폴더>, 그리고 axpace serve -d")
 			return nil
 		},
 	}
@@ -163,13 +163,14 @@ func newServeCmd() *cobra.Command {
 			defer db.Close()
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+			exe, _ := os.Executable()
 			// The terminal closing (SIGHUP) doesn't stop a hub started with -d; it has no terminal.
 			h, err := hub.New(hub.Options{
 				OnShutdown: stop,
 				Reload:     func() (*config.Config, error) { return config.Load(e.home) },
 				Directory:  e.cfg.Directory,
-				Socket:     e.socket, HubID: hubID,
-				MaxHops: e.cfg.MaxHops, Agents: e.cfg.Agents,
+				Socket:     e.socket, AxpaceBin: exe, HubID: hubID,
+				MaxHops: e.cfg.MaxHops, Spaces: e.cfg.Spaces,
 				DB: db, Logger: logger,
 				Key: priv, Public: e.cfg.Public,
 				WorkDir: filepath.Join(e.home, config.WorkDir), FilesDir: filepath.Join(e.home, config.FilesDir),
@@ -203,17 +204,17 @@ func newServeCmd() *cobra.Command {
 				fmt.Fprintf(out, "공유 링크: %s (다른 사람은 axpace peer add %s)\n", e.cfg.Public.URL, e.cfg.Public.URL)
 			}
 			if e.cfg.Directory.URL != "" {
-				fmt.Fprintf(out, "디렉터리: %s (공개 에이전트를 올리고 find에서 함께 찾음)\n", e.cfg.Directory.URL)
+				fmt.Fprintf(out, "디렉터리: %s (공개 스페이스를 올리고 find에서 함께 찾음)\n", e.cfg.Directory.URL)
 			}
-			for _, a := range e.cfg.Agents {
+			for _, s := range e.cfg.Spaces {
 				pub := ""
-				if a.Publish != nil {
+				if s.Publish != nil {
 					pub = "  [공개]"
 				}
-				fmt.Fprintf(out, "  %-16s %-8s %s%s\n", a.Name, a.Kind, a.Cwd, pub)
+				fmt.Fprintf(out, "  %-16s %-8s %s%s\n", s.Name, s.Runner, s.Cwd, pub)
 			}
-			if len(e.cfg.Agents) == 0 {
-				fmt.Fprintln(out, "  (등록된 에이전트 없음: axpace agent add claude)")
+			if len(e.cfg.Spaces) == 0 {
+				fmt.Fprintln(out, "  (등록된 스페이스 없음: axpace space add review --runner claude)")
 			}
 
 			// If one listener fails, stop all.
@@ -284,10 +285,10 @@ func newWhoamiCmd() *cobra.Command {
 				fmt.Fprintln(out, "상태:     중지됨")
 				return nil
 			}
-			fmt.Fprintf(out, "상태:     실행 중 (에이전트 %d개)\n", len(info.Agents))
+			fmt.Fprintf(out, "상태:     실행 중 (스페이스 %d개)\n", len(info.Spaces))
 			if info.PublicURL != "" {
 				fmt.Fprintf(out, "공개 주소: %s\n", info.PublicURL)
-				fmt.Fprintf(out, "공개 에이전트: %s\n", strings.Join(info.Published, ", "))
+				fmt.Fprintf(out, "공개 스페이스: %s\n", strings.Join(info.Published, ", "))
 				fmt.Fprintf(out, "공유 링크: axpace peer add %s\n", info.PublicURL)
 			} else {
 				fmt.Fprintln(out, "공개 입구: 닫힘 (axpace serve --public <터널 주소>)")

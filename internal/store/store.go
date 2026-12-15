@@ -30,6 +30,13 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS tasks_agent_updated ON tasks(agent, updated_at DESC);
 CREATE INDEX IF NOT EXISTS tasks_state ON tasks(state);
+CREATE TABLE IF NOT EXISTS cli_sessions (
+	space      TEXT NOT NULL,
+	context_id TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (space, context_id)
+);
 `
 
 // DB is the hub's database.
@@ -60,8 +67,43 @@ func Open(path string) (*DB, error) {
 // Close closes the database.
 func (d *DB) Close() error { return d.db.Close() }
 
-// Tasks returns the task store of one agent.
-func (d *DB) Tasks(agent string) taskstore.Store { return &tasks{d: d, agent: agent} }
+// Tasks returns the task store of one space.
+func (d *DB) Tasks(space string) taskstore.Store { return &tasks{d: d, agent: space} }
+
+// Sessions returns the CLI session store (A2A contextId → native CLI session/thread ID) of one space.
+func (d *DB) Sessions(space string) *SessionStore { return &SessionStore{d: d, space: space} }
+
+// SessionStore persists native CLI session IDs (Claude session_id, Codex thread_id) per conversation.
+type SessionStore struct {
+	d     *DB
+	space string
+}
+
+// Get returns the CLI session ID stored for contextID, if any.
+func (s *SessionStore) Get(ctx context.Context, contextID string) (string, bool, error) {
+	if contextID == "" {
+		return "", false, nil
+	}
+	var id string
+	err := s.d.db.QueryRowContext(ctx, `SELECT session_id FROM cli_sessions WHERE space = ? AND context_id = ?`,
+		s.space, contextID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return id, err == nil && id != "", err
+}
+
+// Put records the CLI session ID for contextID.
+func (s *SessionStore) Put(ctx context.Context, contextID, sessionID string) error {
+	if contextID == "" || sessionID == "" {
+		return nil
+	}
+	_, err := s.d.db.ExecContext(ctx,
+		`INSERT INTO cli_sessions (space, context_id, session_id, updated_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(space, context_id) DO UPDATE SET session_id = excluded.session_id, updated_at = excluded.updated_at`,
+		s.space, contextID, sessionID, s.d.now().UnixNano())
+	return err
+}
 
 // AgentTask is a task with the agent that runs it.
 type AgentTask struct {

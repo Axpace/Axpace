@@ -60,13 +60,13 @@
 </head>
 <body>
   <div class="frame">
-    <p class="eyebrow">Architecture · Axpace v0.4</p>
+    <p class="eyebrow">Architecture · Axpace v0.5</p>
     <h1>Axpace 현재 시스템 구조</h1>
 
     <div class="diagram-container">
       <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="axpace-architecture-title axpace-architecture-desc">
         <title id="axpace-architecture-title">Axpace 현재 시스템 구조</title>
-        <desc id="axpace-architecture-desc">로컬 에이전트가 작업 디렉터리에서 axpace work CLI와 MCP로 허브 메일함의 일감을 받아 처리하고, 허브가 승인·격리 게이트와 공개 입구를 거쳐 피어 허브 및 중앙 디렉터리와 표준 A2A로 통신하는 구조도.</desc>
+        <desc id="axpace-architecture-desc">요청이 들어오면 허브가 용도별 스페이스 폴더에서 claude/codex 네이티브 CLI 에이전트 세션을 직접 실행(--resume 유지)하거나 mailbox로 일감을 전달하고, 승인·격리 게이트와 공개 입구를 거쳐 피어 허브 및 중앙 디렉터리와 표준 A2A로 통신하는 구조도.</desc>
         <defs>
           <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
           <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
@@ -116,10 +116,10 @@
         <text x="250" y="121" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">UNIX SOCK</text>
 
         <rect x="164" y="240" width="60" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="194" y="249" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">WORK WATCH</text>
+        <text x="194" y="249" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CLI / WORK</text>
 
         <rect x="276" y="272" width="60" height="12" rx="2" fill="#f5f5f5"/>
-        <text x="306" y="281" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">DONE / MCP</text>
+        <text x="306" y="281" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RESULT/MCP</text>
 
         <rect x="380" y="260" width="72" height="12" rx="2" fill="#f5f5f5"/>
         <text x="416" y="269" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SQLITE / KEY</text>
@@ -151,29 +151,29 @@
         <text x="128" y="158" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">사용자 · CLI</text>
         <text x="128" y="176" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">axpace send · inbox</text>
 
-        <!-- N2: 로컬 에이전트 (backend) -->
+        <!-- N2: 스페이스 · 에이전트 (backend) -->
         <rect x="56" y="340" width="144" height="80" rx="6" fill="#f5f5f5"/>
         <rect x="56" y="340" width="144" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
         <rect x="64" y="348" width="36" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
-        <text x="82" y="357" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">LOCAL</text>
-        <text x="128" y="386" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">로컬 에이전트</text>
-        <text x="128" y="404" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Claude Code · Codex</text>
+        <text x="82" y="357" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">SPACE</text>
+        <text x="128" y="386" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">스페이스 · 에이전트</text>
+        <text x="128" y="404" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">claude · codex · work</text>
 
-        <!-- N3: 허브 · 메일함 (focal #1) -->
+        <!-- N3: 허브 · 라우터 (focal #1) -->
         <rect x="300" y="112" width="144" height="80" rx="6" fill="#f5f5f5"/>
         <rect x="300" y="112" width="144" height="80" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
         <rect x="308" y="120" width="28" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
         <text x="322" y="129" fill="#bf4520" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">HUB</text>
-        <text x="372" y="158" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">허브 · 메일함</text>
+        <text x="372" y="158" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">허브 · 라우터</text>
         <text x="372" y="176" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">axpace.sock · /a/*</text>
 
-        <!-- N4: 저장소 · 허브 키 (store) -->
+        <!-- N4: 저장소 · 세션 (store) -->
         <rect x="300" y="340" width="144" height="80" rx="6" fill="#f5f5f5"/>
         <rect x="300" y="340" width="144" height="80" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
         <rect x="308" y="348" width="36" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.50)" stroke-width="0.8"/>
         <text x="326" y="357" fill="#4f5d75" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">STORE</text>
-        <text x="372" y="386" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">저장소 · 허브 키</text>
-        <text x="372" y="404" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">axpace.db · Ed25519</text>
+        <text x="372" y="386" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" text-anchor="middle">저장소 · 세션</text>
+        <text x="372" y="404" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">axpace.db · sessions</text>
 
         <!-- N5: 승인 · 격리 게이트 (security focal #2) -->
         <rect x="520" y="112" width="144" height="80" rx="6" fill="#f5f5f5"/>
@@ -232,13 +232,13 @@
 
         <!-- Legend Row 2: connector styles -->
         <line x1="40" y1="556" x2="68" y2="556" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
-        <text x="76" y="560" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">로컬 통신 (Socket · Work)</text>
+        <text x="76" y="560" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">로컬 통신 (Socket · CLI)</text>
 
         <line x1="320" y1="556" x2="348" y2="556" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
         <text x="356" y="560" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">외부 A2A · 디렉터리</text>
 
         <line x1="592" y1="556" x2="620" y2="556" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
-        <text x="628" y="560" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">응답 · 수신 · Done / MCP</text>
+        <text x="628" y="560" fill="#4f5d75" font-size="12" font-weight="500" font-family="'Geist', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif">응답 · 결과 · MCP 호출</text>
       </svg>
     </div>
   </div>

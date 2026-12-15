@@ -30,14 +30,14 @@ func tempSock(t *testing.T) string {
 	return filepath.Join(dir, "s.sock")
 }
 
-func startHub(t *testing.T, agents ...config.Agent) string {
+func startHub(t *testing.T, spaces ...config.Space) string {
 	t.Helper()
 	sock := tempSock(t)
 	ln, err := hub.Listen(sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := hub.New(hub.Options{Socket: sock, HubID: "hub:test", MaxHops: 2, Agents: agents, DB: newDB(t)})
+	h, err := hub.New(hub.Options{Socket: sock, HubID: "hub:test", MaxHops: 2, Spaces: spaces, DB: newDB(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func newDB(t *testing.T) *store.DB {
 	return db
 }
 
-func echo(name string) config.Agent { return config.Agent{Name: name, Kind: config.KindEcho} }
+func echo(name string) config.Space { return config.Space{Name: name, Runner: config.RunnerEcho} }
 
 func send(t *testing.T, sock, to, text string) *a2a.Task {
 	t.Helper()
@@ -110,7 +110,7 @@ func TestAgentToAgentThroughHub(t *testing.T) {
 	}
 	var betaTask *a2a.Task
 	for _, ti := range tasks {
-		if ti.Agent == "beta" {
+		if ti.Space == "beta" {
 			betaTask = ti.Task
 		}
 	}
@@ -118,7 +118,7 @@ func TestAgentToAgentThroughHub(t *testing.T) {
 		t.Fatal("no task on beta")
 	}
 	first := betaTask.History[0]
-	if first.Metadata[executor.MetaFrom] != "agent:alpha" {
+	if first.Metadata[executor.MetaFrom] != "space:alpha" {
 		t.Errorf("from = %v", first.Metadata[executor.MetaFrom])
 	}
 	if first.Metadata[executor.MetaParentTask] != string(task.ID) {
@@ -168,7 +168,7 @@ func TestCardAndUnknownAgentHeader(t *testing.T) {
 	}
 
 	req, _ := http.NewRequest(http.MethodPost, hub.InternalBase+"/a/alpha/message:send", strings.NewReader(`{}`))
-	req.Header.Set(hub.AgentHeader, "ghost")
+	req.Header.Set(hub.SpaceHeader, "ghost")
 	resp, err = c.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -179,18 +179,18 @@ func TestCardAndUnknownAgentHeader(t *testing.T) {
 	}
 }
 
-func TestUnknownKindRejected(t *testing.T) {
-	_, err := hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Agents: []config.Agent{{Name: "c", Kind: config.KindRemoteA2A}}})
+func TestUnknownRunnerRejected(t *testing.T) {
+	_, err := hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Spaces: []config.Space{{Name: "c", Runner: "remote-a2a"}}})
 	if err == nil || !strings.Contains(err.Error(), "peer add") {
 		t.Fatalf("err = %v", err)
 	}
-	_, err = hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Agents: []config.Agent{{Name: "c", Kind: "unknown-kind"}}})
+	_, err = hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Spaces: []config.Space{{Name: "c", Runner: "unknown-runner"}}})
 	if err == nil {
-		t.Fatalf("unknown kind: expected error")
+		t.Fatalf("unknown runner: expected error")
 	}
-	h, err := hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Agents: []config.Agent{{Name: "c", Kind: config.KindLocal}}})
+	h, err := hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Spaces: []config.Space{{Name: "c", Runner: config.RunnerMailbox}}})
 	if err != nil {
-		t.Fatalf("local kind: err = %v", err)
+		t.Fatalf("mailbox runner: err = %v", err)
 	}
 	_ = h.Close(context.Background())
 }
@@ -235,14 +235,14 @@ func TestShutdownRequest(t *testing.T) {
 	}
 }
 
-// Agents added or removed while the hub runs are served or gone right away, without a restart.
-func TestSetAgentsWhileRunning(t *testing.T) {
+// Spaces added or removed while the hub runs are served or gone right away, without a restart.
+func TestSetSpacesWhileRunning(t *testing.T) {
 	sock := tempSock(t)
 	ln, err := hub.Listen(sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := hub.New(hub.Options{Socket: sock, DB: newDB(t), Agents: []config.Agent{echo("alpha")}})
+	h, err := hub.New(hub.Options{Socket: sock, DB: newDB(t), Spaces: []config.Space{echo("alpha")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestSetAgentsWhileRunning(t *testing.T) {
 	defer cancel()
 	go func() { _ = h.Serve(ctx, ln) }()
 
-	ch := h.SetAgents([]config.Agent{echo("alpha"), echo("beta")})
+	ch := h.SetSpaces([]config.Space{echo("alpha"), echo("beta")})
 	if len(ch.Added) != 1 || ch.Added[0] != "beta" || len(ch.Removed) != 0 || len(ch.Updated) != 0 {
 		t.Fatalf("changes = %+v", ch)
 	}
@@ -258,7 +258,7 @@ func TestSetAgentsWhileRunning(t *testing.T) {
 		t.Fatalf("reply = %q", got)
 	}
 
-	ch = h.SetAgents([]config.Agent{echo("beta")})
+	ch = h.SetSpaces([]config.Space{echo("beta")})
 	if len(ch.Removed) != 1 || ch.Removed[0] != "alpha" {
 		t.Fatalf("changes = %+v", ch)
 	}
@@ -268,10 +268,10 @@ func TestSetAgentsWhileRunning(t *testing.T) {
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("removed agent card status = %d", resp.StatusCode)
+		t.Fatalf("removed space card status = %d", resp.StatusCode)
 	}
 
-	ch = h.SetAgents([]config.Agent{{Name: "beta", Kind: config.KindEcho, Description: "바뀜"}, {Name: "bad", Kind: config.KindRemoteA2A}})
+	ch = h.SetSpaces([]config.Space{{Name: "beta", Runner: config.RunnerEcho, Description: "바뀜"}, {Name: "bad", Runner: "remote-a2a"}})
 	if len(ch.Updated) != 1 || ch.Failed["bad"] == "" {
 		t.Fatalf("changes = %+v", ch)
 	}

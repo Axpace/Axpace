@@ -22,8 +22,8 @@ import (
 func newWorkCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "work",
-		Short: "로컬 에이전트가 메일함에서 일감을 받아 처리하고 결과를 반납",
-		Long: "작업 디렉터리에서 실행 중인 에이전트(Claude Code, Codex 등)가 자기 메일함에 들어온 일감을\n" +
+		Short: "mailbox 스페이스의 에이전트가 메일함에서 일감을 받아 처리하고 결과를 반납",
+		Long: "mailbox 러너로 등록된 스페이스 폴더에서 실행 중인 에이전트가 자기 메일함에 들어온 일감을\n" +
 			"확인·대기(`watch`)하고, 현재 세션에서 바로 처리한 뒤 결과(`done`), 질문(`ask`), 실패(`fail`)를 반납합니다.",
 	}
 	cmd.AddCommand(
@@ -39,9 +39,9 @@ func newWorkCmd() *cobra.Command {
 
 func newWorkListCmd() *cobra.Command {
 	var (
-		agent  string
-		all    bool
-		asJSON bool
+		spaceName string
+		all       bool
+		asJSON    bool
 	)
 	cmd := &cobra.Command{
 		Use:     "list",
@@ -53,16 +53,16 @@ func newWorkListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			who := agent
+			who := spaceName
 			if !all {
-				who, err = resolveLocalAgent(e, agent, false)
+				who, err = resolveMailboxSpace(e, spaceName, false)
 				if err != nil {
 					return err
 				}
 			}
 			q := url.Values{}
 			if who != "" {
-				q.Set("agent", who)
+				q.Set("space", who)
 			}
 			path := "/axpace/api/work"
 			if enc := q.Encode(); enc != "" {
@@ -93,24 +93,24 @@ func newWorkListCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&agent, "agent", "", "이 에이전트의 메일함만 보기 (기본: 현재 폴더 에이전트 자동 선택)")
-	cmd.Flags().BoolVar(&all, "all", false, "모든 로컬 에이전트의 메일함 보기")
+	cmd.Flags().StringVar(&spaceName, "space", "", "이 스페이스의 메일함만 보기 (기본: 현재 폴더 스페이스 자동 선택)")
+	cmd.Flags().BoolVar(&all, "all", false, "모든 mailbox 스페이스의 메일함 보기")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "JSON으로 출력")
 	return cmd
 }
 
 func newWorkWatchCmd() *cobra.Command {
 	var (
-		agent   string
-		timeout time.Duration
-		claim   bool
-		asJSON  bool
+		spaceName string
+		timeout   time.Duration
+		claim     bool
+		asJSON    bool
 	)
 	cmd := &cobra.Command{
 		Use:   "watch",
 		Short: "새 일감이 들어올 때까지 대기하다가 받기",
-		Example: `  axpace work watch --claim                     # 현재 폴더 에이전트의 새 일감을 기다렸다가 바로 맡기
-  axpace work watch --agent codex --claim       # codex 메일함 대기
+		Example: `  axpace work watch --claim                     # 현재 폴더 스페이스의 새 일감을 기다렸다가 바로 맡기
+  axpace work watch --space worker --claim      # worker 스페이스 메일함 대기
   axpace work watch --timeout 5m --claim --json`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -118,7 +118,7 @@ func newWorkWatchCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			who, err := resolveLocalAgent(e, agent, true)
+			who, err := resolveMailboxSpace(e, spaceName, true)
 			if err != nil {
 				return err
 			}
@@ -142,7 +142,7 @@ func newWorkWatchCmd() *cobra.Command {
 					}
 				}
 				q := url.Values{
-					"agent":  {who},
+					"space":  {who},
 					"status": {executor.WorkPending},
 					"wait":   {strconv.Itoa(waitSec)},
 				}
@@ -177,7 +177,7 @@ func newWorkWatchCmd() *cobra.Command {
 			}
 		},
 	}
-	cmd.Flags().StringVar(&agent, "agent", "", "대기할 에이전트 이름 (기본: $AXPACE_AGENT 또는 현재 폴더 에이전트)")
+	cmd.Flags().StringVar(&spaceName, "space", "", "대기할 스페이스 이름 (기본: $AXPACE_SPACE 또는 현재 폴더 스페이스)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "최대 대기 시간 (0이면 일감이 올 때까지 계속 대기)")
 	cmd.Flags().BoolVar(&claim, "claim", false, "일감이 오면 바로 맡기(working 상태로 전환)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "JSON으로 출력")
@@ -301,7 +301,7 @@ func printWorkItem(w io.Writer, item executor.WorkItem) {
 		tag += ", 외부 요청"
 	}
 	fmt.Fprintf(w, "task %s  %s  [%s]  (보낸 쪽 %s, context %s)\n",
-		item.TaskID, item.Agent, tag, orDash(item.From), item.ContextID)
+		item.TaskID, item.Space, tag, orDash(item.From), item.ContextID)
 	if item.WorkDir != "" {
 		fmt.Fprintf(w, "  작업 폴더: %s\n", item.WorkDir)
 	}
@@ -318,47 +318,50 @@ func printWorkItem(w io.Writer, item executor.WorkItem) {
 	fmt.Fprintf(w, "  완료: axpace work done %s \"<결과>\"   질문: axpace work ask %s \"<질문>\"\n", item.TaskID, item.TaskID)
 }
 
-// resolveLocalAgent picks which local agent's mailbox to operate on:
-// explicit --agent flag, then $AXPACE_AGENT, then a local agent matching cwd, then the sole local agent.
-func resolveLocalAgent(e *env, flagAgent string, required bool) (string, error) {
-	if flagAgent != "" {
-		return flagAgent, nil
+// resolveMailboxSpace picks which mailbox space to operate on:
+// explicit --space flag, then $AXPACE_SPACE (or $AXPACE_AGENT), then a mailbox space matching cwd, then the sole mailbox space.
+func resolveMailboxSpace(e *env, flagSpace string, required bool) (string, error) {
+	if flagSpace != "" {
+		return flagSpace, nil
+	}
+	if v := os.Getenv(executor.EnvSpace); v != "" {
+		return v, nil
 	}
 	if v := os.Getenv(executor.EnvAgent); v != "" {
 		return v, nil
 	}
-	var locals []config.Agent
-	for _, a := range e.cfg.Agents {
-		if a.Kind == config.KindLocal {
-			locals = append(locals, a)
+	var mailboxes []config.Space
+	for _, s := range e.cfg.Spaces {
+		if s.Runner == config.RunnerMailbox {
+			mailboxes = append(mailboxes, s)
 		}
 	}
 	if wd, err := os.Getwd(); err == nil {
 		wd = evalPath(wd)
 		var matched []string
-		for _, a := range locals {
-			if a.Cwd != "" && evalPath(a.Cwd) == wd {
-				matched = append(matched, a.Name)
+		for _, s := range mailboxes {
+			if s.Cwd != "" && evalPath(s.Cwd) == wd {
+				matched = append(matched, s.Name)
 			}
 		}
 		if len(matched) == 1 {
 			return matched[0], nil
 		}
 	}
-	if len(locals) == 1 {
-		return locals[0].Name, nil
+	if len(mailboxes) == 1 {
+		return mailboxes[0].Name, nil
 	}
 	if !required {
 		return "", nil
 	}
-	if len(locals) == 0 {
-		return "", errors.New("등록된 로컬 에이전트가 없습니다. 먼저 `axpace agent add <이름>`으로 등록하세요")
+	if len(mailboxes) == 0 {
+		return "", errors.New("등록된 mailbox 스페이스가 없습니다. 먼저 `axpace space add <이름> --runner mailbox`로 등록하세요")
 	}
-	names := make([]string, 0, len(locals))
-	for _, a := range locals {
-		names = append(names, a.Name)
+	names := make([]string, 0, len(mailboxes))
+	for _, s := range mailboxes {
+		names = append(names, s.Name)
 	}
-	return "", fmt.Errorf("--agent <이름>을 지정하세요 (로컬 에이전트: %s)", strings.Join(names, ", "))
+	return "", fmt.Errorf("--space <이름>을 지정하세요 (mailbox 스페이스: %s)", strings.Join(names, ", "))
 }
 
 func evalPath(p string) string {

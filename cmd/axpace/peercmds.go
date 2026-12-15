@@ -28,7 +28,7 @@ import (
 // --- peer: other people's agents in the catalog ---
 
 func newPeerCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "peer", Short: "다른 사람의 에이전트 (카탈로그)"}
+	cmd := &cobra.Command{Use: "peer", Short: "다른 사람의 스페이스 (카탈로그)"}
 	cmd.AddCommand(newPeerAddCmd(), newPeerListCmd(), newPeerShowCmd(), newPeerRmCmd(), newPeerRefreshCmd(),
 		newPeerBlockCmd(true), newPeerBlockCmd(false))
 	return cmd
@@ -101,7 +101,7 @@ func newPeerListCmd() *cobra.Command {
 				return nil
 			}
 			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "에이전트\t허브 ID\t상태\t설명")
+			fmt.Fprintln(w, "스페이스\t허브 ID\t상태\t설명")
 			for _, p := range peers {
 				st := "연결됨"
 				switch {
@@ -257,7 +257,7 @@ func newFindCmd() *cobra.Command {
 	var output string
 	cmd := &cobra.Command{
 		Use:   "find <요청 내용>",
-		Short: "요청을 맡길 만한 에이전트 후보 보기 (점수 없음, 고르는 건 사용자)",
+		Short: "요청을 맡길 만한 스페이스 후보 보기 (점수 없음, 고르는 건 사용자)",
 		Example: `  axpace find "캐릭터 컨셉 아트 3종" --output image/png
   axpace send kim/concept-artist "..."   # 고른 에이전트에게 보내기`,
 		Args: cobra.ExactArgs(1),
@@ -281,7 +281,7 @@ func newFindCmd() *cobra.Command {
 				return nil
 			}
 			for _, x := range c {
-				who := "내 에이전트"
+				who := "내 스페이스"
 				if !x.Mine {
 					who = orDash(x.HubID)
 					if !x.Signed {
@@ -307,7 +307,7 @@ func newFindCmd() *cobra.Command {
 				}
 				fmt.Fprintln(out)
 			}
-			fmt.Fprintln(out, "보내기: axpace send <에이전트> \"<요청>\"  (다른 사람의 에이전트는 보내기 전에 확인합니다)")
+			fmt.Fprintln(out, "보내기: axpace send <스페이스> \"<요청>\"  (다른 사람의 스페이스는 보내기 전에 확인합니다)")
 			return nil
 		},
 	}
@@ -333,7 +333,7 @@ func dedupe(s []string) []string {
 func printProposal(w io.Writer, e *env, ctx context.Context, p *store.Proposal) {
 	from := "내가"
 	if p.From != "" {
-		from = p.From + " 에이전트가"
+		from = p.From + " 스페이스의 에이전트가"
 	}
 	kind := "요청"
 	if p.ReplyTo != "" {
@@ -579,7 +579,7 @@ func newApproveCmd(approve bool) *cobra.Command {
 
 // --- publish ---
 
-func newAgentPublishCmd() *cobra.Command {
+func newSpacePublishCmd() *cobra.Command {
 	var (
 		p                              config.Publish
 		approval                       string
@@ -587,22 +587,22 @@ func newAgentPublishCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "publish <이름>",
-		Short: "내 에이전트를 다른 사람에게 공개 (공개 입구로 요청을 받음)",
-		Long: "공개한 에이전트는 다른 사람의 요청을 승인 정책(auto, manual, deny)을 거쳐 메일함으로 받습니다.\n" +
-			"외부 요청은 전용 작업 폴더(~/.axpace/work/<이름>/<대화>)와 결과 폴더(out/)를 함께 전달하므로,\n" +
-			"본래 작업 폴더의 민감한 파일과 섞이지 않게 처리한 뒤 `axpace work done --file` 또는 `out/`으로 결과를 돌려줍니다.\n" +
+		Short: "내 스페이스를 다른 사람에게 공개 (공개 입구로 요청을 받음)",
+		Long: "공개한 스페이스는 다른 사람의 요청을 승인 정책(auto, manual, deny)을 거쳐 받습니다.\n" +
+			"외부 요청은 전용 격리 폴더(~/.axpace/work/<이름>/<대화>)와 결과 폴더(out/) 안에서 실행되며,\n" +
+			"본래 스페이스 폴더나 로컬 MCP/소켓에 접근할 수 없습니다.\n" +
 			"manual이면 axpace inbox에서 승인합니다.",
-		Example: `  axpace agent publish artist --skill "2D 캐릭터 컨셉 아트" --tags art,character --output image/png
-  axpace agent publish artist --approval auto --per-day 5`,
+		Example: `  axpace space publish artist --skill "2D 캐릭터 컨셉 아트" --tags art,character --output image/png
+  axpace space publish artist --approval auto --per-day 5`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnv()
 			if err != nil {
 				return err
 			}
-			a := e.cfg.Find(args[0])
-			if a == nil {
-				return fmt.Errorf("없는 에이전트입니다: %s", args[0])
+			s := e.cfg.Find(args[0])
+			if s == nil {
+				return fmt.Errorf("없는 스페이스입니다: %s", args[0])
 			}
 			if approval != "" {
 				if err := config.ValidateAction(approval); err != nil {
@@ -610,9 +610,9 @@ func newAgentPublishCmd() *cobra.Command {
 				}
 				p.Approval.Default = approval
 			}
-			if a.Publish != nil {
+			if s.Publish != nil {
 				// Keep earlier settings that weren't given now.
-				old := *a.Publish
+				old := *s.Publish
 				if p.Skill == "" {
 					p.Skill = old.Skill
 				}
@@ -645,15 +645,15 @@ func newAgentPublishCmd() *cobra.Command {
 			if maxInputMB > 0 {
 				p.Approval.Limits.MaxInputMB = maxInputMB
 			}
-			a.Publish = &p
+			s.Publish = &p
 			if err := config.Save(e.home, e.cfg); err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
 			lim := p.Approval.Limits.WithDefaults()
-			fmt.Fprintf(out, "공개했습니다: %s (승인: %s, 하루 %d건/허브, 동시 %d건)\n", a.Name, p.Approval.Default, lim.PerPeerPerDay, lim.Concurrent)
-			if a.Kind == config.KindLocal {
-				fmt.Fprintf(out, "외부 요청 전용 폴더: %s\n", filepath.Join(e.home, config.WorkDir, a.Name))
+			fmt.Fprintf(out, "공개했습니다: %s (승인: %s, 하루 %d건/허브, 동시 %d건)\n", s.Name, p.Approval.Default, lim.PerPeerPerDay, lim.Concurrent)
+			if s.Runner != config.RunnerEcho {
+				fmt.Fprintf(out, "외부 요청 전용 폴더: %s\n", filepath.Join(e.home, config.WorkDir, s.Name))
 			}
 			if e.cfg.Public.URL == "" {
 				fmt.Fprintln(out, "공개 입구가 아직 닫혀 있습니다. 터널을 연 뒤: axpace serve --public <터널 주소>  (또는 config.yaml의 public.url)")
@@ -676,7 +676,7 @@ func newAgentPublishCmd() *cobra.Command {
 	return cmd
 }
 
-func newAgentUnpublishCmd() *cobra.Command {
+func newSpaceUnpublishCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "unpublish <이름>",
 		Short: "공개 중지 (다른 사람이 더는 요청할 수 없음)",
@@ -686,18 +686,18 @@ func newAgentUnpublishCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			a := e.cfg.Find(args[0])
-			if a == nil {
-				return fmt.Errorf("없는 에이전트입니다: %s", args[0])
+			s := e.cfg.Find(args[0])
+			if s == nil {
+				return fmt.Errorf("없는 스페이스입니다: %s", args[0])
 			}
-			if a.Publish == nil {
-				return fmt.Errorf("공개된 에이전트가 아닙니다: %s", args[0])
+			if s.Publish == nil {
+				return fmt.Errorf("공개된 스페이스가 아닙니다: %s", args[0])
 			}
-			a.Publish = nil
+			s.Publish = nil
 			if err := config.Save(e.home, e.cfg); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "공개를 중지했습니다: %s\n", a.Name)
+			fmt.Fprintf(cmd.OutOrStdout(), "공개를 중지했습니다: %s\n", s.Name)
 			return e.reloadHub(cmd.Context(), cmd.OutOrStdout())
 		},
 	}

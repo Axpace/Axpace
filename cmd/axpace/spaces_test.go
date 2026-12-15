@@ -43,17 +43,17 @@ func startLocalHub(t *testing.T, names ...string) (sock, home string, db *store.
 	if err != nil {
 		t.Fatal(err)
 	}
-	var agents []config.Agent
+	var spaces []config.Space
 	for _, n := range names {
 		cwd := filepath.Join(home, "work-"+n)
 		if err := os.MkdirAll(cwd, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		agents = append(agents, config.Agent{
-			Name: n, Kind: config.KindLocal, Description: "local " + n, Cwd: cwd,
+		spaces = append(spaces, config.Space{
+			Name: n, Runner: config.RunnerMailbox, Description: "mailbox " + n, Cwd: cwd,
 		})
 	}
-	if err := config.Save(home, &config.Config{Socket: sock, MaxHops: 3, Agents: agents}); err != nil {
+	if err := config.Save(home, &config.Config{Socket: sock, MaxHops: 3, Spaces: spaces}); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := hub.Listen(sock)
@@ -61,7 +61,7 @@ func startLocalHub(t *testing.T, names ...string) (sock, home string, db *store.
 		t.Fatal(err)
 	}
 	h, err := hub.New(hub.Options{
-		Socket: sock, HubID: "hub:test", MaxHops: 3, Agents: agents,
+		Socket: sock, HubID: "hub:test", MaxHops: 3, Spaces: spaces,
 		DB: db, FilesDir: filepath.Join(home, "files"),
 	})
 	if err != nil {
@@ -103,8 +103,8 @@ func sendTo(t *testing.T, sock, to string, msg *a2a.Message) *a2a.Task {
 
 func text(s string) *a2a.Message { return a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(s)) }
 
-func watchAndClaim(ctx context.Context, sock, agent string) (executor.WorkItem, error) {
-	q := url.Values{"agent": {agent}, "status": {executor.WorkPending}, "wait": {"10"}}
+func watchAndClaim(ctx context.Context, sock, space string) (executor.WorkItem, error) {
+	q := url.Values{"space": {space}, "status": {executor.WorkPending}, "wait": {"10"}}
 	var items []executor.WorkItem
 	if err := hub.Admin(ctx, sock, "/axpace/api/work?"+q.Encode(), &items); err != nil {
 		return executor.WorkItem{}, err
@@ -134,16 +134,25 @@ func runCLI(t *testing.T, home, sock string, args ...string) string {
 	return buf.String()
 }
 
-// A local agent pulls work via `axpace work`, delegates to another local agent via MCP (and CLI),
+func writeFakeScript(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A mailbox space pulls work via `axpace work`, delegates to another space via MCP,
 // and returns the combined result with parentTask and hops preserved.
-func TestLocalAgentDelegatesThroughMCP(t *testing.T) {
+func TestMailboxSpaceDelegatesThroughMCP(t *testing.T) {
 	sock, _, db := startLocalHub(t, "claude", "codex")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
 	// Connect an in-memory MCP client for claude (same tools as `axpace mcp --as claude`).
 	ct, st := mcp.NewInMemoryTransports()
-	srv := mcpserver.New(&mcpserver.Server{Socket: sock, Agent: "claude"})
+	srv := mcpserver.New(&mcpserver.Server{Socket: sock, Space: "claude"})
 	go func() { _ = srv.Run(ctx, st) }()
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test-claude", Version: "0"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
@@ -223,7 +232,7 @@ func TestLocalAgentDelegatesThroughMCP(t *testing.T) {
 		t.Fatalf("codex tasks = %v, %v", found, err)
 	}
 	first := found[0].Task.History[0]
-	if first.Metadata[executor.MetaFrom] != "agent:claude" {
+	if first.Metadata[executor.MetaFrom] != "space:claude" {
 		t.Errorf("from = %v", first.Metadata[executor.MetaFrom])
 	}
 	if first.Metadata[executor.MetaParentTask] != string(task.ID) {
@@ -234,7 +243,7 @@ func TestLocalAgentDelegatesThroughMCP(t *testing.T) {
 	}
 }
 
-// A local agent asks a clarifying question via `work ask`, waits for `reply`, and finishes on the follow-up.
+// A mailbox space asks a clarifying question via `work ask`, waits for `reply`, and finishes on the follow-up.
 func TestMailboxAskAndReply(t *testing.T) {
 	sock, _, db := startLocalHub(t, "claude")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -292,8 +301,8 @@ func TestMailboxAskAndReply(t *testing.T) {
 	}
 }
 
-// `axpace work watch --claim` and `axpace work done` auto-detect the agent from the working directory.
-func TestWorkCLIAutoDetectsAgentByCwd(t *testing.T) {
+// `axpace work watch --claim` and `axpace work done` auto-detect the space from the working directory.
+func TestWorkCLIAutoDetectsSpaceByCwd(t *testing.T) {
 	sock, home, _ := startLocalHub(t, "claude", "codex")
 	codexDir := filepath.Join(home, "work-codex")
 	origWD, err := os.Getwd()
@@ -317,7 +326,7 @@ func TestWorkCLIAutoDetectsAgentByCwd(t *testing.T) {
 	if err := json.Unmarshal([]byte(watchOut), &item); err != nil {
 		t.Fatalf("parse watch json: %v\n%s", err, watchOut)
 	}
-	if item.Agent != "codex" || item.Status != executor.WorkClaimed || item.Text != "린트 검사해줘" {
+	if item.Space != "codex" || item.Status != executor.WorkClaimed || item.Text != "린트 검사해줘" {
 		t.Fatalf("watched item = %+v", item)
 	}
 
@@ -327,5 +336,150 @@ func TestWorkCLIAutoDetectsAgentByCwd(t *testing.T) {
 	getOut := runCLI(t, home, sock, "task", "get", item.TaskID)
 	if !strings.Contains(getOut, "completed") || !strings.Contains(getOut, "린트 문제 없음") {
 		t.Fatalf("task get output = %q", getOut)
+	}
+}
+
+// Native CLI spaces (claude and codex) launch an agent session inside the Space folder per request
+// and persist session IDs across follow-up turns in the same conversation.
+func TestNativeCLISpacesRunAndResume(t *testing.T) {
+	home := t.TempDir()
+	sock := tempSock(t)
+	reviewDir := filepath.Join(home, "review-space")
+	testerDir := filepath.Join(home, "tester-space")
+	if err := os.MkdirAll(reviewDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(testerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeClaude := writeFakeScript(t, home, "fake-claude", `
+prompt=$(cat)
+resume=""
+has_mcp=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --resume) resume="$2"; shift 2 ;;
+    --mcp-config) has_mcp="yes"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '{"session_id":"cl-sess-42","result":"[claude:%s] cwd=%s resume=%s mcp=%s prompt=%s","is_error":false}\n' \
+  "$AXPACE_SPACE" "$(pwd)" "$resume" "$has_mcp" "$prompt"
+`)
+	fakeCodex := writeFakeScript(t, home, "fake-codex", `
+prompt=$(cat)
+out=""
+mode="new"
+prev=""
+if [ "$1" = "exec" ] && [ "$2" = "resume" ]; then
+  mode="resume"
+fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    *) prev="$1"; shift ;;
+  esac
+done
+echo '{"type":"thread.started","thread_id":"cx-thread-99"}'
+if [ -n "$out" ]; then
+  printf '[codex:%s] mode=%s cwd=%s prompt=%s' "$AXPACE_SPACE" "$mode" "$(pwd)" "$prompt" > "$out"
+fi
+`)
+
+	db, err := store.Open(filepath.Join(home, "axpace.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaces := []config.Space{
+		{Name: "review", Runner: config.RunnerClaude, Cwd: reviewDir, Bin: fakeClaude, Description: "코드 리뷰"},
+		{Name: "tester", Runner: config.RunnerCodex, Cwd: testerDir, Bin: fakeCodex, Description: "테스트"},
+	}
+	ln, err := hub.Listen(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := hub.New(hub.Options{
+		Socket: sock, AxpaceBin: "/usr/local/bin/axpace", HubID: "hub:test", MaxHops: 3,
+		Spaces: spaces, DB: db, FilesDir: filepath.Join(home, "files"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = h.Serve(ctx, ln); close(done) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		_ = h.Close(context.Background())
+		db.Close()
+	})
+
+	// Turn 1 on review (claude): runs in reviewDir, injects MCP, returns session ID persisted in SQLite.
+	t1 := sendTo(t, sock, "review", text("main.go 리뷰해줘"))
+	if t1.Status.State != a2a.TaskStateCompleted {
+		t.Fatalf("review turn 1 = %s %s", t1.Status.State, executor.TextOf(t1.Status.Message))
+	}
+	r1 := executor.ResultText(t1)
+	if !strings.Contains(r1, "[claude:review]") || !strings.Contains(r1, "mcp=yes") || !strings.Contains(r1, "resume= ") {
+		t.Fatalf("review turn 1 reply = %q", r1)
+	}
+
+	// Turn 2 on review with the same context_id: automatically passes --resume cl-sess-42!
+	m2 := text("수정 확인해줘")
+	m2.ContextID = t1.ContextID
+	t2 := sendTo(t, sock, "review", m2)
+	if t2.Status.State != a2a.TaskStateCompleted {
+		t.Fatalf("review turn 2 = %s %s", t2.Status.State, executor.TextOf(t2.Status.Message))
+	}
+	if r2 := executor.ResultText(t2); !strings.Contains(r2, "resume=cl-sess-42") {
+		t.Fatalf("review turn 2 did not resume: %q", r2)
+	}
+
+	// Turn 1 & Turn 2 on tester (codex): exec then exec resume.
+	cx1 := sendTo(t, sock, "tester", text("go test 실행"))
+	if cx1.Status.State != a2a.TaskStateCompleted || !strings.Contains(executor.ResultText(cx1), "mode=new") {
+		t.Fatalf("tester turn 1 = %s %q", cx1.Status.State, executor.ResultText(cx1))
+	}
+	cxMsg2 := text("실패한 것만 다시")
+	cxMsg2.ContextID = cx1.ContextID
+	cx2 := sendTo(t, sock, "tester", cxMsg2)
+	if cx2.Status.State != a2a.TaskStateCompleted || !strings.Contains(executor.ResultText(cx2), "mode=resume") {
+		t.Fatalf("tester turn 2 = %s %q", cx2.Status.State, executor.ResultText(cx2))
+	}
+}
+
+// `axpace space add/list/rm` manages spaces and the legacy `axpace agent` command is removed.
+func TestSpaceCLIAndAgentRemoved(t *testing.T) {
+	home := t.TempDir()
+	workDir := filepath.Join(home, "proj")
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AXPACE_HOME", home)
+	runCLI(t, home, "", "init")
+
+	addOut := runCLI(t, home, "", "space", "add", "review", "--runner", "claude", "--cwd", workDir, "--description", "리뷰 공간")
+	if !strings.Contains(addOut, "등록했습니다: review (claude)") {
+		t.Fatalf("space add output = %q", addOut)
+	}
+	listOut := runCLI(t, home, "", "space", "list")
+	if !strings.Contains(listOut, "review") || !strings.Contains(listOut, "claude") {
+		t.Fatalf("space list output = %q", listOut)
+	}
+	rmOut := runCLI(t, home, "", "space", "rm", "review")
+	if !strings.Contains(rmOut, "삭제했습니다: review") {
+		t.Fatalf("space rm output = %q", rmOut)
+	}
+
+	// Legacy `axpace agent` command must not exist.
+	cmd := newRoot()
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	cmd.SetArgs([]string{"agent", "list"})
+	if err := cmd.Execute(); err == nil {
+		t.Fatalf("expected `axpace agent` to fail after complete replacement with `space`")
 	}
 }
