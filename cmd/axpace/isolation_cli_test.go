@@ -38,6 +38,11 @@ func TestSpacePublishIsolationFlags(t *testing.T) {
 		return buf.String(), err
 	}
 
+	// Reject container flags when mode stays process.
+	if _, err := execCmd("space", "publish", "artist", "--container-image", "axpace-sandbox:1"); err == nil {
+		t.Fatal("expected error for --container-image without --isolation container")
+	}
+
 	// Reject container mode without image.
 	if _, err := execCmd("space", "publish", "artist", "--isolation", "container"); err == nil {
 		t.Fatal("expected error for --isolation container without --container-image")
@@ -87,5 +92,23 @@ func TestSpacePublishIsolationFlags(t *testing.T) {
 	}
 	if !strings.Contains(listOut, "공개 (auto, container)") {
 		t.Fatalf("space list missing isolation label:\n%s", listOut)
+	}
+
+	// Clear --container-env with "".
+	if out, err = execCmd("space", "publish", "artist", "--container-env", ""); err != nil {
+		t.Fatalf("clearing --container-env failed: %v\n%s", err, out)
+	}
+	cfg, _ = config.Load(home)
+	if len(cfg.Find("artist").Publish.Isolation.PassEnv) != 0 {
+		t.Fatalf("expected PassEnv to be cleared, got %+v", cfg.Find("artist").Publish.Isolation.PassEnv)
+	}
+
+	// Downgrading to --isolation process clears stale container/network fields.
+	if out, err = execCmd("space", "publish", "artist", "--isolation", "process"); err != nil {
+		t.Fatalf("downgrade to process failed: %v\n%s", err, out)
+	}
+	cfg, _ = config.Load(home)
+	if cfg.Find("artist").Publish.Isolation != nil {
+		t.Fatalf("expected Isolation to be reset to nil on process downgrade, got %+v", cfg.Find("artist").Publish.Isolation)
 	}
 }

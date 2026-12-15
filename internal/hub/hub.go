@@ -332,7 +332,15 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 				return nil, err
 			}
 		}
-		pubExec = &gate{inner: inner, hub: h, space: sc.Name, policy: sc.Publish.Approval, price: max(sc.Publish.Price, 0), workSpace: ws}
+		pubExec = &gate{
+			inner:     inner,
+			hub:       h,
+			space:     sc.Name,
+			policy:    sc.Publish.Approval,
+			price:     max(sc.Publish.Price, 0),
+			workSpace: ws,
+			isolation: sc.Publish.Isolation.Clone(),
+		}
 	}
 	url := h.SpaceURL(sc.Name)
 	desc := sc.Description

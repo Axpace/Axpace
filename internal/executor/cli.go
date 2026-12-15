@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"log/slog"
 	"os"
@@ -153,7 +154,8 @@ func (c *CLI) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2
 		}
 
 		var sessionID string
-		if c.sessions != nil && ec.ContextID != "" {
+		ephemeralIsolation := remote && c.isolationMode() != config.IsolationProcess
+		if !ephemeralIsolation && c.sessions != nil && ec.ContextID != "" {
 			if sid, ok, err := c.sessions.Get(runCtx, ec.ContextID); err == nil && ok {
 				sessionID = sid
 			}
@@ -177,7 +179,7 @@ func (c *CLI) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2
 			// Canceled by Cancel() or hub shutdown; Cancel() emits TaskStateCanceled.
 			return
 		}
-		if newSessID != "" && c.sessions != nil && ec.ContextID != "" {
+		if !ephemeralIsolation && newSessID != "" && c.sessions != nil && ec.ContextID != "" {
 			if serr := c.sessions.Put(context.WithoutCancel(ctx), ec.ContextID, newSessID); serr != nil {
 				c.log.Warn("세션 ID 저장 실패", "space", c.space.Name, "err", serr)
 			}
@@ -304,8 +306,13 @@ func (c *CLI) runCodex(ctx context.Context, ec *a2asrv.ExecutorContext, workDir 
 	defer os.Remove(hostOutFile)
 
 	var args []string
+	sandboxMode := "workspace-write"
+	if remote && c.isolationMode() != config.IsolationProcess {
+		// Outer container/OS sandbox confines filesystem & network; nested codex Seatbelt/bwrap fails inside it.
+		sandboxMode = "danger-full-access"
+	}
 	if sessionID == "" {
-		args = []string{"exec", "--json", "--skip-git-repo-check", "--cd", execWorkDir, "-o", execOutFile, "--sandbox", "workspace-write"}
+		args = []string{"exec", "--json", "--skip-git-repo-check", "--cd", execWorkDir, "-o", execOutFile, "--sandbox", sandboxMode}
 		if c.space.Model != "" {
 			args = append(args, "--model", c.space.Model)
 		}
@@ -331,8 +338,15 @@ func (c *CLI) runCodex(ctx context.Context, ec *a2asrv.ExecutorContext, workDir 
 	} else {
 		newSession = sessionID
 	}
-	if b, rerr := os.ReadFile(hostOutFile); rerr == nil && strings.TrimSpace(string(b)) != "" {
-		result = strings.TrimSpace(string(b))
+	var outBytes []byte
+	var readOutErr error
+	if remote && c.isolationMode() != config.IsolationProcess {
+		outBytes, readOutErr = readRegularFileInRoot(workDir, filepath.Base(hostOutFile), 4<<20)
+	} else {
+		outBytes, readOutErr = readLimitedFile(hostOutFile, 4<<20)
+	}
+	if readOutErr == nil && strings.TrimSpace(string(outBytes)) != "" {
+		result = strings.TrimSpace(string(outBytes))
 	} else if fallbackMsg != "" {
 		result = fallbackMsg
 	} else {
@@ -406,19 +420,30 @@ func (c *CLI) execContainer(ctx context.Context, taskID a2a.TaskID, hostWorkDir 
 	if err != nil {
 		return "", "", err
 	}
+	if strings.ContainsAny(absWork, ":\r\n") {
+		return "", "", fmt.Errorf("컨테이너 마운트 경로에 사용할 수 없는 문자가 포함되어 있습니다: %q", absWork)
+	}
 	containerName := ContainerName(taskID)
 	// Always invoke the runner name ("claude"/"codex") inside the container so a host-specific
 	// --bin path (e.g. macOS Homebrew) does not break Linux container execution.
-	containerArgs := BuildContainerArgs(containerName, absWork, iso, os.LookupEnv, c.space.Runner, args)
-	cmd := exec.CommandContext(ctx, runtimeBin, containerArgs...)
-	cmd.Stdin = strings.NewReader(prompt)
-	cmd.Env = ContainerHostEnv(iso, os.LookupEnv)
-	cmd.Cancel = func() error {
+	containerArgs := BuildContainerArgsForRuntime(runtimeBin, containerName, absWork, iso, os.LookupEnv, c.space.Runner, args)
+	runtimeEnv := ContainerHostEnv(iso, os.LookupEnv)
+	cleanupContainer := func() {
 		killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer killCancel()
-		_ = exec.CommandContext(killCtx, runtimeBin, "kill", containerName).Run()
-		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return err
+		kcmd := exec.CommandContext(killCtx, runtimeBin, "rm", "-f", containerName)
+		kcmd.Env = runtimeEnv
+		_ = kcmd.Run()
+	}
+	cmd := exec.CommandContext(ctx, runtimeBin, containerArgs...)
+	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Env = runtimeEnv
+	cmd.Cancel = func() error {
+		cleanupContainer()
+		if cmd.Process != nil {
+			if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				return err
+			}
 		}
 		return nil
 	}
@@ -427,6 +452,9 @@ func (c *CLI) execContainer(ctx context.Context, taskID a2a.TaskID, hostWorkDir 
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	err = cmd.Run()
+	if ctx.Err() != nil {
+		cleanupContainer()
+	}
 	return outBuf.String(), errBuf.String(), err
 }
 
@@ -445,10 +473,14 @@ func (c *CLI) execSandbox(ctx context.Context, hostWorkDir string, args []string
 		return "", "", err
 	}
 	defer os.RemoveAll(tmpDir)
+	homeDir := filepath.Join(tmpDir, "home")
+	if err := os.Mkdir(homeDir, 0o700); err != nil {
+		return "", "", err
+	}
 
 	var (
 		cmd *exec.Cmd
-		env = c.childEnv(true, "")
+		env []string
 	)
 	switch runtime.GOOS {
 	case "darwin":
@@ -473,18 +505,19 @@ func (c *CLI) execSandbox(ctx context.Context, hostWorkDir string, args []string
 		sbArgs := append([]string{"-f", profilePath, c.bin}, args...)
 		cmd = exec.CommandContext(ctx, sbBin, sbArgs...)
 		cmd.Dir = absWork
-		env = withEnvOverride(env, "TMPDIR", resolveSandboxPath(tmpDir))
+		env = SandboxHostEnv(iso, resolveSandboxPath(homeDir), resolveSandboxPath(tmpDir), os.LookupEnv)
 	case "linux":
 		bwrapBin, lerr := exec.LookPath("bwrap")
 		if lerr != nil {
 			return "", "", fmt.Errorf("Linux bubblewrap(bwrap)을 찾을 수 없습니다 (설치하거나 container 모드를 사용하세요): %v", lerr)
 		}
-		bwrapArgs := BuildBwrapArgs(absWork, tmpDir, allowNetwork, c.bin, args, sandboxBinReadDirs(c.bin)...)
+		env = SandboxHostEnv(iso, "/tmp/home", "/tmp", os.LookupEnv)
+		bwrapArgs := BuildBwrapArgs(absWork, tmpDir, allowNetwork, env, c.bin, args, sandboxBinReadDirs(c.bin)...)
 		cmd = exec.CommandContext(ctx, bwrapBin, bwrapArgs...)
-		env = withEnvOverride(env, "TMPDIR", "/tmp")
 	default:
 		return "", "", fmt.Errorf("현재 OS(%s)에서는 sandbox 격리 모드를 지원하지 않습니다 (container 모드를 사용하세요)", runtime.GOOS)
 	}
+	setProcessGroup(cmd)
 	cmd.Stdin = strings.NewReader(prompt)
 	cmd.Env = env
 	var outBuf, errBuf bytes.Buffer
@@ -494,11 +527,44 @@ func (c *CLI) execSandbox(ctx context.Context, hostWorkDir string, args []string
 	return outBuf.String(), errBuf.String(), err
 }
 
+func readRegularFileInRoot(dir, name string, limit int64) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	fi, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("일반 파일이 아닙니다: %s", name)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
+}
+
+func readLimitedFile(p string, limit int64) ([]byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
+}
+
 func (c *CLI) childEnv(remote bool, contextID string) []string {
 	base := os.Environ()
 	out := make([]string, 0, len(base)+4)
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
+		if remote && strings.HasPrefix(k, "AXPACE_") {
+			continue
+		}
 		switch k {
 		case EnvSocket, EnvSpace, EnvAgent, EnvContext:
 			continue
@@ -521,22 +587,29 @@ func (c *CLI) extractFiles(ec *a2asrv.ExecutorContext, remote bool, workDir stri
 	if ec.Message == nil {
 		return nil
 	}
-	var inDir string
-	if remote && workDir != "" {
-		inDir = filepath.Join(workDir, "in")
-	} else if c.filesDir != "" {
-		inDir = filepath.Join(c.filesDir, "in", SafeName(string(ec.TaskID)))
-	}
 	var out []string
 	for i, p := range ec.Message.Parts {
-		if raw, ok := p.Content.(a2a.Raw); ok && inDir != "" {
-			path, err := saveRawFile(inDir, i, p, raw)
-			if err != nil {
-				c.log.Warn("첨부 파일 저장 실패", "task", ec.TaskID, "err", err)
-				continue
-			}
-			out = append(out, path)
+		raw, ok := p.Content.(a2a.Raw)
+		if !ok {
+			continue
 		}
+		var (
+			savedPath string
+			err       error
+		)
+		if remote && workDir != "" {
+			savedPath, err = SaveRawFileInRoot(workDir, "in", i, p, raw)
+		} else if c.filesDir != "" {
+			inDir := filepath.Join(c.filesDir, "in", SafeName(string(ec.TaskID)))
+			savedPath, err = saveRawFile(inDir, i, p, raw)
+		} else {
+			continue
+		}
+		if err != nil {
+			c.log.Warn("첨부 파일 저장 실패", "task", ec.TaskID, "err", err)
+			continue
+		}
+		out = append(out, savedPath)
 	}
 	return out
 }
