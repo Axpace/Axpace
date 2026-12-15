@@ -7,13 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"log/slog"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
@@ -31,6 +35,7 @@ type CLI struct {
 	axpaceBin string
 	sessions  SessionStore
 	workSpace *WorkSpace
+	isolation *config.Isolation
 	filesDir  string
 	turn      func(context.Context, *a2asrv.ExecutorContext) func()
 	log       *slog.Logger
@@ -69,6 +74,7 @@ func NewCLI(space config.Space, d Deps) (*CLI, error) {
 		axpaceBin: d.AxpaceBin,
 		sessions:  d.Sessions,
 		workSpace: d.WorkSpace,
+		isolation: d.Isolation.Clone(),
 		filesDir:  d.FilesDir,
 		turn:      d.Turn,
 		log:       log,
@@ -143,12 +149,13 @@ func (c *CLI) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2
 		if files := c.extractFiles(ec, remote, workDir); len(files) > 0 {
 			prompt += "\n\n[첨부 파일]\n"
 			for _, f := range files {
-				prompt += "- " + f + "\n"
+				prompt += "- " + c.displayPath(remote, workDir, f) + "\n"
 			}
 		}
 
 		var sessionID string
-		if c.sessions != nil && ec.ContextID != "" {
+		ephemeralIsolation := remote && c.isolationMode() != config.IsolationProcess
+		if !ephemeralIsolation && c.sessions != nil && ec.ContextID != "" {
 			if sid, ok, err := c.sessions.Get(runCtx, ec.ContextID); err == nil && ok {
 				sessionID = sid
 			}
@@ -172,7 +179,7 @@ func (c *CLI) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2
 			// Canceled by Cancel() or hub shutdown; Cancel() emits TaskStateCanceled.
 			return
 		}
-		if newSessID != "" && c.sessions != nil && ec.ContextID != "" {
+		if !ephemeralIsolation && newSessID != "" && c.sessions != nil && ec.ContextID != "" {
 			if serr := c.sessions.Put(context.WithoutCancel(ctx), ec.ContextID, newSessID); serr != nil {
 				c.log.Warn("세션 ID 저장 실패", "space", c.space.Name, "err", serr)
 			}
@@ -244,7 +251,7 @@ func (c *CLI) runClaude(ctx context.Context, ec *a2asrv.ExecutorContext, workDir
 		}
 	}
 
-	stdout, stderr, runErr := c.execCLI(ctx, workDir, remote, ec.ContextID, args, prompt)
+	stdout, stderr, runErr := c.execCLI(ctx, ec.TaskID, workDir, remote, ec.ContextID, args, prompt)
 	parsed, ok := parseClaudeJSON(stdout)
 	if ok {
 		newSession = parsed.SessionID
@@ -269,17 +276,43 @@ func (c *CLI) runClaude(ctx context.Context, ec *a2asrv.ExecutorContext, workDir
 }
 
 func (c *CLI) runCodex(ctx context.Context, ec *a2asrv.ExecutorContext, workDir string, remote bool, sessionID, prompt string) (result, newSession string, err error) {
-	tmp, err := os.CreateTemp("", "axpace-codex-*.txt")
-	if err != nil {
-		return "", "", err
+	var (
+		hostOutFile string
+		execOutFile string
+		execWorkDir = workDir
+	)
+	if c.usesContainerPaths(remote) {
+		execWorkDir = ContainerWorkDir
 	}
-	outFile := tmp.Name()
-	tmp.Close()
-	defer os.Remove(outFile)
+	if remote && c.isolationMode() != config.IsolationProcess {
+		// Keep codex's -o output inside workDir so sandbox/container mounts can write to it
+		// without exposing host temp directories (and outside out/ so it is not sent as an artifact).
+		tmp, err := os.CreateTemp(workDir, ".axpace-codex-out-*.txt")
+		if err != nil {
+			return "", "", err
+		}
+		hostOutFile = tmp.Name()
+		tmp.Close()
+		execOutFile = c.displayPath(remote, workDir, hostOutFile)
+	} else {
+		tmp, err := os.CreateTemp("", "axpace-codex-*.txt")
+		if err != nil {
+			return "", "", err
+		}
+		hostOutFile = tmp.Name()
+		tmp.Close()
+		execOutFile = hostOutFile
+	}
+	defer os.Remove(hostOutFile)
 
 	var args []string
+	sandboxMode := "workspace-write"
+	if remote && c.isolationMode() != config.IsolationProcess {
+		// Outer container/OS sandbox confines filesystem & network; nested codex Seatbelt/bwrap fails inside it.
+		sandboxMode = "danger-full-access"
+	}
 	if sessionID == "" {
-		args = []string{"exec", "--json", "--skip-git-repo-check", "--cd", workDir, "-o", outFile, "--sandbox", "workspace-write"}
+		args = []string{"exec", "--json", "--skip-git-repo-check", "--cd", execWorkDir, "-o", execOutFile, "--sandbox", sandboxMode}
 		if c.space.Model != "" {
 			args = append(args, "--model", c.space.Model)
 		}
@@ -288,7 +321,7 @@ func (c *CLI) runCodex(ctx context.Context, ec *a2asrv.ExecutorContext, workDir 
 		}
 		args = append(args, "-")
 	} else {
-		args = []string{"exec", "resume", "--json", "--skip-git-repo-check", "-o", outFile}
+		args = []string{"exec", "resume", "--json", "--skip-git-repo-check", "-o", execOutFile}
 		if c.space.Model != "" {
 			args = append(args, "--model", c.space.Model)
 		}
@@ -298,15 +331,22 @@ func (c *CLI) runCodex(ctx context.Context, ec *a2asrv.ExecutorContext, workDir 
 		args = append(args, sessionID, "-")
 	}
 
-	stdout, stderr, runErr := c.execCLI(ctx, workDir, remote, ec.ContextID, args, prompt)
+	stdout, stderr, runErr := c.execCLI(ctx, ec.TaskID, workDir, remote, ec.ContextID, args, prompt)
 	tid, fallbackMsg := parseCodexJSONL(stdout)
 	if tid != "" {
 		newSession = tid
 	} else {
 		newSession = sessionID
 	}
-	if b, rerr := os.ReadFile(outFile); rerr == nil && strings.TrimSpace(string(b)) != "" {
-		result = strings.TrimSpace(string(b))
+	var outBytes []byte
+	var readOutErr error
+	if remote && c.isolationMode() != config.IsolationProcess {
+		outBytes, readOutErr = readRegularFileInRoot(workDir, filepath.Base(hostOutFile), 4<<20)
+	} else {
+		outBytes, readOutErr = readLimitedFile(hostOutFile, 4<<20)
+	}
+	if readOutErr == nil && strings.TrimSpace(string(outBytes)) != "" {
+		result = strings.TrimSpace(string(outBytes))
 	} else if fallbackMsg != "" {
 		result = fallbackMsg
 	} else {
@@ -318,7 +358,44 @@ func (c *CLI) runCodex(ctx context.Context, ec *a2asrv.ExecutorContext, workDir 
 	return result, newSession, nil
 }
 
-func (c *CLI) execCLI(ctx context.Context, workDir string, remote bool, contextID string, args []string, prompt string) (stdout, stderr string, err error) {
+func (c *CLI) isolationMode() string {
+	return c.isolation.EffectiveMode()
+}
+
+func (c *CLI) usesContainerPaths(remote bool) bool {
+	if !remote {
+		return false
+	}
+	switch c.isolationMode() {
+	case config.IsolationContainer:
+		return true
+	case config.IsolationSandbox:
+		return runtime.GOOS == "linux"
+	default:
+		return false
+	}
+}
+
+func (c *CLI) displayPath(remote bool, hostWorkDir, hostPath string) string {
+	if !c.usesContainerPaths(remote) {
+		return hostPath
+	}
+	rel, err := filepath.Rel(hostWorkDir, hostPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return hostPath
+	}
+	return path.Join(ContainerWorkDir, filepath.ToSlash(rel))
+}
+
+func (c *CLI) execCLI(ctx context.Context, taskID a2a.TaskID, workDir string, remote bool, contextID string, args []string, prompt string) (stdout, stderr string, err error) {
+	if remote {
+		switch c.isolationMode() {
+		case config.IsolationContainer:
+			return c.execContainer(ctx, taskID, workDir, args, prompt)
+		case config.IsolationSandbox:
+			return c.execSandbox(ctx, workDir, args, prompt)
+		}
+	}
 	cmd := exec.CommandContext(ctx, c.bin, args...)
 	cmd.Dir = workDir
 	cmd.Stdin = strings.NewReader(prompt)
@@ -330,11 +407,164 @@ func (c *CLI) execCLI(ctx context.Context, workDir string, remote bool, contextI
 	return outBuf.String(), errBuf.String(), err
 }
 
+func (c *CLI) execContainer(ctx context.Context, taskID a2a.TaskID, hostWorkDir string, args []string, prompt string) (stdout, stderr string, err error) {
+	if err := config.ValidateIsolation(c.isolation); err != nil {
+		return "", "", err
+	}
+	iso := c.isolation.WithDefaults()
+	runtimeBin, err := ResolveContainerRuntime(iso.Runtime)
+	if err != nil {
+		return "", "", err
+	}
+	absWork, err := filepath.Abs(hostWorkDir)
+	if err != nil {
+		return "", "", err
+	}
+	if strings.ContainsAny(absWork, ":\r\n") {
+		return "", "", fmt.Errorf("컨테이너 마운트 경로에 사용할 수 없는 문자가 포함되어 있습니다: %q", absWork)
+	}
+	containerName := ContainerName(taskID)
+	// Always invoke the runner name ("claude"/"codex") inside the container so a host-specific
+	// --bin path (e.g. macOS Homebrew) does not break Linux container execution.
+	containerArgs := BuildContainerArgsForRuntime(runtimeBin, containerName, absWork, iso, os.LookupEnv, c.space.Runner, args)
+	runtimeEnv := ContainerHostEnv(iso, os.LookupEnv)
+	cleanupContainer := func() {
+		killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer killCancel()
+		kcmd := exec.CommandContext(killCtx, runtimeBin, "rm", "-f", containerName)
+		kcmd.Env = runtimeEnv
+		_ = kcmd.Run()
+	}
+	cmd := exec.CommandContext(ctx, runtimeBin, containerArgs...)
+	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Env = runtimeEnv
+	cmd.Cancel = func() error {
+		cleanupContainer()
+		if cmd.Process != nil {
+			if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+				return err
+			}
+		}
+		return nil
+	}
+	cmd.WaitDelay = 2 * time.Second
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		cleanupContainer()
+	}
+	return outBuf.String(), errBuf.String(), err
+}
+
+func (c *CLI) execSandbox(ctx context.Context, hostWorkDir string, args []string, prompt string) (stdout, stderr string, err error) {
+	if err := config.ValidateIsolation(c.isolation); err != nil {
+		return "", "", err
+	}
+	iso := c.isolation.WithDefaults()
+	allowNetwork := iso.Network == "bridge"
+	absWork, err := filepath.Abs(hostWorkDir)
+	if err != nil {
+		return "", "", err
+	}
+	tmpDir, err := os.MkdirTemp("", "axpace-sb-tmp-*")
+	if err != nil {
+		return "", "", err
+	}
+	defer os.RemoveAll(tmpDir)
+	homeDir := filepath.Join(tmpDir, "home")
+	if err := os.Mkdir(homeDir, 0o700); err != nil {
+		return "", "", err
+	}
+
+	var (
+		cmd *exec.Cmd
+		env []string
+	)
+	switch runtime.GOOS {
+	case "darwin":
+		sbBin, lerr := exec.LookPath("sandbox-exec")
+		if lerr != nil {
+			return "", "", fmt.Errorf("macOS sandbox-exec를 찾을 수 없습니다 (대신 container 모드를 사용하세요): %v", lerr)
+		}
+		profile := BuildSeatbeltProfile(absWork, tmpDir, allowNetwork, sandboxBinReadDirs(c.bin)...)
+		pf, perr := os.CreateTemp("", "axpace-sb-*.sb")
+		if perr != nil {
+			return "", "", perr
+		}
+		profilePath := pf.Name()
+		if _, werr := pf.WriteString(profile); werr != nil {
+			pf.Close()
+			os.Remove(profilePath)
+			return "", "", werr
+		}
+		pf.Close()
+		defer os.Remove(profilePath)
+
+		sbArgs := append([]string{"-f", profilePath, c.bin}, args...)
+		cmd = exec.CommandContext(ctx, sbBin, sbArgs...)
+		cmd.Dir = absWork
+		env = SandboxHostEnv(iso, resolveSandboxPath(homeDir), resolveSandboxPath(tmpDir), os.LookupEnv)
+	case "linux":
+		bwrapBin, lerr := exec.LookPath("bwrap")
+		if lerr != nil {
+			return "", "", fmt.Errorf("Linux bubblewrap(bwrap)을 찾을 수 없습니다 (설치하거나 container 모드를 사용하세요): %v", lerr)
+		}
+		env = SandboxHostEnv(iso, "/tmp/home", "/tmp", os.LookupEnv)
+		bwrapArgs := BuildBwrapArgs(absWork, tmpDir, allowNetwork, env, c.bin, args, sandboxBinReadDirs(c.bin)...)
+		cmd = exec.CommandContext(ctx, bwrapBin, bwrapArgs...)
+	default:
+		return "", "", fmt.Errorf("현재 OS(%s)에서는 sandbox 격리 모드를 지원하지 않습니다 (container 모드를 사용하세요)", runtime.GOOS)
+	}
+	setProcessGroup(cmd)
+	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Env = env
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err = cmd.Run()
+	return outBuf.String(), errBuf.String(), err
+}
+
+func readRegularFileInRoot(dir, name string, limit int64) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	fi, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("일반 파일이 아닙니다: %s", name)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
+}
+
+func readLimitedFile(p string, limit int64) ([]byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, limit))
+}
+
 func (c *CLI) childEnv(remote bool, contextID string) []string {
 	base := os.Environ()
 	out := make([]string, 0, len(base)+4)
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
+		if remote && strings.HasPrefix(k, "AXPACE_") {
+			continue
+		}
 		switch k {
 		case EnvSocket, EnvSpace, EnvAgent, EnvContext:
 			continue
@@ -357,22 +587,29 @@ func (c *CLI) extractFiles(ec *a2asrv.ExecutorContext, remote bool, workDir stri
 	if ec.Message == nil {
 		return nil
 	}
-	var inDir string
-	if remote && workDir != "" {
-		inDir = filepath.Join(workDir, "in")
-	} else if c.filesDir != "" {
-		inDir = filepath.Join(c.filesDir, "in", SafeName(string(ec.TaskID)))
-	}
 	var out []string
 	for i, p := range ec.Message.Parts {
-		if raw, ok := p.Content.(a2a.Raw); ok && inDir != "" {
-			path, err := saveRawFile(inDir, i, p, raw)
-			if err != nil {
-				c.log.Warn("첨부 파일 저장 실패", "task", ec.TaskID, "err", err)
-				continue
-			}
-			out = append(out, path)
+		raw, ok := p.Content.(a2a.Raw)
+		if !ok {
+			continue
 		}
+		var (
+			savedPath string
+			err       error
+		)
+		if remote && workDir != "" {
+			savedPath, err = SaveRawFileInRoot(workDir, "in", i, p, raw)
+		} else if c.filesDir != "" {
+			inDir := filepath.Join(c.filesDir, "in", SafeName(string(ec.TaskID)))
+			savedPath, err = saveRawFile(inDir, i, p, raw)
+		} else {
+			continue
+		}
+		if err != nil {
+			c.log.Warn("첨부 파일 저장 실패", "task", ec.TaskID, "err", err)
+			continue
+		}
+		out = append(out, savedPath)
 	}
 	return out
 }

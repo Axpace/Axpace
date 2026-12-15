@@ -125,7 +125,7 @@ func validatePublish(p *config.Publish) error {
 	if p.Price < 0 {
 		return fmt.Errorf("크레딧 가격 %d: 0 이상이어야 합니다", p.Price)
 	}
-	return nil
+	return config.ValidateIsolation(p.Isolation)
 }
 
 // PublicEnabled reports whether the hub can open its public entrance.

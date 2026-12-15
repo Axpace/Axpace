@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"mime"
-	"os"
-	"path/filepath"
-	"sort"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +56,7 @@ type gate struct {
 	policy    config.Approval
 	price     int
 	workSpace *executor.WorkSpace
+	isolation *config.Isolation
 }
 
 var _ a2asrv.AgentExecutor = (*gate)(nil)
@@ -203,6 +201,18 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 	}
 }
 
+func (g *gate) promptWorkDir(hostDir string) string {
+	switch g.isolation.EffectiveMode() {
+	case config.IsolationContainer:
+		return executor.ContainerWorkDir
+	case config.IsolationSandbox:
+		if runtime.GOOS == "linux" {
+			return executor.ContainerWorkDir
+		}
+	}
+	return hostDir
+}
+
 // run hands the task to the agent. For a published agent with a WorkSpace, a remote request gets
 // a note on its dedicated folder, and any files left in out/ go back as artifacts when it finishes.
 func (g *gate) run(ctx context.Context, ec *a2asrv.ExecutorContext, sender string, yield func(a2a.Event, error) bool) {
@@ -211,7 +221,7 @@ func (g *gate) run(ctx context.Context, ec *a2asrv.ExecutorContext, sender strin
 		ec2 := *ec
 		m := *ec.Message
 		note := a2a.NewTextPart(fmt.Sprintf("[Axpace] 이 요청은 다른 사람(%s)이 보냈습니다. 전용 폴더(%s) 안에서 처리하고, "+
-			"결과 파일은 %s/ 폴더에 두세요.", sender, dir, executor.OutDir))
+			"결과 파일은 %s/ 폴더에 두세요.", sender, g.promptWorkDir(dir), executor.OutDir))
 		m.Parts = append([]*a2a.Part{note}, onlySafeParts(ec.Message.Parts)...)
 		ec2.Message = &m
 		ec = &ec2
@@ -282,62 +292,13 @@ func onlySafeParts(parts []*a2a.Part) []*a2a.Part {
 
 // outFiles returns the files in the conversation's out/ folder not returned before, as artifacts.
 func (g *gate) outFiles(ec *a2asrv.ExecutorContext) []*a2a.TaskArtifactUpdateEvent {
-	dir, err := g.workSpace.Dir(ec.ContextID)
-	if err != nil {
-		return nil
-	}
-	dir = filepath.Join(dir, executor.OutDir)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	key := g.space + "/" + ec.ContextID
-	g.hub.gate.mu.Lock()
-	sent := g.hub.gate.sent[key]
-	if sent == nil {
-		sent = map[string]bool{}
-		g.hub.gate.sent[key] = sent
-	}
-	g.hub.gate.mu.Unlock()
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if e.Type().IsRegular() {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
-	var out []*a2a.TaskArtifactUpdateEvent
-	var total int64
-	for _, n := range names {
-		info, err := os.Stat(filepath.Join(dir, n))
-		if err != nil {
-			continue
-		}
-		id := fmt.Sprintf("%s:%d:%d", n, info.Size(), info.ModTime().UnixNano())
-		g.hub.gate.mu.Lock()
-		done := sent[id]
-		g.hub.gate.mu.Unlock()
-		if done || total+info.Size() > 20<<20 {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(dir, n))
-		if err != nil {
-			continue
-		}
-		total += int64(len(b))
-		part := a2a.NewRawPart(b)
-		part.Filename = n
-		part.MediaType = mime.TypeByExtension(filepath.Ext(n))
-		if part.MediaType == "" {
-			part.MediaType = "application/octet-stream"
-		}
-		ev := a2a.NewArtifactEvent(ec, part)
-		ev.Artifact.Name = n
+	arts := g.hub.collectOutFiles(g.space, g.workSpace, ec.ContextID)
+	out := make([]*a2a.TaskArtifactUpdateEvent, 0, len(arts))
+	for _, art := range arts {
+		ev := a2a.NewArtifactEvent(ec, art.Parts...)
+		ev.Artifact.Name = art.Name
 		ev.LastChunk = true
 		out = append(out, ev)
-		g.hub.gate.mu.Lock()
-		sent[id] = true
-		g.hub.gate.mu.Unlock()
 	}
 	return out
 }

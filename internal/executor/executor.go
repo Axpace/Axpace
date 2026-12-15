@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -55,6 +56,8 @@ type Deps struct {
 	Turn func(ctx context.Context, ec *a2asrv.ExecutorContext) (end func())
 	// WorkSpace isolates published spaces' remote requests under Root/<conversation>/out.
 	WorkSpace *WorkSpace
+	// Isolation configures OS or container isolation for external requests (published CLI spaces only).
+	Isolation *config.Isolation
 	// FilesDir stores files attached to incoming local requests.
 	FilesDir string
 	// Persist updates a task recovered after a hub restart directly in SQLite.
@@ -78,9 +81,26 @@ type WorkSpace struct {
 }
 
 // Dir returns the folder of one conversation, creating it with its out/ folder.
+// It rejects symlinks on out/ using os.OpenRoot so untrusted work inside dir cannot redirect host reads.
 func (w *WorkSpace) Dir(contextID string) (string, error) {
 	dir := filepath.Join(w.Root, SafeName(contextID))
-	if err := os.MkdirAll(filepath.Join(dir, OutDir), 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if fi, err := root.Lstat(OutDir); err == nil {
+		if !fi.IsDir() {
+			return "", fmt.Errorf("%s/%s가 디렉터리가 아닙니다", dir, OutDir)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		if merr := root.Mkdir(OutDir, 0o700); merr != nil {
+			return "", merr
+		}
+	} else {
 		return "", err
 	}
 	return dir, nil
