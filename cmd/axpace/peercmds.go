@@ -664,32 +664,52 @@ func newSpacePublishCmd() *cobra.Command {
 				flags.Changed("container-cpus") ||
 				flags.Changed("container-env")
 			if isoChanged {
-				if p.Isolation == nil {
-					p.Isolation = &config.Isolation{}
-				}
+				modeTarget := p.Isolation.EffectiveMode()
 				if flags.Changed("isolation") {
-					p.Isolation.Mode = isolationMode
+					modeTarget = isolationMode
+					if modeTarget == "" {
+						modeTarget = config.IsolationProcess
+					}
 				}
-				if flags.Changed("container-runtime") {
-					p.Isolation.Runtime = containerRuntime
-				}
-				if flags.Changed("container-image") {
-					p.Isolation.Image = containerImage
-				}
-				if flags.Changed("container-network") {
-					p.Isolation.Network = containerNetwork
-				}
-				if flags.Changed("container-memory") {
-					p.Isolation.Memory = containerMemory
-				}
-				if flags.Changed("container-cpus") {
-					p.Isolation.CPUs = containerCPUs
-				}
-				if flags.Changed("container-env") {
-					p.Isolation.PassEnv = append([]string(nil), containerEnv...)
-				}
-				if err := config.ValidateIsolation(p.Isolation); err != nil {
-					return err
+				if modeTarget == config.IsolationProcess {
+					if flags.Changed("container-runtime") || flags.Changed("container-image") ||
+						flags.Changed("container-network") || flags.Changed("container-memory") ||
+						flags.Changed("container-cpus") || flags.Changed("container-env") {
+						return errors.New("컨테이너/네트워크 격리 옵션을 쓰려면 --isolation container(또는 --isolation sandbox)를 함께 지정하세요")
+					}
+					p.Isolation = nil
+				} else {
+					if p.Isolation == nil {
+						p.Isolation = &config.Isolation{}
+					}
+					if flags.Changed("isolation") {
+						p.Isolation.Mode = modeTarget
+					}
+					if flags.Changed("container-runtime") {
+						p.Isolation.Runtime = containerRuntime
+					}
+					if flags.Changed("container-image") {
+						p.Isolation.Image = containerImage
+					}
+					if flags.Changed("container-network") {
+						p.Isolation.Network = containerNetwork
+					}
+					if flags.Changed("container-memory") {
+						p.Isolation.Memory = containerMemory
+					}
+					if flags.Changed("container-cpus") {
+						p.Isolation.CPUs = containerCPUs
+					}
+					if flags.Changed("container-env") {
+						if len(containerEnv) == 1 && containerEnv[0] == "" {
+							p.Isolation.PassEnv = nil
+						} else {
+							p.Isolation.PassEnv = append([]string(nil), containerEnv...)
+						}
+					}
+					if err := config.ValidateIsolation(p.Isolation); err != nil {
+						return err
+					}
 				}
 			}
 			if p.Approval.Default == "" {

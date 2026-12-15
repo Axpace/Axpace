@@ -22,11 +22,12 @@ RUN apt-get update \
     && if [ "$INSTALL_CLAUDE" = "1" ]; then npm install -g @anthropic-ai/claude-code; fi \
     && if [ "$INSTALL_CODEX" = "1" ]; then npm install -g @openai/codex; fi \
     && npm cache clean --force \
-    && mkdir -p /workspace /tmp/home \
-    && chown -R node:node /workspace /tmp/home
+    && mkdir -p /workspace \
+    && chown -R node:node /workspace
 
-# Root filesystem is mounted --read-only at runtime; keep writable state under /tmp or /workspace.
-ENV HOME=/tmp/home \
+# Root filesystem is mounted --read-only and /tmp is a fresh tmpfs at runtime; keep HOME at /tmp
+# (not a subdirectory under /tmp that would be hidden by the tmpfs mount).
+ENV HOME=/tmp \
     TMPDIR=/tmp \
     NPM_CONFIG_UPDATE_NOTIFIER=false \
     DISABLE_AUTOUPDATER=1

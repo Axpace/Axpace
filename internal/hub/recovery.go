@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"io"
 	"mime"
 	"os"
 	"path/filepath"
@@ -153,14 +154,24 @@ func (h *Hub) startRecoveredPeers(ctx context.Context) {
 	}
 }
 
-// collectOutFiles reads new files from a published agent's out/ folder for a recovered remote task.
+// collectOutFiles reads new regular files from a published agent's out/ folder using os.OpenRoot
+// so symlinks planted inside out/ (or out/ itself) cannot leak host files.
 func (h *Hub) collectOutFiles(agentName string, ws *executor.WorkSpace, contextID string) []*a2a.Artifact {
 	dir, err := ws.Dir(contextID)
 	if err != nil {
 		return nil
 	}
-	outDir := filepath.Join(dir, executor.OutDir)
-	entries, err := os.ReadDir(outDir)
+	workRoot, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil
+	}
+	defer workRoot.Close()
+	outRoot, err := workRoot.OpenRoot(executor.OutDir)
+	if err != nil {
+		return nil
+	}
+	defer outRoot.Close()
+	entries, err := os.ReadDir(filepath.Join(dir, executor.OutDir))
 	if err != nil {
 		return nil
 	}
@@ -180,22 +191,29 @@ func (h *Hub) collectOutFiles(agentName string, ws *executor.WorkSpace, contextI
 		}
 	}
 	sort.Strings(names)
+	const maxOutTotal = 20 << 20
 	var out []*a2a.Artifact
 	var total int64
 	for _, n := range names {
-		info, err := os.Stat(filepath.Join(outDir, n))
-		if err != nil {
+		info, err := outRoot.Lstat(n)
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		id := fmt.Sprintf("%s:%d:%d", n, info.Size(), info.ModTime().UnixNano())
 		h.gate.mu.Lock()
 		done := sent[id]
 		h.gate.mu.Unlock()
-		if done || total+info.Size() > 20<<20 {
+		if done || total+info.Size() > maxOutTotal {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(outDir, n))
+		f, err := outRoot.Open(n)
 		if err != nil {
+			continue
+		}
+		remain := maxOutTotal - total
+		b, rerr := io.ReadAll(io.LimitReader(f, remain+1))
+		f.Close()
+		if rerr != nil || int64(len(b)) > remain {
 			continue
 		}
 		total += int64(len(b))

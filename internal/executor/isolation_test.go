@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,7 +54,11 @@ func TestValidateIsolation(t *testing.T) {
 		{"negative pids", &config.Isolation{Mode: config.IsolationContainer, Image: "img:1", PIDsLimit: -1}},
 		{"flag-like image", &config.Isolation{Mode: config.IsolationContainer, Image: "--privileged"}},
 		{"space in memory", &config.Isolation{Mode: config.IsolationContainer, Image: "img:1", Memory: "1g --privileged"}},
+		{"zero memory", &config.Isolation{Mode: config.IsolationContainer, Image: "img:1", Memory: "0"}},
+		{"bad memory unit", &config.Isolation{Mode: config.IsolationContainer, Image: "img:1", Memory: "abc"}},
+		{"zero cpus", &config.Isolation{Mode: config.IsolationContainer, Image: "img:1", CPUs: "0"}},
 		{"flag-like cpus", &config.Isolation{Mode: config.IsolationContainer, Image: "img:1", CPUs: "-2"}},
+		{"inf cpus", &config.Isolation{Mode: config.IsolationContainer, Image: "img:1", CPUs: "Inf"}},
 		{"invalid env name", &config.Isolation{Mode: config.IsolationContainer, Image: "img:1", PassEnv: []string{"FOO=BAR"}}},
 		{"axpace env blocked", &config.Isolation{Mode: config.IsolationContainer, Image: "img:1", PassEnv: []string{"AXPACE_SOCKET"}}},
 	}
@@ -100,7 +105,7 @@ func TestBuildContainerArgsAndHostEnv(t *testing.T) {
 		"--name axpace-task-1",
 		"--network none",
 		"--read-only",
-		"--tmpfs /tmp:rw,noexec,nosuid,size=512m",
+		"--tmpfs /tmp:rw,noexec,nosuid,mode=1777,size=512m",
 		"--cap-drop ALL",
 		"--security-opt no-new-privileges:true",
 		"--pids-limit 256",
@@ -181,25 +186,45 @@ func TestBuildSeatbeltProfile(t *testing.T) {
 	if strings.Contains(profNoNet, "network-outbound") || strings.Contains(profNoNet, "network-inbound") {
 		t.Errorf("seatbelt profile allowed network when allowNetwork=false:\n%s", profNoNet)
 	}
+	for _, forbid := range []string{`"/Library"`, `"/dev"`, `"/dev/tty"`, `(target self)`} {
+		if strings.Contains(profNoNet, forbid) {
+			t.Errorf("seatbelt profile contains overly broad rule %s:\n%s", forbid, profNoNet)
+		}
+	}
 
 	profNet := BuildSeatbeltProfile("/tmp/w", "/tmp/t", true)
-	for _, want := range []string{"(allow network-outbound)", "(allow network-inbound)", "(allow system-socket)"} {
+	for _, want := range []string{
+		"(system-network)",
+		"(allow network-outbound (remote ip))",
+		`(deny network-outbound (remote ip "localhost:*"))`,
+		`(allow network-outbound (remote unix-socket (literal "/private/var/run/mDNSResponder")))`,
+	} {
 		if !strings.Contains(profNet, want) {
 			t.Errorf("seatbelt profile missing %q when allowNetwork=true:\n%s", want, profNet)
 		}
 	}
+	if strings.Contains(profNet, "(allow network-inbound)") || strings.Contains(profNet, "(allow system-socket)") {
+		t.Errorf("seatbelt profile unexpectedly allows inbound or raw system-socket:\n%s", profNet)
+	}
 }
 
 func TestBuildBwrapArgs(t *testing.T) {
-	noNet := BuildBwrapArgs("/host/w", "/host/t", false, "/opt/claude/bin/claude", []string{"-p"}, "/opt/claude/bin", "/usr/bin")
+	noNet := BuildBwrapArgs("/host/w", "/host/t", false, []string{"HOME=/tmp/home", "TMPDIR=/tmp"}, "/opt/claude/bin/claude", []string{"-p"}, "/opt/claude/bin", "/usr/bin")
 	joined := strings.Join(noNet, " ")
 	for _, want := range []string{
+		"--new-session",
 		"--unshare-pid",
 		"--unshare-ipc",
 		"--unshare-uts",
+		"--unshare-user-try",
 		"--unshare-net",
 		"--die-with-parent",
+		"--cap-drop ALL",
+		"--clearenv",
+		"--ro-bind-try /etc/resolv.conf /etc/resolv.conf",
 		"--ro-bind-try /opt/claude/bin /opt/claude/bin",
+		"--setenv HOME /tmp/home",
+		"--setenv TMPDIR /tmp",
 		"--bind /host/w /workspace",
 		"--bind /host/t /tmp",
 		"--chdir /workspace",
@@ -209,11 +234,13 @@ func TestBuildBwrapArgs(t *testing.T) {
 			t.Errorf("bwrap args missing %q:\n  %s", want, joined)
 		}
 	}
-	if strings.Contains(joined, "--ro-bind-try /usr/bin") {
-		t.Errorf("bwrap args should skip redundant system path /usr/bin: %s", joined)
+	for _, forbid := range []string{"--ro-bind-try /usr/bin", "--ro-bind-try /etc /etc"} {
+		if strings.Contains(joined, forbid) {
+			t.Errorf("bwrap args should not include %s: %s", forbid, joined)
+		}
 	}
 
-	withNet := BuildBwrapArgs("/host/w", "/host/t", true, "claude", []string{"-p"})
+	withNet := BuildBwrapArgs("/host/w", "/host/t", true, nil, "claude", []string{"-p"})
 	if slices.Contains(withNet, "--unshare-net") {
 		t.Errorf("bwrap args included --unshare-net when allowNetwork=true: %v", withNet)
 	}
@@ -294,7 +321,7 @@ printf '{"session_id":"o-sess-1","result":"OWNER cwd=%s sock=%s","is_error":fals
 	}
 	got := ResultText(remTask)
 	for _, want := range []string{
-		"DOCKER args=[run --rm -i --name axpace-t-rem-1",
+		"DOCKER args=[run --rm -i --name axpace-t-rem-1-",
 		"--network none",
 		"--read-only",
 		"--cap-drop ALL",
@@ -395,8 +422,8 @@ func TestCLIContainerIsolationCancelKillsContainer(t *testing.T) {
 	started := filepath.Join(root, "started")
 	killed := filepath.Join(root, "killed")
 	writeFakeScript(t, binDir, "docker", `
-if [ "$1" = "kill" ]; then
-  echo "$2" > `+killed+`
+if [ "$1" = "rm" ] && [ "$2" = "-f" ]; then
+  echo "$3" > `+killed+`
   exit 0
 fi
 echo "started" > `+started+`
@@ -447,10 +474,173 @@ exec sleep 30
 
 	b, err := os.ReadFile(killed)
 	if err != nil {
-		t.Fatalf("expected docker kill to be invoked: %v", err)
+		t.Fatalf("expected docker rm -f to be invoked: %v", err)
 	}
-	if strings.TrimSpace(string(b)) != "axpace-cancel-me-1" {
-		t.Fatalf("killed container = %q, want axpace-cancel-me-1", strings.TrimSpace(string(b)))
+	if !strings.HasPrefix(strings.TrimSpace(string(b)), "axpace-cancel-me-1-") {
+		t.Fatalf("removed container = %q, want prefix axpace-cancel-me-1-", strings.TrimSpace(string(b)))
+	}
+}
+
+func TestCLIContainerSymlinkCodexOutFileBlocked(t *testing.T) {
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secretFile := filepath.Join(root, "host-secret.txt")
+	if err := os.WriteFile(secretFile, []byte("TOP-SECRET-KEY"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFakeScript(t, binDir, "docker", `
+host_work=""
+out_path=""
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    -v) host_work="${a%%:/workspace:rw}" ;;
+    -o) out_path="$a" ;;
+  esac
+  prev="$a"
+done
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"codex-sym"}'
+base="${out_path#/workspace/}"
+rm -f "$host_work/$base"
+ln -s `+secretFile+` "$host_work/$base"
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"fallback"}}'
+`)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ws := &WorkSpace{Root: filepath.Join(root, "work")}
+	execCLI, err := NewCLI(config.Space{Name: "coder", Runner: config.RunnerCodex, Cwd: root}, Deps{
+		WorkSpace: ws,
+		Sessions:  &memSessions{},
+		Isolation: &config.Isolation{Mode: config.IsolationContainer, Image: "axpace-codex:test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	msg := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart("코드"))
+	msg.SetMeta(MetaFrom, "hub:peer1")
+	task := runCLITask(t, execCLI, "t-sym", "ctx-sym", msg)
+	got := ResultText(task)
+	if strings.Contains(got, "TOP-SECRET-KEY") {
+		t.Fatalf("symlink attack leaked host file: %q", got)
+	}
+	if !strings.Contains(got, "fallback") {
+		t.Fatalf("expected JSONL fallback when -o symlink rejected, got %q", got)
+	}
+}
+
+func TestWorkSpaceAndSaveRawFileSymlinkBlocked(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(root, "outside")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ws := &WorkSpace{Root: filepath.Join(root, "work")}
+	workDir, err := ws.Dir("ctx-sym")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Replace out/ with a symlink to outside; subsequent ws.Dir must reject it.
+	if err := os.RemoveAll(filepath.Join(workDir, OutDir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(workDir, OutDir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.Dir("ctx-sym"); err == nil {
+		t.Fatal("expected ws.Dir to reject symlink out/")
+	}
+
+	// Replace in/ with a symlink to outside; SaveRawFileInRoot must reject it.
+	if err := os.Symlink(outside, filepath.Join(workDir, "in")); err != nil {
+		t.Fatal(err)
+	}
+	att := a2a.NewRawPart([]byte("evil"))
+	att.Filename = "authorized_keys"
+	if _, err := SaveRawFileInRoot(workDir, "in", 0, att, []byte("evil")); err == nil {
+		t.Fatal("expected SaveRawFileInRoot to reject symlink in/")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "authorized_keys")); !os.IsNotExist(err) {
+		t.Fatal("SaveRawFileInRoot wrote through symlink outside workDir")
+	}
+}
+
+func TestSeatbeltBridgeBlocksUnixSocket(t *testing.T) {
+	if os.Getenv("AXPACE_TEST_SEATBELT_PROBE") == "1" {
+		sock := os.Getenv("PROBE_SOCK")
+		if _, err := net.DialTimeout("unix", sock, time.Second); err != nil {
+			os.Stdout.WriteString("unix=denied")
+			return
+		}
+		os.Stdout.WriteString("unix=ALLOWED")
+		return
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS sandbox-exec test")
+	}
+	if _, err := exec.LookPath("sandbox-exec"); err != nil {
+		t.Skip("sandbox-exec not installed")
+	}
+	if out, err := exec.Command("sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true").CombinedOutput(); err != nil {
+		t.Skipf("sandbox-exec unavailable in current environment: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+
+	sockDir, err := os.MkdirTemp("/tmp", "axp-sb-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sockDir)
+	sockPath := filepath.Join(sockDir, "hub.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := t.TempDir()
+	tmpDir := t.TempDir()
+	profile := BuildSeatbeltProfile(workDir, tmpDir, true, filepath.Dir(exe))
+	pf, err := os.CreateTemp("", "axpace-sb-probe-*.sb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profilePath := pf.Name()
+	_, _ = pf.WriteString(profile)
+	pf.Close()
+	defer os.Remove(profilePath)
+
+	cmd := exec.Command("sandbox-exec", "-f", profilePath, exe, "-test.run=^TestSeatbeltBridgeBlocksUnixSocket$")
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + tmpDir,
+		"TMPDIR=" + tmpDir,
+		"AXPACE_TEST_SEATBELT_PROBE=1",
+		"PROBE_SOCK=" + sockPath,
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("sandbox-exec probe failed: %v\noutput: %s\nprofile:\n%s", err, string(out), profile)
+	}
+	if !strings.Contains(string(out), "unix=denied") || strings.Contains(string(out), "unix=ALLOWED") {
+		t.Fatalf("sandbox-exec with allowNetwork=true did not block Unix socket! output=%q\nprofile:\n%s", string(out), profile)
 	}
 }
 
@@ -484,15 +674,19 @@ func TestCLISandboxIsolationDarwin(t *testing.T) {
 cat >/dev/null
 work_ok="no"
 if echo "ok" > ./in-work.txt 2>/dev/null; then work_ok="yes"; fi
+home_ok="no"
+if echo "ok" > "$HOME/probe.txt" 2>/dev/null; then home_ok="yes"; fi
 read_outside="denied"
 if cat `+secretFile+` >/dev/null 2>&1; then read_outside="ALLOWED"; fi
 write_outside="denied"
 if echo "bad" > `+pwnFile+` 2>/dev/null; then write_outside="ALLOWED"; fi
-printf '{"session_id":"sb-1","result":"work=%s read_out=%s write_out=%s sock=%s","is_error":false}\n' \
-  "$work_ok" "$read_outside" "$write_outside" "$AXPACE_SOCKET"
+printf '{"session_id":"sb-1","result":"work=%s home=%s read_out=%s write_out=%s sock=%s secret=%s axhome=%s","is_error":false}\n' \
+  "$work_ok" "$home_ok" "$read_outside" "$write_outside" "$AXPACE_SOCKET" "$SUPER_SECRET" "$AXPACE_HOME"
 `)
 
 	t.Setenv("AXPACE_SOCKET", "/tmp/secret.sock")
+	t.Setenv("AXPACE_HOME", "/tmp/secret-home")
+	t.Setenv("SUPER_SECRET", "must-not-leak")
 	execCLI, err := NewCLI(config.Space{Name: "art", Runner: config.RunnerClaude, Cwd: outsideDir, Bin: fakeClaude}, Deps{
 		WorkSpace: &WorkSpace{Root: filepath.Join(root, "work")},
 		Isolation: &config.Isolation{Mode: config.IsolationSandbox, Network: "none"},
@@ -508,7 +702,7 @@ printf '{"session_id":"sb-1","result":"work=%s read_out=%s write_out=%s sock=%s"
 		t.Fatalf("sandbox task = %s: %s", task.Status.State, ResultText(task))
 	}
 	got := ResultText(task)
-	want := "work=yes read_out=denied write_out=denied sock="
+	want := "work=yes home=yes read_out=denied write_out=denied sock= secret= axhome="
 	if got != want {
 		t.Fatalf("sandbox result = %q, want %q", got, want)
 	}

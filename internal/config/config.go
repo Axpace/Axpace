@@ -4,9 +4,11 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -193,7 +195,10 @@ func (iso Isolation) WithDefaults() Isolation {
 	return iso
 }
 
-var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var (
+	envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	memoryRe  = regexp.MustCompile(`^[1-9][0-9]*[bBkKmMgG]?$`)
+)
 
 // ValidateIsolation checks an optional Isolation configuration.
 func ValidateIsolation(iso *Isolation) error {
@@ -218,19 +223,17 @@ func ValidateIsolation(iso *Isolation) error {
 	if iso.PIDsLimit < 0 {
 		return fmt.Errorf("컨테이너 PID 한도 %d: 0 이상이어야 합니다", iso.PIDsLimit)
 	}
-	for _, field := range []struct {
-		label, val string
-	}{
-		{"컨테이너 메모리", iso.Memory},
-		{"컨테이너 CPU", iso.CPUs},
-		{"컨테이너 이미지", iso.Image},
-	} {
-		if field.val == "" {
-			continue
+	if iso.Memory != "" && !memoryRe.MatchString(iso.Memory) {
+		return fmt.Errorf("컨테이너 메모리 값 %q가 올바르지 않습니다 (예: 512m, 2g)", iso.Memory)
+	}
+	if iso.CPUs != "" {
+		v, err := strconv.ParseFloat(iso.CPUs, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+			return fmt.Errorf("컨테이너 CPU 값 %q는 0보다 큰 수여야 합니다", iso.CPUs)
 		}
-		if strings.HasPrefix(field.val, "-") || strings.ContainsAny(field.val, " \t\r\n") {
-			return fmt.Errorf("%s 값 %q가 올바르지 않습니다", field.label, field.val)
-		}
+	}
+	if iso.Image != "" && (strings.HasPrefix(iso.Image, "-") || strings.ContainsAny(iso.Image, " \t\r\n")) {
+		return fmt.Errorf("컨테이너 이미지 값 %q가 올바르지 않습니다", iso.Image)
 	}
 	for _, name := range iso.PassEnv {
 		if !envNameRe.MatchString(name) {
