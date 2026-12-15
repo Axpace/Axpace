@@ -122,7 +122,7 @@ func validatePublish(p *config.Publish) error {
 			return fmt.Errorf("승인 규칙의 from %q: 허브 ID(hub:...), anonymous, * 중 하나여야 합니다", r.From)
 		}
 	}
-	return nil
+	return config.ValidateIsolation(p.Isolation)
 }
 
 // PublicEnabled reports whether the hub can open its public entrance.

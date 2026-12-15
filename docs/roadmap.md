@@ -28,5 +28,6 @@
   - 작업 평가(`axpace rate`)를 집계해 디렉터리 검색 및 후보 정보에 반영
 - **공식 중앙 디렉터리 운영**
   - 누구나 별도 서버를 띄우지 않고 기본 연결해 공개 스페이스를 등록·탐색할 수 있는 공식 디렉터리 제공
-- **OS · 컨테이너 수준 격리**
-  - 외부 요청을 처리하는 공개 스페이스의 실행 환경을 폴더·CLI 제한(`--restricted`, `--sandbox`)을 넘어 컨테이너(Docker/VM) 단위로 격리
+- [x] **OS · 컨테이너 수준 격리**
+  - 외부 요청을 처리하는 공개 `claude`/`codex` 스페이스에 `--isolation` (`process` 기본, `sandbox`: macOS `sandbox-exec` / Linux `bwrap`, `container`: Docker/Podman) 지원
+  - 컨테이너 모드는 `--read-only`, `--tmpfs /tmp`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`, `--network none|bridge`(기본 `none`), CPU/메모리/PID 한도, `/workspace` 단일 마운트, 화이트리스트 환경 변수 전달(`-e KEY`) 및 작업 취소 시 `kill` 정리 적용 (`deploy/Dockerfile.sandbox` 예시 포함)

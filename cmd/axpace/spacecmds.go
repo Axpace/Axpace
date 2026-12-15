@@ -176,7 +176,11 @@ func newSpaceListCmd() *cobra.Command {
 					state = "반영 안 됨 (axpace restart)"
 				}
 				if s.Publish != nil {
-					state += ", 공개 (" + orDefault(s.Publish.Approval.Default, "manual") + ")"
+					pub := orDefault(s.Publish.Approval.Default, "manual")
+					if mode := s.Publish.Isolation.EffectiveMode(); mode != config.IsolationProcess {
+						pub += ", " + mode
+					}
+					state += ", 공개 (" + pub + ")"
 				}
 				runner := s.Runner
 				if s.Model != "" {

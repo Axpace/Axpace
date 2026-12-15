@@ -107,6 +107,23 @@ axpace approve <task-id>   |   axpace reject <task-id> "사유"
 - 허브 서명이 없는 요청은 기본으로 거절합니다(config의 `public.anonymous: deny`). 서명한 허브는 자기가 만든 작업만 보고 취소할 수 있습니다. `axpace peer block <허브 ID>`로 특정 허브를 막습니다.
 - 받은 요청은 승인 방식(`--approval manual|auto|deny`, 기본 manual)에 따라 처리됩니다. manual이면 요청한 쪽에는 "제공자 승인 대기 중"으로 보이고, 72시간 안에 승인하지 않으면 거절됩니다. 한도: 허브마다 하루 20건(`--per-day`), 동시 2건(`--concurrent`), 요청 하나 20MB(`--max-input-mb`).
 - **외부 요청 격리**: 공개한 `claude`/`codex` 스페이스에 외부 요청이 들어오면 내 본래 폴더(`cwd`)가 아니라 전용 격리 폴더(`~/.axpace/work/<space>/<context>`) 안에서 로컬 MCP/소켓 없이 제한 모드(`claude --restricted --strict-mcp-config`, `codex --sandbox workspace-write --ignore-user-config`)로 실행됩니다. 에이전트가 `out/` 폴더에 둔 파일이 결과(Artifact)로 돌아갑니다. 내가 `axpace send artist ...`로 부를 때는 평소처럼 내 스페이스 폴더에서 실행됩니다.
+  - **OS / 컨테이너 격리 (선택)**: `axpace space publish`에 `--isolation`을 붙여 외부 요청을 더 강하게 격리할 수 있습니다(소유자 로컬 요청은 영향 없음).
+    - `process` (기본): 전용 작업 폴더 + CLI 제한 플래그 + `AXPACE_*` 환경 변수 제거.
+    - `sandbox`: macOS는 `sandbox-exec`(Seatbelt), Linux는 `bwrap`(bubblewrap)으로 작업 폴더와 임시 폴더 외 쓰기·사용자 파일 읽기를 차단합니다. 네트워크는 기본 `none`이며 `--container-network bridge`로 허용할 수 있습니다.
+    - `container`: Docker 또는 Podman(자동 감지, `--container-runtime`으로 지정)에서 `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=512m`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`, `--pids-limit 256`, `--memory 2g`, `--cpus 2`, `--network none`(기본)으로 실행하고 작업 폴더만 `/workspace`에 마운트합니다. 환경 변수는 `--container-env`로 명시한 이름만(`AXPACE_*` 제외) 전달되며, 컨테이너 안에서는 `claude`/`codex` 러너 이름을 직접 실행합니다. 예시 이미지는 [deploy/Dockerfile.sandbox](deploy/Dockerfile.sandbox)를 참고하세요.
+
+```sh
+# OS 샌드박스 (macOS sandbox-exec / Linux bwrap)
+axpace space publish artist --isolation sandbox --container-network bridge
+
+# Docker / Podman 컨테이너 격리 (실제 LLM API 호출 시 bridge 및 API 키 환경 변수 전달 필요)
+docker build -f deploy/Dockerfile.sandbox -t axpace-sandbox:latest .
+axpace space publish artist --isolation container \
+  --container-image axpace-sandbox:latest \
+  --container-network bridge \
+  --container-memory 2g --container-cpus 2 \
+  --container-env ANTHROPIC_API_KEY
+```
 
 **다른 사람의 스페이스를 쓰는 쪽**
 
