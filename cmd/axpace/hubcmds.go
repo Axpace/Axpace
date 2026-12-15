@@ -171,7 +171,7 @@ func newServeCmd() *cobra.Command {
 				Reload:     func() (*config.Config, error) { return config.Load(e.home) },
 				Directory:  e.cfg.Directory,
 				Socket:     e.socket, AxpaceBin: exe, HubID: hubID,
-				MaxHops: e.cfg.MaxHops, Spaces: e.cfg.Spaces,
+				MaxHops: e.cfg.MaxHops, Connectors: e.cfg.Connectors, Spaces: e.cfg.Spaces,
 				DB: db, Logger: logger,
 				Key: priv, Public: e.cfg.Public,
 				Credentials: auth.DefaultStore(e.home),

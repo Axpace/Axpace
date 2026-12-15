@@ -4,9 +4,11 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -60,6 +62,27 @@ const (
 	FilesDir = "files"
 )
 
+// Connector transports.
+const (
+	ConnectorStdio = "stdio"
+	ConnectorHTTP  = "http"
+	ConnectorSSE   = "sse"
+)
+
+// Connector is a reusable MCP server definition that Spaces can selectively attach.
+type Connector struct {
+	Name        string            `yaml:"name"`
+	Transport   string            `yaml:"transport"` // stdio, http, or sse
+	Description string            `yaml:"description,omitempty"`
+	Command     string            `yaml:"command,omitempty"`
+	Args        []string          `yaml:"args,omitempty"`
+	Env         map[string]string `yaml:"env,omitempty"`
+	URL         string            `yaml:"url,omitempty"`
+	Headers     map[string]string `yaml:"headers,omitempty"`
+	// HasToken indicates a Bearer token is stored in the OS keychain (auth.ConnectorSpace / Name).
+	HasToken bool `yaml:"hasToken,omitempty"`
+}
+
 // Space is one dedicated workspace registered on this hub.
 // Each request sent to a Space runs an Agent session inside it (using Runner).
 type Space struct {
@@ -74,6 +97,11 @@ type Space struct {
 	Bin string `yaml:"bin,omitempty"`
 	// URL of a remote-a2a space (step 5).
 	URL string `yaml:"url,omitempty"`
+	// Connectors lists the connector names (from Config.Connectors) attached to this Space.
+	// When non-empty or when StrictConnectors is true, CLI runners isolate MCP config so ONLY
+	// `axpace` and these connectors are loaded.
+	Connectors       []string `yaml:"connectors,omitempty"`
+	StrictConnectors bool     `yaml:"strictConnectors,omitempty"`
 	// Publish makes the space available to other people through the public entrance. Nil: private.
 	Publish *Publish `yaml:"publish,omitempty"`
 }
@@ -205,7 +233,9 @@ type Config struct {
 	Public Public `yaml:"public,omitempty"`
 	// Directory is the central directory of hubs (design §7.5).
 	Directory Directory `yaml:"directory,omitempty"`
-	Spaces    []Space   `yaml:"spaces"`
+	// Connectors are reusable MCP server definitions selectively attached to Spaces.
+	Connectors []Connector `yaml:"connectors,omitempty"`
+	Spaces     []Space     `yaml:"spaces"`
 }
 
 // Directory configures the central directory: a phone book of hubs and their published spaces.
@@ -316,6 +346,73 @@ func (c *Config) Remove(name string) bool {
 		}
 	}
 	return false
+}
+
+// FindConnector returns the connector with the given name, or nil.
+func (c *Config) FindConnector(name string) *Connector {
+	for i := range c.Connectors {
+		if c.Connectors[i].Name == name {
+			return &c.Connectors[i]
+		}
+	}
+	return nil
+}
+
+// RemoveConnector deletes a connector by name and reports whether it existed.
+func (c *Config) RemoveConnector(name string) bool {
+	for i := range c.Connectors {
+		if c.Connectors[i].Name == name {
+			c.Connectors = append(c.Connectors[:i], c.Connectors[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// SpacesUsingConnector lists space names that currently attach the named connector.
+func (c *Config) SpacesUsingConnector(name string) []string {
+	var out []string
+	for _, s := range c.Spaces {
+		for _, cn := range s.Connectors {
+			if cn == name {
+				out = append(out, s.Name)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// ValidateConnectorName checks that name is valid for a connector and not reserved.
+func ValidateConnectorName(name string) error {
+	if !nameRe.MatchString(name) {
+		return fmt.Errorf("커넥터 이름 %q: 소문자, 숫자, '-'만 쓸 수 있습니다 (최대 63자)", name)
+	}
+	if name == "axpace" {
+		return errors.New("커넥터 이름 \"axpace\"는 예약되어 있습니다")
+	}
+	return nil
+}
+
+// ValidateConnector checks a connector definition.
+func ValidateConnector(c Connector) error {
+	if err := ValidateConnectorName(c.Name); err != nil {
+		return err
+	}
+	switch c.Transport {
+	case ConnectorStdio:
+		if strings.TrimSpace(c.Command) == "" {
+			return fmt.Errorf("stdio 커넥터 %q에는 --command가 필요합니다", c.Name)
+		}
+	case ConnectorHTTP, ConnectorSSE:
+		u, err := url.Parse(strings.TrimSpace(c.URL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("%s 커넥터 %q에는 올바른 http(s) --url이 필요합니다", c.Transport, c.Name)
+		}
+	default:
+		return fmt.Errorf("알 수 없는 커넥터 전송 방식 %q (지원: stdio, http, sse)", c.Transport)
+	}
+	return nil
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)

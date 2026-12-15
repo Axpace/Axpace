@@ -202,7 +202,7 @@ fi
 }
 
 func TestBuildClaudeMCPConfig(t *testing.T) {
-	raw, err := buildClaudeMCPConfig("/bin/axpace", "/tmp/a.sock", "review", "ctx-1")
+	raw, err := BuildClaudeMCPConfig("/bin/axpace", "/tmp/a.sock", "review", "ctx-1", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

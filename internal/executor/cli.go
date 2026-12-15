@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -25,15 +27,17 @@ import (
 // for each incoming request, persisting CLI session IDs so follow-up turns resume the same
 // Agent session cleanly. No external ACP adapter or PTY is needed.
 type CLI struct {
-	space     config.Space
-	bin       string
-	socket    string
-	axpaceBin string
-	sessions  SessionStore
-	workSpace *WorkSpace
-	filesDir  string
-	turn      func(context.Context, *a2asrv.ExecutorContext) func()
-	log       *slog.Logger
+	space          config.Space
+	bin            string
+	socket         string
+	axpaceBin      string
+	sessions       SessionStore
+	connectors     []config.Connector
+	connectorToken func(string) string
+	workSpace      *WorkSpace
+	filesDir       string
+	turn           func(context.Context, *a2asrv.ExecutorContext) func()
+	log            *slog.Logger
 
 	mu       sync.Mutex
 	cancels  map[a2a.TaskID]context.CancelFunc
@@ -63,18 +67,20 @@ func NewCLI(space config.Space, d Deps) (*CLI, error) {
 		log = slog.Default()
 	}
 	return &CLI{
-		space:     space,
-		bin:       bin,
-		socket:    d.Socket,
-		axpaceBin: d.AxpaceBin,
-		sessions:  d.Sessions,
-		workSpace: d.WorkSpace,
-		filesDir:  d.FilesDir,
-		turn:      d.Turn,
-		log:       log,
-		cancels:   map[a2a.TaskID]context.CancelFunc{},
-		ctxLocks:  map[string]*sync.Mutex{},
-		stopCh:    make(chan struct{}),
+		space:          space,
+		bin:            bin,
+		socket:         d.Socket,
+		axpaceBin:      d.AxpaceBin,
+		sessions:       d.Sessions,
+		connectors:     append([]config.Connector(nil), d.Connectors...),
+		connectorToken: d.ConnectorToken,
+		workSpace:      d.WorkSpace,
+		filesDir:       d.FilesDir,
+		turn:           d.Turn,
+		log:            log,
+		cancels:        map[a2a.TaskID]context.CancelFunc{},
+		ctxLocks:       map[string]*sync.Mutex{},
+		stopCh:         make(chan struct{}),
 	}, nil
 }
 
@@ -236,10 +242,25 @@ func (c *CLI) runClaude(ctx context.Context, ec *a2asrv.ExecutorContext, workDir
 		// Isolate external peer requests: no shell/network tools, no MCP servers, confined to workDir.
 		args = append(args, "--restricted", "--strict-mcp-config", "--permission-mode", "acceptEdits", "--permission-prompts", "none")
 	} else {
-		if c.axpaceBin != "" && c.socket != "" {
-			cfgJSON, merr := buildClaudeMCPConfig(c.axpaceBin, c.socket, c.space.Name, ec.ContextID)
+		strict := len(c.connectors) > 0 || c.space.StrictConnectors
+		if (c.axpaceBin != "" && c.socket != "") || len(c.connectors) > 0 || strict {
+			cfgJSON, merr := BuildClaudeMCPConfig(c.axpaceBin, c.socket, c.space.Name, ec.ContextID, c.connectors, c.connectorToken)
 			if merr == nil {
-				args = append(args, "--mcp-config", cfgJSON, "--allowedTools", "mcp__axpace__*")
+				args = append(args, "--mcp-config", cfgJSON)
+				if strict {
+					// Load ONLY axpace + this space's selected connectors, ignoring global ~/.claude.json MCP servers.
+					args = append(args, "--strict-mcp-config")
+				}
+				var allowed []string
+				if c.axpaceBin != "" && c.socket != "" {
+					allowed = append(allowed, "mcp__axpace__*")
+				}
+				for _, conn := range c.connectors {
+					allowed = append(allowed, "mcp__"+conn.Name+"__*")
+				}
+				if len(allowed) > 0 {
+					args = append(args, "--allowedTools", strings.Join(allowed, ","))
+				}
 			}
 		}
 	}
@@ -285,6 +306,8 @@ func (c *CLI) runCodex(ctx context.Context, ec *a2asrv.ExecutorContext, workDir 
 		}
 		if remote {
 			args = append(args, "--ignore-user-config")
+		} else {
+			args = append(args, BuildCodexMCPArgs(c.axpaceBin, c.socket, c.space.Name, ec.ContextID, c.connectors, c.connectorToken, c.space.StrictConnectors)...)
 		}
 		args = append(args, "-")
 	} else {
@@ -294,6 +317,8 @@ func (c *CLI) runCodex(ctx context.Context, ec *a2asrv.ExecutorContext, workDir 
 		}
 		if remote {
 			args = append(args, "--ignore-user-config")
+		} else {
+			args = append(args, BuildCodexMCPArgs(c.axpaceBin, c.socket, c.space.Name, ec.ContextID, c.connectors, c.connectorToken, c.space.StrictConnectors)...)
 		}
 		args = append(args, sessionID, "-")
 	}
@@ -392,25 +417,138 @@ func (c *CLI) lockContext(contextID string) func() {
 	return mu.Unlock
 }
 
-// buildClaudeMCPConfig produces the JSON string passed to `claude --mcp-config` so an agent
-// session inside a space can call other spaces via the Axpace MCP server.
-func buildClaudeMCPConfig(bin, socket, space, contextID string) (string, error) {
-	cfg := map[string]any{
-		"mcpServers": map[string]any{
-			"axpace": map[string]any{
-				"command": bin,
-				"args":    []string{"mcp", "--as", space},
-				"env": map[string]string{
-					EnvSocket:  socket,
-					EnvSpace:   space,
-					EnvAgent:   space,
-					EnvContext: contextID,
-				},
-			},
-		},
+// BuildClaudeMCPConfig produces the JSON string passed to `claude --mcp-config` (and printed by
+// `axpace space connectors <space> --mcp-json`) containing Axpace's own MCP server plus ONLY the
+// connectors selected for that space.
+func BuildClaudeMCPConfig(bin, socket, space, contextID string, connectors []config.Connector, tokenFn func(string) string) (string, error) {
+	servers := map[string]any{}
+	if bin != "" && socket != "" {
+		env := map[string]string{
+			EnvSocket: socket,
+			EnvSpace:  space,
+			EnvAgent:  space,
+		}
+		if contextID != "" {
+			env[EnvContext] = contextID
+		}
+		servers["axpace"] = map[string]any{
+			"command": bin,
+			"args":    []string{"mcp", "--as", space},
+			"env":     env,
+		}
 	}
+	for _, conn := range connectors {
+		servers[conn.Name] = claudeConnectorEntry(conn, tokenFn)
+	}
+	cfg := map[string]any{"mcpServers": servers}
 	b, err := json.Marshal(cfg)
 	return string(b), err
+}
+
+func claudeConnectorEntry(conn config.Connector, tokenFn func(string) string) map[string]any {
+	switch conn.Transport {
+	case config.ConnectorHTTP, config.ConnectorSSE:
+		entry := map[string]any{
+			"type": conn.Transport,
+			"url":  conn.URL,
+		}
+		headers := mergedConnectorHeaders(conn, tokenFn)
+		if len(headers) > 0 {
+			entry["headers"] = headers
+		}
+		return entry
+	default: // stdio
+		entry := map[string]any{
+			"command": conn.Command,
+		}
+		if len(conn.Args) > 0 {
+			entry["args"] = conn.Args
+		}
+		if len(conn.Env) > 0 {
+			entry["env"] = conn.Env
+		}
+		return entry
+	}
+}
+
+// BuildCodexMCPArgs builds Codex CLI flags (`--ignore-user-config` + `-c mcp_servers.<name>...`)
+// so a Codex space loads ONLY the connectors selected for it (plus `axpace`).
+func BuildCodexMCPArgs(bin, socket, space, contextID string, connectors []config.Connector, tokenFn func(string) string, strict bool) []string {
+	var args []string
+	isolate := len(connectors) > 0 || strict
+	if isolate {
+		// Ignore global ~/.codex/config.toml MCP servers while keeping user auth intact.
+		args = append(args, "--ignore-user-config")
+	}
+	if bin != "" && socket != "" && isolate {
+		env := map[string]string{
+			EnvSocket: socket,
+			EnvSpace:  space,
+			EnvAgent:  space,
+		}
+		if contextID != "" {
+			env[EnvContext] = contextID
+		}
+		args = append(args, codexStdioArgs("axpace", bin, []string{"mcp", "--as", space}, env)...)
+	}
+	for _, conn := range connectors {
+		switch conn.Transport {
+		case config.ConnectorHTTP, config.ConnectorSSE:
+			prefix := "mcp_servers." + conn.Name + "."
+			args = append(args, "-c", prefix+"url="+strconv.Quote(conn.URL))
+			if headers := mergedConnectorHeaders(conn, tokenFn); len(headers) > 0 {
+				args = append(args, "-c", prefix+"http_headers="+tomlInlineTable(headers))
+			}
+		default: // stdio
+			args = append(args, codexStdioArgs(conn.Name, conn.Command, conn.Args, conn.Env)...)
+		}
+	}
+	return args
+}
+
+func codexStdioArgs(name, command string, cmdArgs []string, env map[string]string) []string {
+	prefix := "mcp_servers." + name + "."
+	out := []string{"-c", prefix + "command=" + strconv.Quote(command)}
+	if len(cmdArgs) > 0 {
+		quoted := make([]string, len(cmdArgs))
+		for i, a := range cmdArgs {
+			quoted[i] = strconv.Quote(a)
+		}
+		out = append(out, "-c", prefix+"args=["+strings.Join(quoted, ", ")+"]")
+	}
+	if len(env) > 0 {
+		out = append(out, "-c", prefix+"env="+tomlInlineTable(env))
+	}
+	return out
+}
+
+func mergedConnectorHeaders(conn config.Connector, tokenFn func(string) string) map[string]string {
+	if len(conn.Headers) == 0 && !conn.HasToken {
+		return nil
+	}
+	out := make(map[string]string, len(conn.Headers)+1)
+	for k, v := range conn.Headers {
+		out[k] = v
+	}
+	if conn.HasToken && tokenFn != nil {
+		if tok := tokenFn(conn.Name); tok != "" {
+			out["Authorization"] = "Bearer " + tok
+		}
+	}
+	return out
+}
+
+func tomlInlineTable(m map[string]string) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, strconv.Quote(k)+" = "+strconv.Quote(m[k]))
+	}
+	return "{ " + strings.Join(parts, ", ") + " }"
 }
 
 type claudeOutput struct {

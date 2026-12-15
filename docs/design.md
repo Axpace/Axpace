@@ -273,8 +273,11 @@ axpace autostart install | uninstall | status # 로그인 시 허브 자동 시�
 axpace token                                  # TCP 입구용 토큰
 axpace whoami                                 # 허브 ID, 공개 URL, 공유 링크
 
-# 내 스페이스
-axpace space add <name> [--runner claude|codex|mailbox|remote-a2a|remote-bridge|human|echo] [--cwd DIR] [--url URL] [--model MODEL] [--bin PATH] [--description "..."]
+# 내 스페이스 & 스페이스별 커넥터
+axpace connector add <name> [--command CMD --arg ...] [--url URL --transport http|sse --token ...]   # 재사용 MCP 커넥터 등록
+axpace connector list | show <name> | rm <name> [--force]
+axpace space add <name> [--runner claude|codex|mailbox|remote-a2a|remote-bridge|human|echo] [--cwd DIR] [--url URL] [--connector NAME]... [--strict-connectors] [--model MODEL] [--bin PATH] [--description "..."]
+axpace space connect <name> <connector>... | disconnect <name> <connector>... | connectors <name> [--strict=true|false] [--mcp-json]
 axpace space login <name> [--scheme ...] [--api-key ...] [--token ...] [--client-id ...]   # remote-a2a 인증 (OS 키체인)
 axpace space logout <name> | auth <name>                                                   # 원격 인증 삭제·확인
 axpace space bridge <name> [--rotate] [--json]                                             # remote-bridge MCP 커넥터 URL·토큰

@@ -69,7 +69,10 @@ If the user publishes their own Space (`axpace space publish`), requests from ot
 ## Other commands
 
 ```
-axpace space list                 # registered Spaces (runner, folder/URL, status)
+axpace space list                 # registered Spaces (runner, connectors, folder/URL, status)
+axpace connector list             # registered MCP connectors (stdio/http/sse)
+axpace space connect <space> <c>  # attach specific MCP connectors to a Space (strictly isolated)
+axpace space connectors <space>   # inspect attached connectors (or --mcp-json / --strict=true)
 axpace space login <space>        # authenticate a remote-a2a space (OAuth/API key -> OS keychain)
 axpace space bridge <space>       # show/rotate MCP connector URL & token for a remote-bridge space
 axpace inbox                      # everything waiting for the user: approvals, confirmations, questions, human/mailbox work

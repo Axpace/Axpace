@@ -56,10 +56,11 @@ type Options struct {
 	// Socket is the Unix socket path the hub serves on (used by agents calling other spaces).
 	Socket string
 	// AxpaceBin is the path to the axpace binary used to inject MCP into native CLI runners.
-	AxpaceBin string
-	HubID     string
-	MaxHops   int
-	Spaces    []config.Space
+	AxpaceBin  string
+	HubID      string
+	MaxHops    int
+	Connectors []config.Connector
+	Spaces     []config.Space
 	// DB stores tasks, CLI sessions, and catalog data. Required.
 	DB *store.DB
 	// OnShutdown is called when `axpace stop` asks the hub to stop. Nil disables the request.
@@ -103,8 +104,9 @@ type Hub struct {
 	log  *slog.Logger
 	mux  *http.ServeMux
 
-	smu    sync.RWMutex
-	spaces map[string]*space
+	smu        sync.RWMutex
+	spaces     map[string]*space
+	connectors map[string]config.Connector
 
 	mu    sync.Mutex
 	turns map[turnKey]turn // what each space's agent session is working on, per conversation
@@ -128,14 +130,15 @@ type Hub struct {
 }
 
 type space struct {
-	cfg     config.Space
-	card    *a2a.AgentCard
-	store   taskstore.Store
-	exec    a2asrv.AgentExecutor
-	mailbox *executor.Mailbox // non-nil for RunnerMailbox spaces
-	cardH   http.Handler      // the space's A2A card
-	restH   http.Handler      // the space's A2A endpoint, under /a/{name}/, for callers on the socket
-	rest    http.Handler      // the same endpoint without the socket's caller check
+	cfg           config.Space
+	resolvedConns []config.Connector
+	card          *a2a.AgentCard
+	store         taskstore.Store
+	exec          a2asrv.AgentExecutor
+	mailbox       *executor.Mailbox // non-nil for RunnerMailbox spaces
+	cardH         http.Handler      // the space's A2A card
+	restH         http.Handler      // the space's A2A endpoint, under /a/{name}/, for callers on the socket
+	rest          http.Handler      // the same endpoint without the socket's caller check
 	// pubExec and pubRest serve other people's requests to a published space behind the approval gate.
 	pubExec a2asrv.AgentExecutor
 	pubRest http.Handler
@@ -177,6 +180,7 @@ func New(opts Options) (*Hub, error) {
 		opts:       opts,
 		log:        opts.Logger,
 		spaces:     map[string]*space{},
+		connectors: map[string]config.Connector{},
 		mux:        http.NewServeMux(),
 		turns:      map[turnKey]turn{},
 		peers:      map[string]*space{},
@@ -188,12 +192,19 @@ func New(opts Options) (*Hub, error) {
 		bridges:    map[string]http.Handler{},
 	}
 	h.push = newPushBroker(h)
+	for _, cc := range opts.Connectors {
+		if err := config.ValidateConnector(cc); err != nil {
+			h.Close(context.Background())
+			return nil, fmt.Errorf("커넥터 %s: %w", cc.Name, err)
+		}
+		h.connectors[cc.Name] = cc
+	}
 	for _, sc := range opts.Spaces {
 		if _, dup := h.spaces[sc.Name]; dup {
 			h.Close(context.Background())
 			return nil, fmt.Errorf("스페이스 %s: 이름이 중복됩니다", sc.Name)
 		}
-		s, err := h.build(sc)
+		s, err := h.buildLocked(sc)
 		if err != nil {
 			h.Close(context.Background())
 			return nil, fmt.Errorf("스페이스 %s: %w", sc.Name, err)
@@ -217,9 +228,13 @@ func New(opts Options) (*Hub, error) {
 	return h, nil
 }
 
-// build creates a space's executor, card and handlers.
-func (h *Hub) build(sc config.Space) (*space, error) {
+// buildLocked creates a space's executor, card and handlers. Caller holds h.smu (or during New).
+func (h *Hub) buildLocked(sc config.Space) (*space, error) {
 	if err := config.ValidateName(sc.Name); err != nil {
+		return nil, err
+	}
+	resolvedConns, err := h.resolveSpaceConnectorsLocked(sc.Connectors)
+	if err != nil {
 		return nil, err
 	}
 	var ws *executor.WorkSpace
@@ -236,16 +251,18 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 	}
 	ts := h.opts.DB.Tasks(sc.Name)
 	deps := executor.Deps{
-		Caller:    h,
-		Socket:    h.opts.Socket,
-		AxpaceBin: h.opts.AxpaceBin,
-		Sessions:  h.opts.DB.Sessions(sc.Name),
-		Turn:      h.turnTracker(sc.Name),
-		FilesDir:  h.opts.FilesDir,
-		Links:     h.opts.DB,
-		Push:      h.push,
-		PollMin:   h.opts.PollMin,
-		PollMax:   h.opts.PollMax,
+		Caller:         h,
+		Socket:         h.opts.Socket,
+		AxpaceBin:      h.opts.AxpaceBin,
+		Sessions:       h.opts.DB.Sessions(sc.Name),
+		Turn:           h.turnTracker(sc.Name),
+		FilesDir:       h.opts.FilesDir,
+		Connectors:     resolvedConns,
+		ConnectorToken: h.connectorToken,
+		Links:          h.opts.DB,
+		Push:           h.push,
+		PollMin:        h.opts.PollMin,
+		PollMax:        h.opts.PollMax,
 		Persist: func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error {
 			err := h.opts.DB.SetTaskStatus(ctx, sc.Name, taskID, state, text, artifacts...)
 			if err == nil {
@@ -337,7 +354,7 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 	// The card is served at the space URL itself (what agentcard.Resolver fetches for a URL with a path)
 	// and at the usual well-known path under it.
 	cardHandler := a2asrv.NewAgentCardHandler(cardForListener(card, sc.Name))
-	s := &space{cfg: sc, card: card, store: ts, exec: exec, mailbox: mb, cardH: cardHandler, restH: h.authenticate(rest), rest: rest}
+	s := &space{cfg: sc, resolvedConns: resolvedConns, card: card, store: ts, exec: exec, mailbox: mb, cardH: cardHandler, restH: h.authenticate(rest), rest: rest}
 	if pubExec != nil {
 		s.pubExec, s.pubRest = pubExec, handler(pubExec, true)
 	}
@@ -384,10 +401,13 @@ type Changes struct {
 	Failed  map[string]string `json:"failed,omitempty"`
 }
 
-// SetSpaces makes the hub serve exactly these spaces without restarting: new ones start serving,
-// missing ones stop (their running tasks get a minute to finish), changed ones are rebuilt.
-// A space that fails to build is reported in Failed and left as it was.
+// SetSpaces updates spaces using the current connector catalog.
 func (h *Hub) SetSpaces(list []config.Space) Changes {
+	return h.SetConfig(list, nil, false)
+}
+
+// SetConfig atomically replaces connectors (when updateConnectors is true) and spaces without restarting.
+func (h *Hub) SetConfig(list []config.Space, connectors []config.Connector, updateConnectors bool) Changes {
 	ch := Changes{Added: []string{}, Removed: []string{}, Updated: []string{}}
 	want := map[string]config.Space{}
 	for _, sc := range list {
@@ -402,6 +422,15 @@ func (h *Hub) SetSpaces(list []config.Space) Changes {
 	}
 
 	h.smu.Lock()
+	if updateConnectors {
+		nextConns := make(map[string]config.Connector, len(connectors))
+		for _, cc := range connectors {
+			if err := config.ValidateConnector(cc); err == nil {
+				nextConns[cc.Name] = cc
+			}
+		}
+		h.connectors = nextConns
+	}
 	for name, s := range h.spaces {
 		if _, ok := want[name]; !ok {
 			delete(h.spaces, name)
@@ -411,10 +440,11 @@ func (h *Hub) SetSpaces(list []config.Space) Changes {
 	}
 	for _, sc := range list {
 		old, exists := h.spaces[sc.Name]
-		if exists && reflect.DeepEqual(old.cfg, sc) {
+		nextResolved, rerr := h.resolveSpaceConnectorsLocked(sc.Connectors)
+		if exists && rerr == nil && reflect.DeepEqual(old.cfg, sc) && reflect.DeepEqual(old.resolvedConns, nextResolved) {
 			continue
 		}
-		s, err := h.build(sc)
+		s, err := h.buildLocked(sc)
 		if err != nil {
 			fail(sc.Name, err)
 			continue
@@ -897,12 +927,14 @@ func (h *Hub) remoteA2ADialer(sc config.Space) (func(context.Context, string) (e
 
 // SpaceInfo is returned by GET /axpace/api/spaces.
 type SpaceInfo struct {
-	Name        string `json:"name"`
-	Runner      string `json:"runner"`
-	Cwd         string `json:"cwd,omitempty"`
-	RemoteURL   string `json:"remoteUrl,omitempty"`
-	Description string `json:"description"`
-	URL         string `json:"url"`
+	Name             string   `json:"name"`
+	Runner           string   `json:"runner"`
+	Cwd              string   `json:"cwd,omitempty"`
+	RemoteURL        string   `json:"remoteUrl,omitempty"`
+	Description      string   `json:"description"`
+	Connectors       []string `json:"connectors,omitempty"`
+	StrictConnectors bool     `json:"strictConnectors,omitempty"`
+	URL              string   `json:"url"`
 	// PublicURL is set for a published space: the address other people use.
 	PublicURL string `json:"publicUrl,omitempty"`
 }
@@ -953,7 +985,11 @@ func (h *Hub) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			continue
 		}
-		info := SpaceInfo{Name: n, Runner: s.cfg.Runner, Cwd: s.cfg.Cwd, RemoteURL: s.cfg.URL, Description: s.card.Description, URL: h.SpaceURL(n)}
+		info := SpaceInfo{
+			Name: n, Runner: s.cfg.Runner, Cwd: s.cfg.Cwd, RemoteURL: s.cfg.URL,
+			Description: s.card.Description, Connectors: s.cfg.Connectors,
+			StrictConnectors: s.cfg.StrictConnectors, URL: h.SpaceURL(n),
+		}
 		if s.pubCard != nil {
 			info.PublicURL = s.pubCard.SupportedInterfaces[0].URL
 		}
@@ -982,9 +1018,40 @@ func (h *Hub) handleReload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	ch := h.SetSpaces(c.Spaces)
+	ch := h.SetConfig(c.Spaces, c.Connectors, true)
 	h.SetDirectory(c.Directory)
 	writeJSON(w, http.StatusOK, ch)
+}
+
+func (h *Hub) resolveSpaceConnectorsLocked(names []string) ([]config.Connector, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	out := make([]config.Connector, 0, len(names))
+	seen := map[string]bool{}
+	for _, n := range names {
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		cc, ok := h.connectors[n]
+		if !ok {
+			return nil, fmt.Errorf("등록되지 않은 커넥터입니다: %s (먼저 `axpace connector add %s ...`로 등록하세요)", n, n)
+		}
+		out = append(out, cc)
+	}
+	return out, nil
+}
+
+func (h *Hub) connectorToken(name string) string {
+	if h.opts.Credentials == nil {
+		return ""
+	}
+	c, err := h.opts.Credentials.Get(auth.ConnectorSpace, name)
+	if err != nil {
+		return ""
+	}
+	return c.Value()
 }
 
 func (h *Hub) handleTasks(w http.ResponseWriter, r *http.Request) {

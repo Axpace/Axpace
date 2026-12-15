@@ -29,6 +29,9 @@ const DefaultScheme = "default"
 // BridgeScheme is the internal scheme name for a remote-bridge space's MCP connector token.
 const BridgeScheme = "_bridge"
 
+// ConnectorSpace is the reserved namespace in auth.Store for MCP connector Bearer tokens.
+const ConnectorSpace = "_connector"
+
 // Credential stores one authentication credential for a space and security scheme.
 type Credential struct {
 	Scheme       string    `json:"scheme"`

@@ -31,6 +31,9 @@ func newSpaceCmd() *cobra.Command {
 		newSpaceLogoutCmd(),
 		newSpaceAuthCmd(),
 		newSpaceBridgeCmd(),
+		newSpaceConnectCmd(),
+		newSpaceDisconnectCmd(),
+		newSpaceConnectorsCmd(),
 	)
 	return cmd
 }
@@ -94,6 +97,11 @@ func newSpaceAddCmd() *cobra.Command {
 			if e.cfg.Find(s.Name) != nil {
 				return fmt.Errorf("이미 있는 스페이스입니다: %s", s.Name)
 			}
+			for _, cn := range s.Connectors {
+				if e.cfg.FindConnector(cn) == nil {
+					return fmt.Errorf("등록되지 않은 커넥터입니다: %s (먼저 `axpace connector add %s ...`로 등록하세요)", cn, cn)
+				}
+			}
 			e.cfg.Spaces = append(e.cfg.Spaces, s)
 			if err := config.Save(e.home, e.cfg); err != nil {
 				return err
@@ -144,6 +152,8 @@ func newSpaceAddCmd() *cobra.Command {
 	f.StringVar(&s.URL, "url", "", "remote-a2a 스페이스의 원격 A2A 엔드포인트/카드 URL")
 	f.StringVar(&s.Model, "model", "", "러너에 넘길 모델 이름 (선택)")
 	f.StringVar(&s.Bin, "bin", "", "러너 실행 파일 경로 (기본: PATH의 claude/codex)")
+	f.StringArrayVar(&s.Connectors, "connector", nil, "이 스페이스에만 연결할 MCP 커넥터 이름 (여러 번 지정 가능, 지정 시 전역 MCP 무시)")
+	f.BoolVar(&s.StrictConnectors, "strict-connectors", false, "커넥터가 없어도 전역 MCP 설정을 무시하고 axpace만 연결")
 	f.StringVar(&s.Description, "description", "", "스페이스 용도 설명 (다른 에이전트가 보고 고름)")
 	return cmd
 }
@@ -167,7 +177,7 @@ func newSpaceListCmd() *cobra.Command {
 				isLive[r.Name] = true
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "이름\t러너\t상태\t폴더/주소\t설명")
+			fmt.Fprintln(w, "이름\t러너\t상태\t커넥터\t폴더/주소\t설명")
 			for _, s := range e.cfg.Spaces {
 				state := "중지됨"
 				if isLive[s.Name] {
@@ -186,7 +196,13 @@ func newSpaceListCmd() *cobra.Command {
 				if loc == "" && s.URL != "" {
 					loc = s.URL
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Name, runner, state, orDash(loc), s.Description)
+				conns := "-"
+				if len(s.Connectors) > 0 {
+					conns = strings.Join(s.Connectors, ",")
+				} else if s.StrictConnectors {
+					conns = "(strict: axpace만)"
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, runner, state, conns, orDash(loc), s.Description)
 			}
 			return w.Flush()
 		},

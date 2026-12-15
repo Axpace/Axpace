@@ -57,6 +57,24 @@ axpace work done <task-id> "처리 완료했습니다"
 - **스킬로 자동화**: [skills/axpace/SKILL.md](skills/axpace/SKILL.md)를 Claude Code(`~/.claude/skills/axpace/`)나 Codex 스킬 폴더에 넣어두면 에이전트가 스스로 `axpace space list` / `axpace send` / `axpace work`를 호출합니다.
 - 작업 기록과 CLI 세션 ID는 `~/.axpace/axpace.db`(SQLite)에 남아서 **허브를 재시작해도 복구**됩니다: 대기 중인 메일함 일감, `input-required` 질문, 만료 전인 외부 승인 대기 요청, 진행 중인 피어 요청 폴링, 대화별 CLI 세션 ID(`cli_sessions`)가 모두 유지됩니다.
 
+### 스페이스별 MCP 커넥터 선택 연결
+
+작업 공간마다 필요한 MCP 커넥터만 골라 연결할 수 있습니다. 커넥터가 지정된 `claude`/`codex` 스페이스는 전역 MCP 설정(`~/.claude.json`, `~/.codex/config.toml`)을 무시하고 `axpace`와 선택한 커넥터만 엄격하게 로드합니다(`--strict-mcp-config` / `--ignore-user-config`).
+
+```sh
+# 1) 재사용 가능한 MCP 커넥터 등록 (stdio 또는 http/sse, --token은 OS 키체인 저장)
+axpace connector add github --command npx --arg -y --arg @modelcontextprotocol/server-github --description "GitHub PR"
+axpace connector add linear --url https://mcp.linear.app/mcp --token lin_api_... --description "Linear 이슈"
+axpace connector add figma  --url https://mcp.figma.com/mcp --description "Figma 디자인"
+
+# 2) 스페이스별로 원하는 커넥터만 연결 (생성 시 --connector 또는 나중에 space connect)
+axpace space connect review github linear         # review 스페이스는 github + linear만 연결
+axpace space connect design figma                 # design 스페이스는 figma만 연결
+axpace space disconnect review linear             # 특정 커넥터 해제
+axpace space connectors review --strict=true      # 커넥터 0개여도 전역 MCP 차단 (axpace만)
+axpace space connectors review --mcp-json         # 수동/mailbox 세션용 MCP 설정 JSON 출력
+```
+
 ### 원격 개인 스페이스 & 직접 응답 (5단계)
 
 1. **`remote-a2a` (원격 개인 A2A 에이전트 + OS 키체인 로그인)**

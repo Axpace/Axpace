@@ -61,6 +61,10 @@ type Deps struct {
 	Persist func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error
 	// OutFiles collects result files from a published space's out/ folder when a recovered remote task completes.
 	OutFiles func(contextID string) []*a2a.Artifact
+	// Connectors are the resolved MCP server connectors attached exclusively to this space (owner calls).
+	Connectors []config.Connector
+	// ConnectorToken retrieves an optional Bearer token from OS keychain for a connector with HasToken=true.
+	ConnectorToken func(name string) string
 	// RemoteA2A dependencies (step 5: RunnerRemoteA2A).
 	Links      Links
 	RemoteDial func(ctx context.Context, sub string) (RemoteClient, error)
