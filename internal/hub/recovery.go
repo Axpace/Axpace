@@ -240,6 +240,7 @@ func (h *Hub) runRecoveredApproval(s *space, task *a2a.Task, sender string) {
 		ctx := context.Background()
 		finalState := a2a.TaskStateFailed
 		finalText := "작업이 정상 종료되지 않았습니다"
+		var finalMeta map[string]any
 		var arts []*a2a.Artifact
 		g.run(ctx, ec, sender, func(ev a2a.Event, err error) bool {
 			if err != nil {
@@ -259,11 +260,14 @@ func (h *Hub) runRecoveredApproval(s *space, task *a2a.Task, sender string) {
 				if v.Status.State.Terminal() || v.Status.State == a2a.TaskStateInputRequired {
 					finalState = v.Status.State
 					finalText = executor.TextOf(v.Status.Message)
+					if v.Status.Message != nil && len(v.Status.Message.Metadata) > 0 {
+						finalMeta = v.Status.Message.Metadata
+					}
 				}
 			}
 			return true
 		})
-		if err := h.opts.DB.SetTaskStatus(ctx, s.cfg.Name, task.ID, finalState, finalText, arts...); err == nil {
+		if err := h.opts.DB.SetTaskStatusWithMeta(ctx, s.cfg.Name, task.ID, finalState, finalText, finalMeta, arts...); err == nil {
 			h.notifyRecoveredPush(ctx, s.cfg.Name, task.ID)
 		}
 	}()
