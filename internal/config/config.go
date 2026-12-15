@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -94,6 +95,155 @@ type Publish struct {
 	Approval Approval `yaml:"approval"`
 	// Price is the credit price per request. Credits are not charged yet (always 0).
 	Price int `yaml:"price,omitempty"`
+	// Isolation configures OS or container isolation for external requests to published CLI spaces.
+	Isolation *Isolation `yaml:"isolation,omitempty"`
+}
+
+// Isolation modes for external requests to published CLI spaces (claude/codex).
+const (
+	IsolationProcess   = "process"
+	IsolationSandbox   = "sandbox"
+	IsolationContainer = "container"
+)
+
+// Default isolation settings.
+const (
+	DefaultIsolationNetwork   = "none"
+	DefaultIsolationMemory    = "2g"
+	DefaultIsolationCPUs      = "2"
+	DefaultIsolationPIDsLimit = 256
+)
+
+// Isolation controls how external requests to a published CLI space are sandboxed.
+type Isolation struct {
+	// Mode is process (default, CLI/folder restriction), sandbox (macOS sandbox-exec / Linux bwrap),
+	// or container (Docker/Podman).
+	Mode string `yaml:"mode,omitempty"`
+	// Runtime selects the container engine when Mode is container: "" (auto: docker then podman), docker, or podman.
+	Runtime string `yaml:"runtime,omitempty"`
+	// Image is the container image used when Mode is container.
+	Image string `yaml:"image,omitempty"`
+	// Network controls network access in sandbox and container modes: none (default) or bridge.
+	Network string `yaml:"network,omitempty"`
+	// Memory caps container memory (e.g. 2g). Default 2g.
+	Memory string `yaml:"memory,omitempty"`
+	// CPUs caps container CPU quota (e.g. 2). Default 2.
+	CPUs string `yaml:"cpus,omitempty"`
+	// PIDsLimit caps processes inside the container. Default 256.
+	PIDsLimit int `yaml:"pidsLimit,omitempty"`
+	// ReadOnly mounts the container root filesystem read-only (default true).
+	ReadOnly *bool `yaml:"readOnly,omitempty"`
+	// PassEnv lists host environment variable names explicitly forwarded into the container.
+	PassEnv []string `yaml:"passEnv,omitempty"`
+}
+
+// EffectiveMode returns the active isolation mode, defaulting to process.
+func (iso *Isolation) EffectiveMode() string {
+	if iso == nil || iso.Mode == "" {
+		return IsolationProcess
+	}
+	return iso.Mode
+}
+
+// IsReadOnly reports whether the container root filesystem is mounted read-only.
+func (iso Isolation) IsReadOnly() bool {
+	if iso.ReadOnly == nil {
+		return true
+	}
+	return *iso.ReadOnly
+}
+
+// Clone returns a deep copy of iso (or nil if iso is nil).
+func (iso *Isolation) Clone() *Isolation {
+	if iso == nil {
+		return nil
+	}
+	cp := *iso
+	if iso.ReadOnly != nil {
+		v := *iso.ReadOnly
+		cp.ReadOnly = &v
+	}
+	if iso.PassEnv != nil {
+		cp.PassEnv = append([]string(nil), iso.PassEnv...)
+	}
+	return &cp
+}
+
+// WithDefaults fills unset isolation fields with safe defaults.
+func (iso Isolation) WithDefaults() Isolation {
+	if iso.Mode == "" {
+		iso.Mode = IsolationProcess
+	}
+	if iso.Network == "" {
+		iso.Network = DefaultIsolationNetwork
+	}
+	if iso.Memory == "" {
+		iso.Memory = DefaultIsolationMemory
+	}
+	if iso.CPUs == "" {
+		iso.CPUs = DefaultIsolationCPUs
+	}
+	if iso.PIDsLimit <= 0 {
+		iso.PIDsLimit = DefaultIsolationPIDsLimit
+	}
+	if iso.ReadOnly == nil {
+		ro := true
+		iso.ReadOnly = &ro
+	}
+	return iso
+}
+
+var envNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// ValidateIsolation checks an optional Isolation configuration.
+func ValidateIsolation(iso *Isolation) error {
+	if iso == nil {
+		return nil
+	}
+	switch iso.Mode {
+	case "", IsolationProcess, IsolationSandbox, IsolationContainer:
+	default:
+		return fmt.Errorf("격리 모드 %q: process, sandbox, container 중 하나여야 합니다", iso.Mode)
+	}
+	switch iso.Network {
+	case "", "none", "bridge":
+	default:
+		return fmt.Errorf("격리 네트워크 %q: none 또는 bridge여야 합니다", iso.Network)
+	}
+	switch iso.Runtime {
+	case "", "docker", "podman":
+	default:
+		return fmt.Errorf("컨테이너 런타임 %q: docker 또는 podman이어야 합니다", iso.Runtime)
+	}
+	if iso.PIDsLimit < 0 {
+		return fmt.Errorf("컨테이너 PID 한도 %d: 0 이상이어야 합니다", iso.PIDsLimit)
+	}
+	for _, field := range []struct {
+		label, val string
+	}{
+		{"컨테이너 메모리", iso.Memory},
+		{"컨테이너 CPU", iso.CPUs},
+		{"컨테이너 이미지", iso.Image},
+	} {
+		if field.val == "" {
+			continue
+		}
+		if strings.HasPrefix(field.val, "-") || strings.ContainsAny(field.val, " \t\r\n") {
+			return fmt.Errorf("%s 값 %q가 올바르지 않습니다", field.label, field.val)
+		}
+	}
+	for _, name := range iso.PassEnv {
+		if !envNameRe.MatchString(name) {
+			return fmt.Errorf("전달 환경 변수 이름 %q가 올바르지 않습니다", name)
+		}
+		if strings.HasPrefix(name, "AXPACE_") {
+			return fmt.Errorf("Axpace 내부 환경 변수 %q는 컨테이너로 전달할 수 없습니다", name)
+		}
+	}
+	if iso.Mode == IsolationContainer && strings.TrimSpace(iso.Image) == "" {
+		return errors.New("컨테이너 격리 모드(container)에는 이미지(--container-image)가 필요합니다")
+	}
+	return nil
 }
 
 // Approval actions.

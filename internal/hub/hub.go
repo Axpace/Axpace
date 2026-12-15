@@ -289,6 +289,7 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 				AxpaceBin: "",
 				Sessions:  h.opts.DB.Sessions(sc.Name + "#public"),
 				WorkSpace: ws,
+				Isolation: sc.Publish.Isolation.Clone(),
 				FilesDir:  h.opts.FilesDir,
 				Logger:    h.log.With("space", sc.Name, "for", "public"),
 			}

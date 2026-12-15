@@ -55,6 +55,8 @@ type Deps struct {
 	Turn func(ctx context.Context, ec *a2asrv.ExecutorContext) (end func())
 	// WorkSpace isolates published spaces' remote requests under Root/<conversation>/out.
 	WorkSpace *WorkSpace
+	// Isolation configures OS or container isolation for external requests (published CLI spaces only).
+	Isolation *config.Isolation
 	// FilesDir stores files attached to incoming local requests.
 	FilesDir string
 	// Persist updates a task recovered after a hub restart directly in SQLite.

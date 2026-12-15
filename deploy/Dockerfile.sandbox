@@ -1,0 +1,35 @@
+# Example hardened sandbox image for running external Axpace requests to
+# published `claude` or `codex` spaces (`--isolation container`).
+#
+# Build:
+#   docker build -f deploy/Dockerfile.sandbox -t axpace-sandbox:latest .
+#
+# Run via Axpace (note: real Claude/Codex CLIs require outbound HTTPS access
+# via `--container-network bridge` and an explicit API key via `--container-env`):
+#   axpace space publish artist \
+#     --isolation container \
+#     --container-image axpace-sandbox:latest \
+#     --container-network bridge \
+#     --container-env ANTHROPIC_API_KEY
+FROM node:22-slim
+
+ARG INSTALL_CLAUDE=1
+ARG INSTALL_CODEX=0
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git \
+    && rm -rf /var/lib/apt/lists/* \
+    && if [ "$INSTALL_CLAUDE" = "1" ]; then npm install -g @anthropic-ai/claude-code; fi \
+    && if [ "$INSTALL_CODEX" = "1" ]; then npm install -g @openai/codex; fi \
+    && npm cache clean --force \
+    && mkdir -p /workspace /tmp/home \
+    && chown -R node:node /workspace /tmp/home
+
+# Root filesystem is mounted --read-only at runtime; keep writable state under /tmp or /workspace.
+ENV HOME=/tmp/home \
+    TMPDIR=/tmp \
+    NPM_CONFIG_UPDATE_NOTIFIER=false \
+    DISABLE_AUTOUPDATER=1
+
+USER node
+WORKDIR /workspace
