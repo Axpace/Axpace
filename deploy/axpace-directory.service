@@ -1,0 +1,28 @@
+[Unit]
+Description=Axpace Central Directory Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=axpace-directory
+Environment=AXPACE_DIRECTORY_URL=https://directory.axpace.dev
+Environment=AXPACE_DIRECTORY_LISTEN=127.0.0.1:7790
+Environment=AXPACE_DIRECTORY_DB=/var/lib/axpace-directory/directory.db
+Environment=AXPACE_DIRECTORY_SEARCH_RPM=120
+Environment=AXPACE_DIRECTORY_REGISTER_RPM=30
+ExecStart=/usr/local/bin/axpace directory serve
+Restart=on-failure
+RestartSec=3s
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target
