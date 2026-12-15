@@ -137,6 +137,22 @@ axpace relay status                           # 연결 상태 확인
 axpace relay off                              # 중계 해제
 ```
 
+### 크레딧 정산 & 평판
+
+공개 스페이스에 `--price`로 크레딧 가격을 설정하고, 중앙 원장(`axpace credits serve`)과 양측 허브 Ed25519 서명 영수증으로 완료 시 자동 정산할 수 있습니다. `axpace rate` 평가는 연결된 중앙 디렉터리에도 집계되어 `axpace find` 후보 정보에 함께 표시됩니다.
+
+```sh
+# 중앙 원장 운영자
+axpace credits serve --url https://ledger.example.com --listen 0.0.0.0:7792
+
+# 내 허브
+axpace credits use https://ledger.example.com
+axpace credits balance                         # 잔액 확인
+axpace credits history                         # 정산·지급 내역
+axpace credits settle                          # 미정산 영수증 재시도
+axpace space publish artist --skill "컨셉 아트" --price 15
+```
+
 ### 링크 없이 찾기: 중앙 디렉터리
 
 `peer add`로 링크를 주고받지 않아도, 디렉터리(허브들의 전화번호부)에 올라온 공개 스페이스 중에서 찾아 보낼 수 있습니다. 디렉터리는 "누가 어떤 스페이스를 공개했는지"만 알고, 요청과 결과는 허브끼리 바로 오갑니다.

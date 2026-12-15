@@ -199,6 +199,7 @@ func newServeCmd() *cobra.Command {
 					return c, nil
 				},
 				Directory: dirCfg,
+				Ledger:    e.cfg.Ledger,
 				Socket:    e.socket, AxpaceBin: exe, HubID: hubID,
 				MaxHops: e.cfg.MaxHops, Spaces: e.cfg.Spaces,
 				DB: db, Logger: logger,

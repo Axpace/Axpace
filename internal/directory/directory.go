@@ -45,10 +45,12 @@ const Version = "0.6.0"
 
 // API paths.
 const (
-	RegisterPath = "/v1/hubs"
-	SearchPath   = "/v1/search"
-	HealthPath   = "/healthz"
-	StatsPath    = "/v1/stats"
+	RegisterPath   = "/v1/hubs"
+	SearchPath     = "/v1/search"
+	HealthPath     = "/healthz"
+	StatsPath      = "/v1/stats"
+	RatingsPath    = "/v1/ratings"
+	ReputationPath = "/v1/reputation"
 )
 
 // StaleAfter is how long an entry stays searchable without the hub registering again.
@@ -68,13 +70,28 @@ type Entry struct {
 	LastSeen time.Time         `json:"lastSeen"`
 }
 
+// Reputation aggregates good/bad ratings submitted by other hubs for one published agent.
+type Reputation struct {
+	Good int `json:"good"`
+	Bad  int `json:"bad"`
+}
+
+// RatingSubmission is the body of POST /v1/ratings.
+type RatingSubmission struct {
+	TaskID    string `json:"taskId"`
+	TargetHub string `json:"targetHub"`
+	Agent     string `json:"agent"`
+	Rating    string `json:"rating"` // good or bad
+}
+
 // Result is one agent found in the directory.
 type Result struct {
-	HubID   string          `json:"hubId"`
-	HubName string          `json:"hubName,omitempty"`
-	HubURL  string          `json:"hubUrl"`
-	Agent   string          `json:"agent"`
-	Card    json.RawMessage `json:"card"`
+	HubID      string          `json:"hubId"`
+	HubName    string          `json:"hubName,omitempty"`
+	HubURL     string          `json:"hubUrl"`
+	Agent      string          `json:"agent"`
+	Card       json.RawMessage `json:"card"`
+	Reputation *Reputation     `json:"reputation,omitempty"`
 }
 
 // RegisterRequest is the body of POST /v1/hubs.
@@ -134,7 +151,17 @@ func Open(path, selfURL string) (*Server, error) {
 		url       TEXT NOT NULL,
 		agents    BLOB NOT NULL,
 		last_seen INTEGER NOT NULL
-	)`); err != nil {
+	);
+	CREATE TABLE IF NOT EXISTS ratings (
+		task_id    TEXT NOT NULL,
+		rater_hub  TEXT NOT NULL,
+		target_hub TEXT NOT NULL,
+		agent      TEXT NOT NULL,
+		rating     TEXT NOT NULL,
+		at         INTEGER NOT NULL,
+		PRIMARY KEY (target_hub, agent, rater_hub)
+	);
+	CREATE INDEX IF NOT EXISTS ratings_target ON ratings(target_hub, agent);`); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -162,6 +189,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE "+RegisterPath+"/{hub}", s.withRateLimit("register", s.registerRPM(), s.handleUnregister))
 	mux.HandleFunc("GET "+SearchPath, s.withRateLimit("search", s.searchRPM(), s.handleSearch))
 	mux.HandleFunc("GET "+RegisterPath+"/{hub}", s.withRateLimit("search", s.searchRPM(), s.handleGet))
+	mux.HandleFunc("POST "+RatingsPath, s.withRateLimit("register", s.registerRPM(), s.handleSubmitRating))
+	mux.HandleFunc("GET "+ReputationPath, s.withRateLimit("search", s.searchRPM(), s.handleReputation))
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"service": "axpace-directory",
@@ -319,6 +348,7 @@ func (s *Server) Search(ctx context.Context, query, output string, limit int) ([
 	if err != nil {
 		return nil, err
 	}
+	reps, _ := s.Reputations(ctx)
 	var hits, rest []Result
 	for _, e := range all {
 		for _, raw := range e.Agents {
@@ -329,7 +359,12 @@ func (s *Server) Search(ctx context.Context, query, output string, limit int) ([
 			if output != "" && !catalog.ProducesType(catalog.CardOutputs(&c), output) {
 				continue
 			}
-			r := Result{HubID: e.HubID, HubName: e.Name, HubURL: e.URL, Agent: catalog.Slug(c.Name), Card: raw}
+			slug := catalog.Slug(c.Name)
+			r := Result{HubID: e.HubID, HubName: e.Name, HubURL: e.URL, Agent: slug, Card: raw}
+			if rep, ok := reps[e.HubID+"/"+slug]; ok && rep.Good+rep.Bad > 0 {
+				cp := rep
+				r.Reputation = &cp
+			}
 			if query != "" && catalog.Mentions(string(raw), query) {
 				hits = append(hits, r)
 			} else {
@@ -765,6 +800,143 @@ func (c *Client) Register(ctx context.Context, publicURL string) (Entry, error) 
 // Unregister removes the hub from the directory.
 func (c *Client) Unregister(ctx context.Context) error {
 	return c.do(ctx, http.MethodDelete, RegisterPath+"/"+identity.HubIDOf(c.Key), nil, nil)
+}
+
+// Reputations returns aggregated good/bad counts keyed by "<targetHub>/<agent>".
+// When hubs is non-empty, only ratings for those target hub IDs are returned.
+func (s *Server) Reputations(ctx context.Context, hubs ...string) (map[string]Reputation, error) {
+	q := `SELECT target_hub, agent, rating, COUNT(*) FROM ratings`
+	var args []any
+	if len(hubs) > 0 {
+		placeholders := make([]string, 0, len(hubs))
+		seen := map[string]bool{}
+		for _, h := range hubs {
+			if h == "" || seen[h] {
+				continue
+			}
+			seen[h] = true
+			placeholders = append(placeholders, "?")
+			args = append(args, h)
+		}
+		if len(placeholders) > 0 {
+			q += ` WHERE target_hub IN (` + strings.Join(placeholders, ",") + `)`
+		}
+	}
+	q += ` GROUP BY target_hub, agent, rating`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]Reputation{}
+	for rows.Next() {
+		var hubID, agent, rating string
+		var n int
+		if err := rows.Scan(&hubID, &agent, &rating, &n); err != nil {
+			return nil, err
+		}
+		key := hubID + "/" + agent
+		rep := out[key]
+		if rating == "good" {
+			rep.Good += n
+		} else if rating == "bad" {
+			rep.Bad += n
+		}
+		out[key] = rep
+	}
+	return out, rows.Err()
+}
+
+func (s *Server) hasRegisteredAgent(ctx context.Context, targetHub, agentSlug string) (bool, error) {
+	rows, err := s.entries(ctx, targetHub)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range rows {
+		for _, raw := range e.Agents {
+			var c a2a.AgentCard
+			if json.Unmarshal(raw, &c) == nil && catalog.Slug(c.Name) == agentSlug {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (s *Server) handleSubmitRating(w http.ResponseWriter, r *http.Request) {
+	rater, err := s.caller(r)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, err)
+		return
+	}
+	var req RatingSubmission
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.TaskID == "" || !identity.ValidHubID(req.TargetHub) || req.Agent == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("taskId, 유효한 targetHub(hub:...), agent가 필요합니다"))
+		return
+	}
+	if req.Rating != "good" && req.Rating != "bad" {
+		writeErr(w, http.StatusBadRequest, errors.New("rating은 good 또는 bad여야 합니다"))
+		return
+	}
+	if req.TargetHub == rater {
+		writeErr(w, http.StatusForbidden, errors.New("자기 자신의 허브는 평가할 수 없습니다"))
+		return
+	}
+	slug := catalog.Slug(req.Agent)
+	exists, err := s.hasRegisteredAgent(r.Context(), req.TargetHub, slug)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if !exists {
+		writeErr(w, http.StatusNotFound, errors.New("디렉터리에 등록되지 않은 허브 또는 에이전트입니다"))
+		return
+	}
+	if _, err := s.db.ExecContext(r.Context(), `INSERT INTO ratings (task_id, rater_hub, target_hub, agent, rating, at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(target_hub, agent, rater_hub) DO UPDATE SET task_id = excluded.task_id, rating = excluded.rating, at = excluded.at`,
+		req.TaskID, rater, req.TargetHub, slug, req.Rating, s.Now().UnixNano()); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "recorded"})
+}
+
+func (s *Server) handleReputation(w http.ResponseWriter, r *http.Request) {
+	hubs := r.URL.Query()["hub"]
+	reps, err := s.Reputations(r.Context(), hubs...)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, reps)
+}
+
+// SubmitRating reports a good/bad rating for a completed task to the directory.
+func (c *Client) SubmitRating(ctx context.Context, sub RatingSubmission) error {
+	return c.do(ctx, http.MethodPost, RatingsPath, sub, nil)
+}
+
+// Reputations fetches aggregated ratings keyed by "<targetHub>/<agent>".
+func (c *Client) Reputations(ctx context.Context, hubs ...string) (map[string]Reputation, error) {
+	p := ReputationPath
+	if len(hubs) > 0 {
+		q := url.Values{}
+		for _, h := range hubs {
+			if h != "" {
+				q.Add("hub", h)
+			}
+		}
+		if enc := q.Encode(); enc != "" {
+			p += "?" + enc
+		}
+	}
+	var out map[string]Reputation
+	err := c.do(ctx, http.MethodGet, p, nil, &out)
+	return out, err
 }
 
 // Search asks the directory for agents.

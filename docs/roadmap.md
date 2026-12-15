@@ -23,9 +23,10 @@
 - [x] **중계 서버 (Relay)**
   - 사용자가 직접 터널을 열지 않아도 허브가 아웃바운드 WebSocket+yamux 연결(`/v1/connect`, EdDSA JWT 인증)만으로 공개 주소(`https://relay.../h/<허브 ID>`) 확보 (`axpace relay serve | use | off | status`, `axpace serve --relay`)
   - 허브 간 프로토콜은 표준 A2A 유지 (SSE 스트리밍·푸시 웹훅·`remote-bridge`·디렉터리 등록 모두 지원)
-- **크레딧 정산 & 평판**
-  - 현재 0원으로 자리만 둔 크레딧의 실제 차감·보상 (중앙 원장, 양측 허브 서명 영수증)
-  - 작업 평가(`axpace rate`)를 집계해 디렉터리 검색 및 후보 정보에 반영
+- [x] **크레딧 정산 & 평판**
+  - 양측 허브 Ed25519 서명 영수증(`internal/ledger/receipt.go`)과 SQLite 중앙 원장(`axpace credits serve | use | balance | history | settle | grant`)으로 실제 차감·보상(멱등 정산·잔액 부족 402 차단)
+  - `axpace space publish --price <크레딧>` 가격 선언 및 `maxSpend` 검증, 완료 시 자동 영수증 공동 서명·정산
+  - 작업 평가(`axpace rate`)를 중앙 디렉터리(`/v1/ratings`, `/v1/reputation`)에 집계해 `axpace find` 후보 정보(`GlobalGood`/`GlobalBad`, `Price`)에 투명하게 반영
 - [x] **공식 중앙 디렉터리 운영**
   - 기본 공식 디렉터리 주소(`directory.DefaultURL`, 기본 `https://directory.axpace.dev`, `-ldflags` 오버라이드 가능) 자동 연동, `axpace directory use` 기본 연결, `axpace directory off`(`disabled: true`) 및 `AXPACE_DIRECTORY=off` 비활성화 지원
   - 운영 기능 추가: `/healthz`, `/v1/stats`, 읽기 전용 CORS, IP별 레이트 리밋(`--search-rpm`/`--register-rpm`), SSRF 차단, 장기 만료 허브 자동 정리(`PruneLoop`), 환경변수 설정
