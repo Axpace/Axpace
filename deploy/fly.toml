@@ -1,0 +1,35 @@
+# Fly.io deployment manifest for the official Axpace central directory.
+# Usage:
+#   fly apps create axpace-directory
+#   fly volumes create directory_data --region nrt --size 1
+#   fly deploy --config deploy/fly.toml
+
+app = "axpace-directory"
+primary_region = "nrt"
+
+[build]
+  dockerfile = "../Dockerfile"
+
+[env]
+  PORT = "7790"
+  AXPACE_DIRECTORY_URL = "https://directory.axpace.dev"
+  AXPACE_DIRECTORY_DB = "/data/directory.db"
+  AXPACE_DIRECTORY_SEARCH_RPM = "120"
+  AXPACE_DIRECTORY_REGISTER_RPM = "30"
+
+[http_service]
+  internal_port = 7790
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/healthz"
+
+[[mounts]]
+  source = "directory_data"
+  destination = "/data"
