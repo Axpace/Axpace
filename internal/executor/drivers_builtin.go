@@ -524,7 +524,7 @@ func (d *gooseDriver) BuildInvocation(req InvokeRequest) (Invocation, error) {
 	if req.Space.Model != "" && !req.Remote {
 		env = map[string]string{"GOOSE_MODEL": req.Space.Model}
 	}
-	return Invocation{Args: args, Env: env}, nil
+	return Invocation{Args: args, SessionID: sessName, Env: env}, nil
 }
 
 func (d *gooseDriver) ParseOutput(stdout, stderr string, _ []byte, runErr error, prevSession string) (InvokeResult, error) {
