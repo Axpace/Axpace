@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -218,10 +219,30 @@ type Relay struct {
 
 // Directory configures the central directory: a phone book of hubs and their published spaces.
 type Directory struct {
-	// URL is the directory's address (e.g. https://directory.example.com). Empty: not used.
+	// URL is the directory's address (e.g. https://directory.axpace.dev). Empty: uses default unless Disabled.
 	URL string `yaml:"url,omitempty"`
+	// Disabled opts out of the default official directory (`axpace directory off`).
+	Disabled bool `yaml:"disabled,omitempty"`
 	// Unlisted keeps this hub out of the directory while still searching it.
 	Unlisted bool `yaml:"unlisted,omitempty"`
+}
+
+// EffectiveURL resolves the active directory URL: AXPACE_DIRECTORY env ("off" disables),
+// then Disabled flag, then explicit URL, then defaultURL.
+func (d Directory) EffectiveURL(defaultURL string) string {
+	if env := strings.TrimSpace(os.Getenv("AXPACE_DIRECTORY")); env != "" {
+		if strings.EqualFold(env, "off") || strings.EqualFold(env, "none") {
+			return ""
+		}
+		return strings.TrimRight(env, "/")
+	}
+	if d.Disabled {
+		return ""
+	}
+	if strings.TrimSpace(d.URL) != "" {
+		return strings.TrimRight(strings.TrimSpace(d.URL), "/")
+	}
+	return strings.TrimRight(strings.TrimSpace(defaultURL), "/")
 }
 
 // DefaultMaxHops limits how deep space-to-space call chains can go.
