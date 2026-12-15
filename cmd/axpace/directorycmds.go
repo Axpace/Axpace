@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -53,22 +54,32 @@ func showDirectory(cmd *cobra.Command) error {
 		return err
 	}
 	out := cmd.OutOrStdout()
+	var st hub.DirectoryStatus
+	if err := e.admin(cmd.Context(), "/axpace/api/directory", &st); err == nil {
+		if st.URL == "" {
+			fmt.Fprintln(out, "디렉터리: 쓰지 않음 (공식 디렉터리 사용: axpace directory use)")
+			return nil
+		}
+		suffix := ""
+		def := strings.TrimRight(directory.DefaultURL, "/")
+		if strings.TrimRight(st.URL, "/") == def && e.cfg.Directory.URL == "" && os.Getenv("AXPACE_DIRECTORY") == "" {
+			suffix = " (공식 기본값)"
+		}
+		fmt.Fprintf(out, "디렉터리: %s%s\n", st.URL, suffix)
+		printDirStatus(out, st)
+		return nil
+	}
 	eff := e.cfg.Directory.EffectiveURL(directory.DefaultURL)
 	if eff == "" {
-		fmt.Fprintf(out, "디렉터리: 쓰지 않음 (공식 디렉터리 사용: axpace directory use)\n")
+		fmt.Fprintln(out, "디렉터리: 쓰지 않음 (공식 디렉터리 사용: axpace directory use)")
 		return nil
 	}
 	suffix := ""
-	if eff == directory.DefaultURL && e.cfg.Directory.URL == "" {
+	if strings.TrimRight(eff, "/") == strings.TrimRight(directory.DefaultURL, "/") && e.cfg.Directory.URL == "" && os.Getenv("AXPACE_DIRECTORY") == "" {
 		suffix = " (공식 기본값)"
 	}
 	fmt.Fprintf(out, "디렉터리: %s%s\n", eff, suffix)
-	var st hub.DirectoryStatus
-	if err := e.admin(cmd.Context(), "/axpace/api/directory", &st); err != nil {
-		fmt.Fprintln(out, "등록:     허브가 꺼져 있습니다 (켜지면 등록합니다)")
-		return nil
-	}
-	printDirStatus(out, st)
+	fmt.Fprintln(out, "등록:     허브가 꺼져 있습니다 (켜지면 등록합니다)")
 	return nil
 }
 
@@ -116,6 +127,9 @@ func newDirectoryUseCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "디렉터리를 %s로 정했습니다.\n", u)
+			if envDir := strings.TrimSpace(os.Getenv("AXPACE_DIRECTORY")); envDir != "" {
+				fmt.Fprintf(out, "참고: 현재 셸의 AXPACE_DIRECTORY=%s 환경변수가 config.yaml보다 우선합니다.\n", envDir)
+			}
 			if !e.hubRunning(cmd.Context()) {
 				fmt.Fprintln(out, "허브가 켜지면 등록합니다.")
 				return nil
@@ -143,26 +157,29 @@ func newDirectoryOffCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			old := e.cfg.Directory.EffectiveURL(directory.DefaultURL)
 			e.cfg.Directory = config.Directory{Disabled: true}
 			if err := config.Save(e.home, e.cfg); err != nil {
 				return err
 			}
-			if old != "" && e.hubRunning(cmd.Context()) {
+			out := cmd.OutOrStdout()
+			if envDir := strings.TrimSpace(os.Getenv("AXPACE_DIRECTORY")); envDir != "" {
+				fmt.Fprintf(out, "참고: 현재 셸의 AXPACE_DIRECTORY=%s 환경변수가 config.yaml보다 우선합니다.\n", envDir)
+			}
+			if e.hubRunning(cmd.Context()) {
 				// The hub takes itself out of the old directory when it switches.
 				if err := e.reloadHub(cmd.Context(), io.Discard); err != nil {
 					return err
 				}
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "디렉터리를 쓰지 않습니다. 이미 목록에 추가한 허브(axpace peer list)는 그대로입니다.")
+			fmt.Fprintln(out, "디렉터리를 쓰지 않습니다. 이미 목록에 추가한 허브(axpace peer list)는 그대로입니다.")
 			return nil
 		},
 	}
 }
 
 func newDirectoryServeCmd() *cobra.Command {
-	var listen, selfURL, dbPath string
-	var allowHTTP bool
+	var listen, selfURL, dbPath, clientIPHeader string
+	var allowHTTP, trustProxy bool
 	var searchRPM, registerRPM int
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -208,6 +225,12 @@ func newDirectoryServeCmd() *cobra.Command {
 			if !cmd.Flags().Changed("allow-http") {
 				allowHTTP = strings.EqualFold(os.Getenv("AXPACE_DIRECTORY_ALLOW_HTTP"), "true") || os.Getenv("AXPACE_DIRECTORY_ALLOW_HTTP") == "1"
 			}
+			if !cmd.Flags().Changed("trust-proxy") {
+				trustProxy = strings.EqualFold(os.Getenv("AXPACE_DIRECTORY_TRUST_PROXY"), "true") || os.Getenv("AXPACE_DIRECTORY_TRUST_PROXY") == "1"
+			}
+			if !cmd.Flags().Changed("client-ip-header") {
+				clientIPHeader = strings.TrimSpace(os.Getenv("AXPACE_DIRECTORY_CLIENT_IP_HEADER"))
+			}
 			if !cmd.Flags().Changed("search-rpm") {
 				if n, err := strconv.Atoi(os.Getenv("AXPACE_DIRECTORY_SEARCH_RPM")); err == nil && n != 0 {
 					searchRPM = n
@@ -224,6 +247,8 @@ func newDirectoryServeCmd() *cobra.Command {
 			}
 			defer s.Close()
 			s.AllowHTTP = allowHTTP
+			s.TrustProxy = trustProxy
+			s.ClientIPHeader = clientIPHeader
 			s.SearchRatePerMin = searchRPM
 			s.RegisterRatePerMin = registerRPM
 			s.Log = slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -231,11 +256,25 @@ func newDirectoryServeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			go s.PruneLoop(ctx)
+			srv := &http.Server{
+				Handler:           s.Handler(),
+				ReadHeaderTimeout: 10 * time.Second,
+				ReadTimeout:       15 * time.Second,
+				WriteTimeout:      30 * time.Second,
+				IdleTimeout:       60 * time.Second,
+				BaseContext:       func(net.Listener) context.Context { return ctx },
+			}
+			var wg sync.WaitGroup
+			wg.Add(1)
 			go func() {
+				defer wg.Done()
+				s.PruneLoop(ctx)
+			}()
+			shutdownDone := make(chan struct{})
+			go func() {
+				defer close(shutdownDone)
 				<-ctx.Done()
 				sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
@@ -243,8 +282,12 @@ func newDirectoryServeCmd() *cobra.Command {
 			}()
 			fmt.Fprintf(cmd.OutOrStdout(), "Axpace 디렉터리 실행 중: %s → %s\n저장: %s\n허브에서 쓰기: axpace directory use %s\n",
 				selfURL, ln.Addr(), dbPath, selfURL)
-			if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-				return err
+			serveErr := srv.Serve(ln)
+			stop()
+			<-shutdownDone
+			wg.Wait()
+			if !errors.Is(serveErr, http.ErrServerClosed) {
+				return serveErr
 			}
 			return nil
 		},
@@ -253,6 +296,8 @@ func newDirectoryServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&selfURL, "url", "", "이 디렉터리의 공개 주소 (필수)")
 	cmd.Flags().StringVar(&dbPath, "db", "", "저장 파일 (기본 ~/.axpace/directory.db)")
 	cmd.Flags().BoolVar(&allowHTTP, "allow-http", false, "https가 아닌 허브 주소도 받기 (내 컴퓨터에서 시험할 때만)")
+	cmd.Flags().BoolVar(&trustProxy, "trust-proxy", false, "로컬/사설 리버스 프록시의 X-Forwarded-For/X-Real-IP 신뢰")
+	cmd.Flags().StringVar(&clientIPHeader, "client-ip-header", "", "리버스 프록시가 전달하는 클라이언트 IP 헤더 이름 (예: Fly-Client-IP)")
 	cmd.Flags().IntVar(&searchRPM, "search-rpm", 120, "IP당 분당 검색 요청 한도 (-1: 무제한)")
 	cmd.Flags().IntVar(&registerRPM, "register-rpm", 30, "IP당 분당 등록 요청 한도 (-1: 무제한)")
 	return cmd

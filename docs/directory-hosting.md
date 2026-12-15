@@ -17,6 +17,8 @@ Axpace 클라이언트는 별도 설정이 없으면 기본 공식 디렉터리(
 | `AXPACE_DIRECTORY_SEARCH_RPM` | `120` | IP당 분당 검색 요청 한도 (`-1` 무제한) |
 | `AXPACE_DIRECTORY_REGISTER_RPM` | `30` | IP당 분당 등록 요청 한도 (`-1` 무제한) |
 | `AXPACE_DIRECTORY_ALLOW_HTTP` | `false` | 로컬 테스트용 `http://` 및 사설 IP 허용 (운영 금지) |
+| `AXPACE_DIRECTORY_TRUST_PROXY` | `false` | 로컬/사설 리버스 프록시의 `X-Forwarded-For`/`X-Real-IP` 신뢰 |
+| `AXPACE_DIRECTORY_CLIENT_IP_HEADER` | (비어 있음) | 프록시가 전달하는 실제 클라이언트 IP 헤더 이름 (예: `Fly-Client-IP`) |
 
 ---
 
@@ -39,9 +41,9 @@ directory.axpace.dev {
 
 ```sh
 fly apps create axpace-directory
-fly volumes create directory_data --region nrt --size 1
-fly deploy --config deploy/fly.toml
-fly certs add directory.axpace.dev
+fly volumes create directory_data --app axpace-directory --region nrt --size 1
+fly deploy . --config deploy/fly.toml --ha=false
+fly certs add directory.axpace.dev --app axpace-directory
 ```
 
 ### C. Linux systemd

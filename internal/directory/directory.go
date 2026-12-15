@@ -14,9 +14,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -89,6 +91,10 @@ type Server struct {
 	HTTPClient *http.Client
 	// AllowHTTP accepts hub addresses without TLS and skips private-IP SSRF checks (local testing only).
 	AllowHTTP bool
+	// TrustProxy trusts forwarded client IP headers when the direct peer is loopback/private.
+	TrustProxy bool
+	// ClientIPHeader selects an explicit client IP header (e.g. "Fly-Client-IP") when TrustProxy or explicit header is set from a loopback/private peer.
+	ClientIPHeader string
 	// SearchRatePerMin and RegisterRatePerMin cap requests per client IP per minute (0 = default, <0 = unlimited).
 	SearchRatePerMin   int
 	RegisterRatePerMin int
@@ -96,10 +102,19 @@ type Server struct {
 	Now                func() time.Time
 	Log                *slog.Logger
 
-	mu       sync.Mutex
-	seen     map[string]time.Time // token IDs, against replay
-	limiters map[string]*ipLimiter
+	seenMu sync.Mutex
+	seen   map[string]time.Time // token IDs, against replay
+
+	limiterMu        sync.Mutex
+	limiters         map[string]*ipLimiter
+	lastLimiterSweep time.Time
 }
+
+const (
+	maxDirectoryLimiters = 10000
+	limiterSweepInterval = time.Minute
+	maxClientBody        = 5 << 20
+)
 
 type ipLimiter struct {
 	lim      *rate.Limiter
@@ -142,7 +157,7 @@ func (s *Server) Close() error { return s.db.Close() }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+HealthPath, s.handleHealth)
-	mux.HandleFunc("GET "+StatsPath, s.handleStats)
+	mux.HandleFunc("GET "+StatsPath, s.withRateLimit("search", s.searchRPM(), s.handleStats))
 	mux.HandleFunc("POST "+RegisterPath, s.withRateLimit("register", s.registerRPM(), s.handleRegister))
 	mux.HandleFunc("DELETE "+RegisterPath+"/{hub}", s.withRateLimit("register", s.registerRPM(), s.handleUnregister))
 	mux.HandleFunc("GET "+SearchPath, s.withRateLimit("search", s.searchRPM(), s.handleSearch))
@@ -170,8 +185,8 @@ func (s *Server) caller(r *http.Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.seenMu.Lock()
+	defer s.seenMu.Unlock()
 	for k, t := range s.seen {
 		if now.After(t) {
 			delete(s.seen, k)
@@ -209,13 +224,13 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.AllowHTTP {
-		if err := checkPublicHost(u.Hostname()); err != nil {
+		if err := checkPublicHost(r.Context(), u.Hostname()); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
 	}
 	// Fetch the hub ourselves: the address must serve cards signed by the same key that signed the token.
-	p, err := catalog.Fetch(r.Context(), s.HTTPClient, u.String())
+	p, err := catalog.Fetch(r.Context(), s.safeHTTPClient(), u.String())
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("허브를 확인할 수 없습니다: %w", err))
 		return
@@ -370,13 +385,13 @@ type Stats struct {
 
 // Stats returns counts of currently active (non-stale) hubs and published agents.
 func (s *Server) Stats(ctx context.Context) (Stats, error) {
-	all, err := s.entries(ctx, "")
-	if err != nil {
+	cutoff := s.Now().Add(-StaleAfter).UnixNano()
+	var hubs, agents int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*), COALESCE(SUM(json_array_length(agents)), 0) FROM hubs WHERE last_seen >= ?`,
+		cutoff,
+	).Scan(&hubs, &agents); err != nil {
 		return Stats{}, err
-	}
-	agents := 0
-	for _, e := range all {
-		agents += len(e.Agents)
 	}
 	uptime := int64(0)
 	if !s.StartedAt.IsZero() {
@@ -386,7 +401,7 @@ func (s *Server) Stats(ctx context.Context) (Stats, error) {
 		Service:              "axpace-directory",
 		Version:              Version,
 		URL:                  s.URL,
-		Hubs:                 len(all),
+		Hubs:                 hubs,
 		Agents:               agents,
 		StaleAfterSeconds:    int64(StaleAfter.Seconds()),
 		RegisterEverySeconds: int64(RegisterEvery.Seconds()),
@@ -396,12 +411,18 @@ func (s *Server) Stats(ctx context.Context) (Stats, error) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if err := s.db.PingContext(r.Context()); err != nil {
-		writeErr(w, http.StatusServiceUnavailable, err)
+		if s.Log != nil {
+			s.Log.Error("헬스체크 DB 핑 실패", "err", err)
+		}
+		writeErr(w, http.StatusServiceUnavailable, errors.New("service unavailable"))
 		return
 	}
 	st, err := s.Stats(r.Context())
 	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, err)
+		if s.Log != nil {
+			s.Log.Error("헬스체크 통계 조회 실패", "err", err)
+		}
+		writeErr(w, http.StatusServiceUnavailable, errors.New("service unavailable"))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -416,7 +437,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	st, err := s.Stats(r.Context())
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		if s.Log != nil {
+			s.Log.Error("디렉터리 통계 조회 실패", "err", err)
+		}
+		writeErr(w, http.StatusInternalServerError, errors.New("internal error"))
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
@@ -441,7 +465,14 @@ func (s *Server) PruneLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if n, err := s.Prune(ctx, 7*StaleAfter); err == nil && n > 0 {
+			n, err := s.Prune(ctx, 7*StaleAfter)
+			if err != nil {
+				if !errors.Is(err, context.Canceled) && s.Log != nil {
+					s.Log.Error("오래된 허브 정리 실패", "err", err)
+				}
+				continue
+			}
+			if n > 0 && s.Log != nil {
 				s.Log.Info("오래된 허브 항목을 정리했습니다", "removed", n)
 			}
 		}
@@ -467,26 +498,33 @@ func (s *Server) withRateLimit(bucket string, rpm int, next http.HandlerFunc) ht
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		ip := clientIP(r)
+		ip := s.clientIP(r)
 		now := s.Now()
 		key := bucket + ":" + ip
-		s.mu.Lock()
-		if len(s.limiters) > 2000 {
+		s.limiterMu.Lock()
+		if len(s.limiters) >= maxDirectoryLimiters || (len(s.limiters) > 1000 && now.Sub(s.lastLimiterSweep) >= limiterSweepInterval) {
 			for k, v := range s.limiters {
 				if now.Sub(v.lastSeen) > 10*time.Minute {
 					delete(s.limiters, k)
 				}
 			}
+			s.lastLimiterSweep = now
 		}
 		entry := s.limiters[key]
 		if entry == nil {
+			if len(s.limiters) >= maxDirectoryLimiters {
+				s.limiterMu.Unlock()
+				w.Header().Set("Retry-After", "60")
+				writeErr(w, http.StatusTooManyRequests, errors.New("요청이 너무 많습니다. 잠시 후 다시 시도하세요"))
+				return
+			}
 			burst := max(rpm/4, 1)
 			entry = &ipLimiter{lim: rate.NewLimiter(rate.Every(time.Minute/time.Duration(rpm)), burst)}
 			s.limiters[key] = entry
 		}
 		entry.lastSeen = now
 		allowed := entry.lim.AllowN(now, 1)
-		s.mu.Unlock()
+		s.limiterMu.Unlock()
 		if !allowed {
 			w.Header().Set("Retry-After", "60")
 			writeErr(w, http.StatusTooManyRequests, errors.New("요청이 너무 많습니다. 잠시 후 다시 시도하세요"))
@@ -496,18 +534,64 @@ func (s *Server) withRateLimit(bucket string, rpm int, next http.HandlerFunc) ht
 	}
 }
 
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		first, _, _ := strings.Cut(xff, ",")
-		if s := strings.TrimSpace(first); s != "" {
-			return s
+func (s *Server) clientIP(r *http.Request) string {
+	remoteHost := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		remoteHost = host
+	}
+	remoteAddr, err := netip.ParseAddr(strings.TrimSpace(remoteHost))
+	if err != nil {
+		return "invalid"
+	}
+	remoteAddr = remoteAddr.Unmap()
+	// Only trust forwarded headers when the direct connection came from a local/private reverse proxy.
+	isTrustedPeer := !isPublicAddr(remoteAddr) && !remoteAddr.IsUnspecified()
+	if isTrustedPeer && (s.TrustProxy || s.ClientIPHeader != "") {
+		if hdr := strings.TrimSpace(s.ClientIPHeader); hdr != "" {
+			if addr, ok := parseForwardedIP(r.Header.Get(hdr)); ok {
+				return addr.String()
+			}
+		} else {
+			if addr, ok := parseForwardedIP(r.Header.Get("X-Forwarded-For")); ok {
+				return addr.String()
+			}
+			if addr, ok := parseForwardedIP(r.Header.Get("X-Real-IP")); ok {
+				return addr.String()
+			}
 		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+	return remoteAddr.String()
+}
+
+func parseForwardedIP(header string) (netip.Addr, bool) {
+	if header == "" {
+		return netip.Addr{}, false
 	}
-	return host
+	parts := strings.Split(header, ",")
+	// Walk right-to-left: proxies append the true client/hop IP on the right, so pick the
+	// rightmost valid public IP (or rightmost valid IP if all are private).
+	var fallback netip.Addr
+	for i := len(parts) - 1; i >= 0; i-- {
+		cand := strings.TrimSpace(parts[i])
+		if cand == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(cand)
+		if err != nil || addr.Zone() != "" {
+			continue
+		}
+		addr = addr.Unmap()
+		if !fallback.IsValid() {
+			fallback = addr
+		}
+		if isPublicAddr(addr) {
+			return addr, true
+		}
+	}
+	if fallback.IsValid() {
+		return fallback, true
+	}
+	return netip.Addr{}, false
 }
 
 func withReadCORS(next http.Handler) http.Handler {
@@ -525,28 +609,138 @@ func withReadCORS(next http.Handler) http.Handler {
 	})
 }
 
-func checkPublicHost(host string) error {
-	low := strings.ToLower(host)
+var reservedSSRFPrefixes = mustParsePrefixes(
+	"0.0.0.0/8",     // "This" network (Linux routes 0.0.0.x locally)
+	"100.64.0.0/10", // CGNAT / Tailscale / Alibaba Cloud metadata (100.100.100.200)
+	"192.0.0.0/24",  // IETF protocol assignments
+	"198.18.0.0/15", // Benchmarking
+	"240.0.0.0/4",   // Reserved for future use
+	"64:ff9b::/96",  // NAT64
+	"100::/64",      // Discard-Only
+	"2001:db8::/32", // Documentation
+	"2002::/16",     // 6to4
+	"fec0::/10",     // Deprecated site-local
+)
+
+func mustParsePrefixes(cidrs ...string) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(cidrs))
+	for _, s := range cidrs {
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}
+
+func isPublicAddr(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() ||
+		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() || addr.IsUnspecified() {
+		return false
+	}
+	for _, p := range reservedSSRFPrefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+func checkPublicHost(ctx context.Context, host string) error {
+	low := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if low == "" {
+		return errors.New("호스트 이름이 비어 있습니다")
+	}
 	if low == "localhost" || strings.HasSuffix(low, ".localhost") {
 		return errors.New("로컬 호스트는 공개 디렉터리에 등록할 수 없습니다")
 	}
-	isPrivate := func(ip net.IP) bool {
-		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if isPrivate(ip) {
+	if addr, err := netip.ParseAddr(low); err == nil {
+		if !isPublicAddr(addr) {
 			return errors.New("사설/로컬 IP는 공개 디렉터리에 등록할 수 없습니다")
 		}
 		return nil
 	}
-	if ips, err := net.LookupIP(host); err == nil {
-		for _, ip := range ips {
-			if isPrivate(ip) {
-				return errors.New("사설/로컬 IP로 해석되는 호스트는 공개 디렉터리에 등록할 수 없습니다")
-			}
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, low)
+	if err != nil || len(ips) == 0 {
+		return errors.New("호스트 주소를 확인할 수 없습니다")
+	}
+	for _, ipAddr := range ips {
+		if ipAddr.Zone != "" {
+			return errors.New("링크 로컬 주소는 공개 디렉터리에 등록할 수 없습니다")
+		}
+		addr, ok := netip.AddrFromSlice(ipAddr.IP)
+		if !ok || !isPublicAddr(addr) {
+			return errors.New("사설/로컬 IP로 해석되는 호스트는 공개 디렉터리에 등록할 수 없습니다")
 		}
 	}
 	return nil
+}
+
+func (s *Server) safeHTTPClient() *http.Client {
+	base := s.HTTPClient
+	if base == nil {
+		base = &http.Client{Timeout: 15 * time.Second}
+	}
+	if s.AllowHTTP {
+		return base
+	}
+	cp := *base
+	cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errors.New("디렉터리는 리다이렉트를 따라가지 않습니다")
+	}
+	var tr *http.Transport
+	switch t := base.Transport.(type) {
+	case nil:
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+			tr = dt.Clone()
+		} else {
+			tr = &http.Transport{}
+		}
+	case *http.Transport:
+		tr = t.Clone()
+	default:
+		// Keep custom RoundTripper (e.g., unit-test stubs) while still enforcing CheckRedirect.
+		return &cp
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, errors.New("잘못된 대상 주소입니다")
+		}
+		if err := checkPublicHost(ctx, host); err != nil {
+			return nil, err
+		}
+		var targetIP netip.Addr
+		if literal, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimSpace(host), ".")); err == nil {
+			targetIP = literal.Unmap()
+		} else {
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, errors.New("호스트 주소를 확인할 수 없습니다")
+			}
+			for _, ipAddr := range ips {
+				if ipAddr.Zone != "" {
+					return nil, errors.New("링크 로컬 주소는 허용되지 않습니다")
+				}
+				a, ok := netip.AddrFromSlice(ipAddr.IP)
+				if !ok || !isPublicAddr(a) {
+					return nil, errors.New("사설/로컬 IP로 해석되는 호스트는 허용되지 않습니다")
+				}
+				if !targetIP.IsValid() {
+					targetIP = a.Unmap()
+				}
+			}
+		}
+		if !isPublicAddr(targetIP) {
+			return nil, errors.New("사설/로컬 IP는 허용되지 않습니다")
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(targetIP.String(), port))
+	}
+	cp.Transport = tr
+	return &cp
 }
 
 // --- client, used by hubs ---
@@ -627,7 +821,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		var e struct{ Error string }
-		_ = json.NewDecoder(resp.Body).Decode(&e)
+		_ = json.NewDecoder(io.LimitReader(resp.Body, maxClientBody)).Decode(&e)
 		if e.Error == "" {
 			e.Error = resp.Status
 		}
@@ -636,7 +830,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return json.NewDecoder(io.LimitReader(resp.Body, maxClientBody)).Decode(out)
 }
 
 // AsPeer turns a search result into a catalog entry candidate (not saved).

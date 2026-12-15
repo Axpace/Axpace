@@ -379,12 +379,10 @@ func newWhoamiCmd() *cobra.Command {
 			} else {
 				fmt.Fprintln(out, "공개 입구: 닫힘 (axpace serve --public <터널 주소>)")
 			}
-			if effDir := e.cfg.Directory.EffectiveURL(directory.DefaultURL); effDir != "" {
-				var st hub.DirectoryStatus
-				if err := e.admin(cmd.Context(), "/axpace/api/directory", &st); err == nil {
-					fmt.Fprintf(out, "디렉터리: %s\n", effDir)
-					printDirStatus(out, st)
-				}
+			var st hub.DirectoryStatus
+			if err := e.admin(cmd.Context(), "/axpace/api/directory", &st); err == nil && st.URL != "" {
+				fmt.Fprintf(out, "디렉터리: %s\n", st.URL)
+				printDirStatus(out, st)
 			}
 			return nil
 		},
