@@ -332,7 +332,7 @@ func resolveMailboxSpace(e *env, flagSpace string, required bool) (string, error
 	}
 	var mailboxes []config.Space
 	for _, s := range e.cfg.Spaces {
-		if s.Runner == config.RunnerMailbox {
+		if config.UsesMailbox(s.Runner) {
 			mailboxes = append(mailboxes, s)
 		}
 	}

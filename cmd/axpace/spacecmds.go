@@ -2,20 +2,36 @@ package main
 
 import (
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/axpace/axpace/internal/auth"
+	"github.com/axpace/axpace/internal/catalog"
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/hub"
 )
 
 func newSpaceCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "space", Short: "작업 공간(스페이스) 관리"}
-	cmd.AddCommand(newSpaceAddCmd(), newSpaceListCmd(), newSpaceRmCmd(), newSpacePublishCmd(), newSpaceUnpublishCmd())
+	cmd.AddCommand(
+		newSpaceAddCmd(),
+		newSpaceListCmd(),
+		newSpaceRmCmd(),
+		newSpacePublishCmd(),
+		newSpaceUnpublishCmd(),
+		newSpaceLoginCmd(),
+		newSpaceLogoutCmd(),
+		newSpaceAuthCmd(),
+		newSpaceBridgeCmd(),
+	)
 	return cmd
 }
 
@@ -27,6 +43,9 @@ func newSpaceAddCmd() *cobra.Command {
 		Example: `  axpace space add review --runner claude --cwd ~/work/game --description "게임 코드 리뷰"
   axpace space add tester --runner codex --cwd ~/work/game --description "테스트와 리팩토링"
   axpace space add worker --runner mailbox --cwd ~/work/app --description "열려있는 세션이 직접 일감 수령"
+  axpace space add duet --runner remote-a2a --url https://duet.example.com --description "원격 개인 A2A 에이전트"
+  axpace space add cloud --runner remote-bridge --description "MCP 커넥터로 연결되는 원격 에이전트"
+  axpace space add designer --runner human --description "사람이 직접 inbox에서 확인·편집해 응답"
   axpace space add alpha --runner echo                                       # 테스트용 echo`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -42,7 +61,26 @@ func newSpaceAddCmd() *cobra.Command {
 			if err := config.ValidateRunner(s.Runner); err != nil {
 				return err
 			}
-			if s.Runner != config.RunnerEcho {
+			switch s.Runner {
+			case config.RunnerRemoteA2A:
+				s.URL = strings.TrimRight(strings.TrimSpace(s.URL), "/")
+				u, err := url.Parse(s.URL)
+				if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+					return fmt.Errorf("remote-a2a 러너에는 올바른 http(s) --url이 필요합니다: %q", s.URL)
+				}
+				s.Cwd = ""
+			case config.RunnerEcho:
+				s.Cwd = ""
+			case config.RunnerRemoteBridge, config.RunnerHuman:
+				if s.Cwd != "" {
+					if s.Cwd, err = filepath.Abs(s.Cwd); err != nil {
+						return err
+					}
+					if fi, err := os.Stat(s.Cwd); err != nil || !fi.IsDir() {
+						return fmt.Errorf("스페이스 폴더가 없습니다: %s", s.Cwd)
+					}
+				}
+			default:
 				if s.Cwd == "" {
 					s.Cwd = "."
 				}
@@ -64,7 +102,11 @@ func newSpaceAddCmd() *cobra.Command {
 			if s.Cwd != "" {
 				fmt.Fprintf(out, "  스페이스 폴더: %s\n", s.Cwd)
 			}
-			if s.Runner == config.RunnerClaude || s.Runner == config.RunnerCodex {
+			if s.URL != "" {
+				fmt.Fprintf(out, "  원격 주소: %s\n", s.URL)
+			}
+			switch s.Runner {
+			case config.RunnerClaude, config.RunnerCodex:
 				bin := s.Bin
 				if bin == "" {
 					bin = s.Runner
@@ -73,15 +115,33 @@ func newSpaceAddCmd() *cobra.Command {
 					fmt.Fprintf(out, "  주의: %q 실행 파일을 PATH에서 찾지 못했습니다 (실행 전 설치하거나 --bin을 지정하세요)\n", bin)
 				}
 				fmt.Fprintf(out, "  요청 보내기: axpace send %s \"...\"\n", s.Name)
-			} else if s.Runner == config.RunnerMailbox {
+			case config.RunnerMailbox:
 				fmt.Fprintf(out, "  일감 받기: axpace work watch --space %s --claim\n", s.Name)
+			case config.RunnerRemoteA2A:
+				if card, err := catalog.FetchCard(cmd.Context(), &http.Client{Timeout: 5 * time.Second}, s.URL); err == nil {
+					if schemes := auth.InspectCard(card); len(schemes) > 0 {
+						fmt.Fprintf(out, "  인증 필요: axpace space login %s  (스킴: %s)\n", s.Name, schemes[0].Details)
+					}
+				} else {
+					fmt.Fprintf(out, "  참고: 아직 Agent Card를 확인하지 못했습니다 (%v)\n", err)
+				}
+				fmt.Fprintf(out, "  로그인: axpace space login %s   보내기: axpace send %s \"...\"\n", s.Name, s.Name)
+			case config.RunnerRemoteBridge:
+				st := auth.DefaultStore(e.home)
+				if tok, err := auth.NewSecret(); err == nil {
+					_ = st.Set(s.Name, auth.Credential{Scheme: auth.BridgeScheme, Type: "bridge", Secret: tok})
+					fmt.Fprintf(out, "  브리지 토큰 생성됨 (%s). 커넥터 정보 확인: axpace space bridge %s\n", st.Backend(), s.Name)
+				}
+			case config.RunnerHuman:
+				fmt.Fprintf(out, "  요청 확인: axpace inbox   응답하기: axpace respond <task-id> --edit\n")
 			}
 			return e.reloadHub(cmd.Context(), out)
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&s.Runner, "runner", config.RunnerClaude, "에이전트 러너: claude (기본), codex, mailbox (수동 수령), echo (테스트용)")
-	f.StringVar(&s.Cwd, "cwd", "", "스페이스 작업 폴더 (기본: 현재 폴더)")
+	f.StringVar(&s.Runner, "runner", config.RunnerClaude, "에이전트 러너: claude (기본), codex, mailbox, remote-a2a, remote-bridge, human, echo")
+	f.StringVar(&s.Cwd, "cwd", "", "스페이스 작업 폴더 (claude/codex/mailbox 기본: 현재 폴더)")
+	f.StringVar(&s.URL, "url", "", "remote-a2a 스페이스의 원격 A2A 엔드포인트/카드 URL")
 	f.StringVar(&s.Model, "model", "", "러너에 넘길 모델 이름 (선택)")
 	f.StringVar(&s.Bin, "bin", "", "러너 실행 파일 경로 (기본: PATH의 claude/codex)")
 	f.StringVar(&s.Description, "description", "", "스페이스 용도 설명 (다른 에이전트가 보고 고름)")
@@ -107,7 +167,7 @@ func newSpaceListCmd() *cobra.Command {
 				isLive[r.Name] = true
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "이름\t러너\t상태\t폴더\t설명")
+			fmt.Fprintln(w, "이름\t러너\t상태\t폴더/주소\t설명")
 			for _, s := range e.cfg.Spaces {
 				state := "중지됨"
 				if isLive[s.Name] {
@@ -122,7 +182,11 @@ func newSpaceListCmd() *cobra.Command {
 				if s.Model != "" {
 					runner += " (" + s.Model + ")"
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Name, runner, state, orDash(s.Cwd), s.Description)
+				loc := s.Cwd
+				if loc == "" && s.URL != "" {
+					loc = s.URL
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Name, runner, state, orDash(loc), s.Description)
 			}
 			return w.Flush()
 		},

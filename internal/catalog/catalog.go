@@ -65,6 +65,42 @@ func Fetch(ctx context.Context, client *http.Client, rawURL string) (store.Peer,
 	return fromCard(ctx, client, base, base)
 }
 
+// FetchCard retrieves an A2A AgentCard from rawURL, which may be a base URL
+// (resolved via /.well-known/agent-card.json) or a direct card URL.
+func FetchCard(ctx context.Context, client *http.Client, rawURL string) (*a2a.AgentCard, error) {
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(rawURL), "/"))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("http(s) 주소가 아닙니다: %s", rawURL)
+	}
+	base := u.String()
+	candidates := []string{base}
+	if !strings.HasSuffix(u.Path, ".json") {
+		candidates = []string{base + a2asrv.WellKnownAgentCardPath, base}
+	}
+	var lastErr error
+	for _, cu := range candidates {
+		raw, err := get(ctx, client, cu)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		var card a2a.AgentCard
+		if err := json.Unmarshal(raw, &card); err != nil {
+			lastErr = fmt.Errorf("에이전트 카드를 읽을 수 없습니다 (%s): %w", cu, err)
+			continue
+		}
+		if len(card.SupportedInterfaces) == 0 || card.SupportedInterfaces[0].URL == "" {
+			lastErr = fmt.Errorf("카드 %q에 접속 주소가 없습니다", card.Name)
+			continue
+		}
+		return &card, nil
+	}
+	return nil, fmt.Errorf("에이전트 카드를 받을 수 없습니다 (%s): %w", rawURL, lastErr)
+}
+
 func fromDirectory(ctx context.Context, base string, dir Directory) (store.Peer, error) {
 	pub, err := dir.JWKS.KeyFor(dir.HubID)
 	if err != nil {

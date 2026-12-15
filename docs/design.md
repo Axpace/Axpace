@@ -1,6 +1,6 @@
 # Axpace 설계 문서 (v3)
 
-> 상태: 4단계 + 중앙 디렉터리 + Space 모델 & 네이티브 CLI 실행기(claude/codex) 반영 · 작성일 2026-12-11 · 갱신 2026-12-14
+> 상태: 5단계(원격 개인 스페이스, 원격 인증, A2A 푸시 웹훅) 완료 · 작성일 2026-12-11 · 갱신 2026-12-15
 >
 > 기준 버전: A2A 프로토콜 **v1.0**, [a2aproject/a2a-go](https://github.com/a2aproject/a2a-go) **v2.9.0** (`github.com/a2aproject/a2a-go/v2`, Go 1.26 이상)
 
@@ -112,9 +112,9 @@ CLI에서 직접 요청할 때도 같다. `axpace find "캐릭터 컨셉 아트 
 | `codex` | Codex CLI | 요청 시 Space 폴더에서 `codex exec --json --sandbox workspace-write` 직접 실행, `exec resume`으로 대화 유지 | `CLI` (`internal/executor/cli.go`) |
 | `mailbox` | 열려 있는 대화형 세션 | 세션이 `axpace work` CLI 또는 `axpace mcp`로 메일함에서 일감을 받아 처리하고 응답 | `Mailbox` (`internal/executor/mailbox.go`) |
 | `echo` | 테스트용 에코 스페이스 | 인메모리 즉시 응답 / `@대상` 전달 | `Echo` (`internal/executor/echo.go`) |
-| `remote-a2a` | 피어 스페이스, A2A 엔드포인트가 있는 원격 에이전트 | 허브가 A2A 클라이언트로 호출 | `Proxy` (`internal/executor/proxy.go`) |
-| `remote-bridge` | A2A가 없는 원격 개인 에이전트 | 원격 에이전트가 MCP 커넥터로 허브에 붙어 요청을 가져가고 응답 | `Mailbox` (이후 단계) |
-| `human` | 사람이 직접 처리하는 공개 스페이스 | 사용자가 CLI로 확인하고 응답 | `Mailbox` (이후 단계) |
+| `remote-a2a` | 피어 스페이스, A2A 엔드포인트가 있는 원격 개인 에이전트 | 허브가 A2A 클라이언트 + `auth.ClientInterceptor`(OS 키체인 자격 증명·자동 갱신)로 호출 | `Proxy` (`internal/executor/proxy.go`) |
+| `remote-bridge` | A2A가 없는 원격 개인 에이전트 | 원격 에이전트가 Streamable HTTP MCP 커넥터(`/bridge/<space>/mcp`, 256-bit Bearer 토큰)로 허브 메일함에 붙어 요청을 가져가고 응답 | `Mailbox` + `internal/hub/bridge.go` |
+| `human` | 사람이 직접 처리하는 스페이스 (비공개/공개) | 사용자가 `axpace inbox`에서 확인하고 `axpace respond [--edit\|--file\|--ask]`로 직접 편집·응답 | `Mailbox` (`internal/executor/mailbox.go`) |
 
 `human` 종류는 전문가가 에이전트 없이도, 또는 에이전트 결과를 직접 다듬어서 보내고 싶을 때 쓴다. 요청자 입장에서는 똑같은 A2A 에이전트로 보인다.
 
@@ -274,7 +274,10 @@ axpace token                                  # TCP 입구용 토큰
 axpace whoami                                 # 허브 ID, 공개 URL, 공유 링크
 
 # 내 스페이스
-axpace space add <name> [--runner claude|codex|mailbox|echo] [--cwd DIR] [--model MODEL] [--bin PATH] [--description "..."]
+axpace space add <name> [--runner claude|codex|mailbox|remote-a2a|remote-bridge|human|echo] [--cwd DIR] [--url URL] [--model MODEL] [--bin PATH] [--description "..."]
+axpace space login <name> [--scheme ...] [--api-key ...] [--token ...] [--client-id ...]   # remote-a2a 인증 (OS 키체인)
+axpace space logout <name> | auth <name>                                                   # 원격 인증 삭제·확인
+axpace space bridge <name> [--rotate] [--json]                                             # remote-bridge MCP 커넥터 URL·토큰
 axpace space publish <name> [--skill ...] [--tags ...] [--output ...] [--approval auto|manual|deny] [--per-day N]
 axpace space unpublish <name>
 axpace space list | rm <name>
@@ -301,13 +304,13 @@ axpace task list | get <id> | watch <id> | tree [id] | cancel <id>
 axpace rate <task-id> good|bad                # 결과 평가
 
 # 받은 요청
-axpace inbox                                  # 승인 대기, 질문, 상대 선택·전송 확인
+axpace inbox                                  # 승인 대기, 질문, 상대 선택·전송 확인, human 직접 응답 요청
+axpace respond <task-id> [<응답|->] [--edit] [--file PATH] [--ask <질문>] [--fail <사유>]   # human 스페이스 응답
 axpace choose <확인 ID> <번호|peer/agent> | axpace choose <확인 ID> --cancel
 axpace approve <task-id> | reject <task-id> "사유"
 axpace reply <task-id> "답변" [--file PATH]
 
 axpace mcp --as <agent>                       # stdio MCP 서버
-axpace log [--follow]
 ```
 
 ## 10. 코드 구조 (2단계 기준 제안)
@@ -367,6 +370,7 @@ internal/config/
 | 2026-12-14 | ACP 제거 및 메일함 전환 | 서드파티 ACP 어댑터(`local-acp`, `a2aacp`)를 제거하고 `local` (`Mailbox`) 실행기로 전환. 작업 디렉터리에서 이미 실행 중인 에이전트가 `axpace work watch --claim` / `done` / `ask` / `fail` CLI(스킬) 또는 `axpace mcp --as <이름>`으로 일감을 직접 받아 처리한다 |
 | 2026-12-14 | 재시작 복구 및 CLI 편의 기능 | 허브 재시작 시 로컬 메일함·승인 대기·`input-required`·피어 폴링을 SQLite에서 복구(`Hub.Recover`). `task watch`, `task tree`, `tunnel`, `autostart` CLI 추가. 중·장기 로드맵은 [docs/roadmap.md](roadmap.md)로 분리 |
 | 2026-12-14 | Space 모델 전환 및 네이티브 CLI 러너 | `agent` 등록 개념을 `space`(작업용 폴더)로 완전 교체(`axpace space add/list/rm/publish/unpublish`, `config.yaml`의 `spaces:`). `agent`는 Space 안에서 실행되는 세션으로 정의. `claude`/`codex` 네이티브 CLI 러너(`internal/executor/cli.go`)와 `cli_sessions` 영속화 추가 (PTY/TUI 및 멀티플렉서 자동 깨우기 없이 요청 시 직접 실행·`--resume` 유지) |
+| 2026-12-15 | 5단계 원격 개인 스페이스 & 실시간 푸시 웹훅 | `remote-a2a`(OAuth2 PKCE/Client Credentials/Device Code, OIDC, API Key, HTTP Auth + OS 키체인 `internal/auth` + `axpace space login/logout/auth`), `remote-bridge`(Streamable HTTP MCP `/bridge/<space>/mcp` + 256-bit Bearer 토큰 + 인라인 base64 첨부), `human`(`axpace inbox` 전용 섹션 + `axpace respond [--edit]`), A2A 푸시 웹훅 송·수신(`/axpace/push/{task}`, SQLite `push_configs`, SSRF 가드) 구현 |
 
 ## 참고
 

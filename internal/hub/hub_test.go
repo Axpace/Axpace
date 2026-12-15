@@ -180,19 +180,26 @@ func TestCardAndUnknownAgentHeader(t *testing.T) {
 }
 
 func TestUnknownRunnerRejected(t *testing.T) {
-	_, err := hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Spaces: []config.Space{{Name: "c", Runner: "remote-a2a"}}})
-	if err == nil || !strings.Contains(err.Error(), "peer add") {
-		t.Fatalf("err = %v", err)
+	_, err := hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Spaces: []config.Space{{Name: "c", Runner: config.RunnerRemoteA2A}}})
+	if err == nil || !strings.Contains(err.Error(), "--url") {
+		t.Fatalf("remote-a2a without url: err = %v", err)
 	}
 	_, err = hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Spaces: []config.Space{{Name: "c", Runner: "unknown-runner"}}})
 	if err == nil {
 		t.Fatalf("unknown runner: expected error")
 	}
-	h, err := hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Spaces: []config.Space{{Name: "c", Runner: config.RunnerMailbox}}})
-	if err != nil {
-		t.Fatalf("mailbox runner: err = %v", err)
+	for _, sc := range []config.Space{
+		{Name: "m", Runner: config.RunnerMailbox},
+		{Name: "r", Runner: config.RunnerRemoteA2A, URL: "https://remote.example.com"},
+		{Name: "b", Runner: config.RunnerRemoteBridge},
+		{Name: "h", Runner: config.RunnerHuman},
+	} {
+		h, err := hub.New(hub.Options{Socket: "/tmp/x.sock", DB: newDB(t), Spaces: []config.Space{sc}})
+		if err != nil {
+			t.Fatalf("%s runner: err = %v", sc.Runner, err)
+		}
+		_ = h.Close(context.Background())
 	}
-	_ = h.Close(context.Background())
 }
 
 func adminTasks(t *testing.T, sock string) []hub.TaskInfo {

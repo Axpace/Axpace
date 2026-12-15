@@ -37,22 +37,45 @@ type RemoteClient interface {
 	Destroy() error
 }
 
-// Links stores which task on the other hub a local task stands for.
+// Links stores which task on the other hub/server a local task stands for.
 type Links interface {
 	PutLink(ctx context.Context, l store.RemoteLink) error
 	Link(ctx context.Context, localTask string) (store.RemoteLink, bool, error)
 	RemoteContext(ctx context.Context, peerAgent, localContext string) (string, error)
 }
 
-// Proxy stands in for another person's agent on this hub: like a forwarding desk, it passes each
-// request to the other hub, keeps checking on it and copies the answer, questions and files back
-// into a local task. Requests only reach it after the user confirmed them (the hub checks that).
+// PushSubscription is a live webhook listener for one local task.
+type PushSubscription struct {
+	Config *a2a.PushConfig
+	Token  string
+	Events <-chan a2a.Event
+	Close  func()
+}
+
+// PushReceiver registers per-task push webhook callbacks on the hub's public entrance.
+type PushReceiver interface {
+	// Subscribe returns a push subscription for localTask (reusing existingToken if non-empty),
+	// or (nil, nil) if this hub has no public URL for receiving push webhooks.
+	Subscribe(localTask a2a.TaskID, existingToken string) (*PushSubscription, error)
+}
+
+// Proxy stands in for a remote A2A agent on this hub — either another person's peer agent
+// (peer/space, gated by user confirmation) or the user's own remote-a2a space (authenticated
+// via `axpace space login`). It forwards requests, listens for push webhooks (when available)
+// with polling fallback, and copies results, questions, and files back into a local task.
 type Proxy struct {
-	// Ref is the agent's name in the catalog, peer/agent.
+	// Ref is the target's name: peer/space (peer) or space (remote-a2a).
 	Ref string
-	// Dial connects to the other hub's agent, signing every request with the hub key.
+	// PersonalSpace is true for the user's own remote-a2a space (false for another person's peer).
+	PersonalSpace bool
+	// Dial connects to the remote A2A agent.
 	Dial  func(ctx context.Context, sub string) (RemoteClient, error)
 	Links Links
+	// CanPush optionally reports whether the remote card advertises PushNotifications.
+	// Nil means attempt push whenever Push is non-nil.
+	CanPush func() bool
+	// Push registers webhook callbacks when this hub has a public URL.
+	Push PushReceiver
 	// FilesDir receives the files the agent returns: FilesDir/<local task>/<name>.
 	FilesDir string
 	// PollMin and PollMax bound how often the remote task is checked (default 1s and 15s).
@@ -74,8 +97,9 @@ func (p *Proxy) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Se
 			msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(err.Error()))
 			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateFailed, msg), nil)
 		}
-		sub, _ := ec.Message.Metadata[MetaFrom].(string)
-		c, err := p.Dial(ctx, strings.TrimPrefix(sub, "agent:"))
+		subName, _ := ec.Message.Metadata[MetaFrom].(string)
+		subName = strings.TrimPrefix(strings.TrimPrefix(subName, "space:"), "agent:")
+		c, err := p.Dial(ctx, subName)
 		if err != nil {
 			fail(fmt.Errorf("%s에 연결할 수 없습니다: %w", p.Ref, err))
 			return
@@ -87,14 +111,17 @@ func (p *Proxy) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Se
 			fail(err)
 			return
 		}
+		meta := map[string]any{
+			MetaHops: Hops(ec.Message),
+		}
+		if !p.PersonalSpace {
+			meta[MetaCredits] = 0
+		}
 		out := &a2a.Message{
-			ID:    a2a.NewMessageID(),
-			Role:  a2a.MessageRoleUser,
-			Parts: ec.Message.Parts,
-			Metadata: map[string]any{
-				MetaCredits: 0,
-				MetaHops:    Hops(ec.Message),
-			},
+			ID:       a2a.NewMessageID(),
+			Role:     a2a.MessageRoleUser,
+			Parts:    p.outgoingParts(ec.Message.Parts),
+			Metadata: meta,
 		}
 		if linked {
 			out.TaskID, out.ContextID = a2a.TaskID(link.RemoteTask), link.RemoteContext
@@ -104,7 +131,33 @@ func (p *Proxy) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Se
 		} else {
 			out.ContextID = rc
 		}
-		res, err := c.SendMessage(ctx, &a2a.SendMessageRequest{Message: out, Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
+
+		// Subscribe for push webhooks if this hub has a public URL and the remote supports push.
+		var pushSub *PushSubscription
+		if p.Push != nil && (p.CanPush == nil || p.CanPush()) {
+			if s, perr := p.Push.Subscribe(ec.TaskID, link.PushToken); perr == nil && s != nil {
+				pushSub = s
+				defer func() {
+					if pushSub != nil {
+						pushSub.Close()
+					}
+				}()
+			}
+		}
+
+		sendCfg := &a2a.SendMessageConfig{ReturnImmediately: true}
+		if pushSub != nil {
+			sendCfg.PushConfig = pushSub.Config
+		}
+		res, err := c.SendMessage(ctx, &a2a.SendMessageRequest{Message: out, Config: sendCfg})
+		if err != nil && pushSub != nil && isPushUnsupported(err) {
+			// Remote server declined push notifications; gracefully retry without PushConfig.
+			p.log().Debug("상대 서버가 푸시 알림을 지원하지 않아 폴링으로 전환합니다", "ref", p.Ref, "err", err)
+			pushSub.Close()
+			pushSub = nil
+			sendCfg.PushConfig = nil
+			res, err = c.SendMessage(ctx, &a2a.SendMessageRequest{Message: out, Config: sendCfg})
+		}
 		if err != nil {
 			fail(fmt.Errorf("%s에게 보내기 실패: %w", p.Ref, err))
 			return
@@ -127,17 +180,76 @@ func (p *Proxy) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Se
 			fail(fmt.Errorf("예상하지 못한 응답 %T", res))
 			return
 		}
-		if err := p.Links.PutLink(ctx, store.RemoteLink{LocalTask: string(ec.TaskID), LocalContext: ec.ContextID,
-			PeerAgent: p.Ref, RemoteTask: string(remote.ID), RemoteContext: remote.ContextID}); err != nil {
+		pushToken := link.PushToken
+		if pushSub != nil {
+			pushToken = pushSub.Token
+		}
+		if err := p.Links.PutLink(ctx, store.RemoteLink{
+			LocalTask:     string(ec.TaskID),
+			LocalContext:  ec.ContextID,
+			PeerAgent:     p.Ref,
+			RemoteTask:    string(remote.ID),
+			RemoteContext: remote.ContextID,
+			PushToken:     pushToken,
+		}); err != nil {
 			fail(err)
 			return
 		}
-		p.follow(ctx, ec, c, remote, yield)
+		p.follow(ctx, ec, c, remote, pushSub, yield)
 	}
 }
 
+func isPushUnsupported(err error) bool {
+	if errors.Is(err, a2a.ErrPushNotificationNotSupported) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "push notification") || strings.Contains(low, "push_notification")
+}
+
+// outgoingParts expands local file:// URL parts into inline Raw bytes for personal remote-a2a spaces
+// (peers already read files via proposals, while direct `axpace send <remote-a2a> --file ...` passes file:// URLs).
+func (p *Proxy) outgoingParts(parts []*a2a.Part) []*a2a.Part {
+	if !p.PersonalSpace {
+		return parts
+	}
+	out := make([]*a2a.Part, 0, len(parts))
+	for _, part := range parts {
+		u, ok := part.Content.(a2a.URL)
+		if !ok {
+			out = append(out, part)
+			continue
+		}
+		pu, err := url.Parse(string(u))
+		if err != nil || pu.Scheme != "file" || pu.Path == "" {
+			out = append(out, part)
+			continue
+		}
+		b, err := os.ReadFile(pu.Path)
+		if err != nil {
+			out = append(out, part)
+			continue
+		}
+		np := a2a.NewRawPart(b)
+		np.Filename = part.Filename
+		if np.Filename == "" {
+			np.Filename = filepath.Base(pu.Path)
+		}
+		np.MediaType = part.MediaType
+		if np.MediaType == "" {
+			np.MediaType = mime.TypeByExtension(filepath.Ext(np.Filename))
+		}
+		if np.MediaType == "" {
+			np.MediaType = "application/octet-stream"
+		}
+		out = append(out, np)
+	}
+	return out
+}
+
 // follow mirrors the remote task into the local one until it ends or asks a question.
-func (p *Proxy) follow(ctx context.Context, ec *a2asrv.ExecutorContext, c RemoteClient, remote *a2a.Task, yield func(a2a.Event, error) bool) {
+// When pushSub is non-nil, webhook events wake follow immediately instead of waiting for poll intervals.
+func (p *Proxy) follow(ctx context.Context, ec *a2asrv.ExecutorContext, c RemoteClient, remote *a2a.Task, pushSub *PushSubscription, yield func(a2a.Event, error) bool) {
 	pollMin, pollMax := p.PollMin, p.PollMax
 	if pollMin <= 0 {
 		pollMin = time.Second
@@ -154,6 +266,10 @@ func (p *Proxy) follow(ctx context.Context, ec *a2asrv.ExecutorContext, c Remote
 				}
 			}
 		}
+	}
+	var pushCh <-chan a2a.Event
+	if pushSub != nil {
+		pushCh = pushSub.Events
 	}
 	lastState, lastNote := a2a.TaskStateUnspecified, ""
 	delay := pollMin
@@ -179,16 +295,7 @@ func (p *Proxy) follow(ctx context.Context, ec *a2asrv.ExecutorContext, c Remote
 		}
 		switch {
 		case st.Terminal() || st == a2a.TaskStateInputRequired || st == a2a.TaskStateAuthRequired:
-			if st == a2a.TaskStateAuthRequired {
-				st = a2a.TaskStateFailed
-				note = "상대 에이전트가 추가 인증을 요구합니다: " + note
-			}
-			var msg *a2a.Message
-			if remote.Status.Message != nil {
-				msg = a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, p.localParts(ec, remote.Status.Message.Parts)...)
-			} else if st == a2a.TaskStateRejected && note == "" {
-				msg = a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart("상대가 요청을 거절했습니다"))
-			}
+			st, msg := p.finalStatusMessage(ec, st, remote.Status.Message, note)
 			yield(a2a.NewStatusUpdateEvent(ec, st, msg), nil)
 			return
 		case st != lastState || note != lastNote:
@@ -207,10 +314,78 @@ func (p *Proxy) follow(ctx context.Context, ec *a2asrv.ExecutorContext, c Remote
 			delay = pollMin
 		}
 
+		waitFor := delay
+		if pushCh != nil {
+			// Push webhook is active: only poll slowly as a safety net against dropped webhooks.
+			waitFor = max(pollMax*4, 60*time.Second)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(delay):
+		case pev, ok := <-pushCh:
+			if !ok {
+				pushCh = nil
+				continue
+			}
+			switch v := pev.(type) {
+			case *a2a.Task:
+				failures = 0
+				remote = v
+				continue
+			case *a2a.TaskArtifactUpdateEvent:
+				if v.Artifact != nil && !seen[v.Artifact.ID] {
+					seen[v.Artifact.ID] = true
+					ev := a2a.NewArtifactEvent(ec, p.localParts(ec, v.Artifact.Parts)...)
+					ev.Artifact.Name, ev.Artifact.Description = v.Artifact.Name, v.Artifact.Description
+					ev.Artifact.Metadata = map[string]any{"axpace/remoteArtifact": string(v.Artifact.ID)}
+					ev.LastChunk = true
+					if !yield(ev, nil) {
+						return
+					}
+				}
+				continue
+			case *a2a.TaskStatusUpdateEvent:
+				pst := v.Status.State
+				pnote := ""
+				if v.Status.Message != nil {
+					pnote = TextOf(v.Status.Message)
+				}
+				if pst.Terminal() || pst == a2a.TaskStateInputRequired || pst == a2a.TaskStateAuthRequired {
+					// Fetch full remote task once so we never miss artifacts not sent as separate events.
+					if t, err := c.GetTask(ctx, &a2a.GetTaskRequest{ID: remote.ID}); err == nil && t != nil {
+						remote = t
+						continue
+					}
+					st, msg := p.finalStatusMessage(ec, pst, v.Status.Message, pnote)
+					yield(a2a.NewStatusUpdateEvent(ec, st, msg), nil)
+					return
+				}
+				if pst != lastState || pnote != lastNote {
+					if pnote == "" && pst == a2a.TaskStateSubmitted {
+						pnote = "상대 허브가 요청을 받았습니다"
+					}
+					var msg *a2a.Message
+					if pnote != "" {
+						msg = a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(pnote))
+					}
+					if !yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateWorking, msg), nil) {
+						return
+					}
+					lastState, lastNote = pst, pnote
+				}
+				continue
+			case *a2a.Message:
+				parts := p.localParts(ec, v.Parts)
+				msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, parts...)
+				art := a2a.NewArtifactEvent(ec, parts...)
+				art.LastChunk = true
+				if yield(art, nil) {
+					yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCompleted, msg), nil)
+				}
+				return
+			}
+			continue
+		case <-time.After(waitFor):
 		}
 		delay = min(delay*2, pollMax)
 		t, err := c.GetTask(ctx, &a2a.GetTaskRequest{ID: remote.ID})
@@ -231,6 +406,27 @@ func (p *Proxy) follow(ctx context.Context, ec *a2asrv.ExecutorContext, c Remote
 		failures = 0
 		remote = t
 	}
+}
+
+func (p *Proxy) finalStatusMessage(ec *a2asrv.ExecutorContext, st a2a.TaskState, orig *a2a.Message, note string) (a2a.TaskState, *a2a.Message) {
+	if st == a2a.TaskStateAuthRequired {
+		st = a2a.TaskStateFailed
+		if p.PersonalSpace {
+			text := fmt.Sprintf("원격 스페이스 인증이 필요합니다 (`axpace space login %s`)", p.Ref)
+			if note != "" {
+				text += ": " + note
+			}
+			return st, a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(text))
+		}
+		return st, a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart("상대 에이전트가 추가 인증을 요구합니다: "+note))
+	}
+	if orig != nil {
+		return st, a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, p.localParts(ec, orig.Parts)...)
+	}
+	if st == a2a.TaskStateRejected && note == "" {
+		return st, a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart("상대가 요청을 거절했습니다"))
+	}
+	return st, nil
 }
 
 // localParts keeps text and data as they are and saves files to disk, replacing them with
@@ -279,22 +475,31 @@ func (p *Proxy) save(taskID string, i int, part *a2a.Part, raw []byte) (string, 
 	return path, os.WriteFile(path, raw, 0o600)
 }
 
-// Resume polls an unfinished remote task recovered after a hub restart and persists updates
-// via persist until the remote task reaches a terminal or input-required state (or ctx ends).
+// Resume follows an unfinished remote task recovered after a hub restart (using push webhooks
+// if link.PushToken was set, with polling fallback) and persists updates via persist.
 func (p *Proxy) Resume(ctx context.Context, localTask *a2a.Task, link store.RemoteLink, persist func(context.Context, a2a.TaskState, string, []*a2a.Artifact) error) {
 	if localTask == nil || link.RemoteTask == "" {
 		return
 	}
-	sub := ""
+	subName := ""
 	if len(localTask.History) > 0 {
-		sub = metaString(localTask.History[0], MetaFrom)
+		subName = metaString(localTask.History[0], MetaFrom)
 	}
-	c, err := p.Dial(ctx, strings.TrimPrefix(sub, "agent:"))
+	subName = strings.TrimPrefix(strings.TrimPrefix(subName, "space:"), "agent:")
+	c, err := p.Dial(ctx, subName)
 	if err != nil {
 		p.log().Warn("복구된 상대 작업 연결 실패", "agent", p.Ref, "task", localTask.ID, "err", err)
 		return
 	}
 	defer c.Destroy()
+
+	var pushCh <-chan a2a.Event
+	if p.Push != nil && link.PushToken != "" {
+		if sub, perr := p.Push.Subscribe(localTask.ID, link.PushToken); perr == nil && sub != nil {
+			defer sub.Close()
+			pushCh = sub.Events
+		}
+	}
 
 	ec := &a2asrv.ExecutorContext{TaskID: localTask.ID, ContextID: localTask.ContextID, StoredTask: localTask}
 	pollMin, pollMax := p.PollMin, p.PollMax
@@ -353,7 +558,11 @@ func (p *Proxy) Resume(ctx context.Context, localTask *a2a.Task, link store.Remo
 			case st.Terminal() || st == a2a.TaskStateInputRequired || st == a2a.TaskStateAuthRequired:
 				if st == a2a.TaskStateAuthRequired {
 					st = a2a.TaskStateFailed
-					note = "상대 에이전트가 추가 인증을 요구합니다: " + note
+					if p.PersonalSpace {
+						note = fmt.Sprintf("원격 스페이스 인증이 필요합니다 (`axpace space login %s`): %s", p.Ref, note)
+					} else {
+						note = "상대 에이전트가 추가 인증을 요구합니다: " + note
+					}
 				} else if st == a2a.TaskStateRejected && note == "" {
 					note = "상대가 요청을 거절했습니다"
 				}
@@ -368,10 +577,20 @@ func (p *Proxy) Resume(ctx context.Context, localTask *a2a.Task, link store.Remo
 				delay = pollMin
 			}
 		}
+		waitFor := delay
+		if pushCh != nil {
+			waitFor = max(pollMax*4, 60*time.Second)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(delay):
+		case _, ok := <-pushCh:
+			if !ok {
+				pushCh = nil
+			}
+			// Woke up by webhook: immediately re-sync remote state on next loop iteration.
+			continue
+		case <-time.After(waitFor):
 		}
 		delay = min(delay*2, pollMax)
 	}

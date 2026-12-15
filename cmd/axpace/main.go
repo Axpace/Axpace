@@ -33,6 +33,7 @@ func newRoot() *cobra.Command {
 		newTaskCmd(),
 		newInboxCmd(),
 		newReplyCmd(),
+		newRespondCmd(),
 		newMCPCmd(),
 		newStopCmd(),
 		newRestartCmd(),
