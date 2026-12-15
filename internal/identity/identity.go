@@ -63,6 +63,21 @@ func HubID(pub ed25519.PublicKey) string {
 	return "hub:" + hex.EncodeToString(sum[:8])
 }
 
+// ValidHubID reports whether s has the exact canonical form "hub:" + 16 lowercase hex chars.
+func ValidHubID(s string) bool {
+	rest, ok := strings.CutPrefix(s, "hub:")
+	if !ok || len(rest) != 16 {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 // HubIDOf returns the hub ID for a private key.
 func HubIDOf(priv ed25519.PrivateKey) string {
 	return HubID(priv.Public().(ed25519.PublicKey))

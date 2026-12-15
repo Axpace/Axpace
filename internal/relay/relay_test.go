@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/coder/websocket"
 
 	"github.com/axpace/axpace/internal/catalog"
 	"github.com/axpace/axpace/internal/config"
@@ -245,7 +246,7 @@ func TestRelayTwoHubA2AAndDirectoryE2E(t *testing.T) {
 	}
 
 	// 6. Test reconnect: drop relay-side sessions and verify client automatically reconnects!
-	_ = rs.Close()
+	_ = rs.DropAll()
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if rs.ConnectedHubs() == 1 {
@@ -254,4 +255,143 @@ func TestRelayTwoHubA2AAndDirectoryE2E(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 	}
 	t.Fatal("relay client did not reconnect after session drop")
+}
+
+func TestRelayHardeningAndEdgeCases(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Validate IsRelayedHubPath and catalog.DefaultName edge cases.
+	validID := "hub:0123456789abcdef"
+	if !relay.IsRelayedHubPath("/h/"+validID) || !relay.IsRelayedHubPath("/h/"+validID+"/") {
+		t.Fatal("expected valid relay hub path to pass")
+	}
+	for _, bad := range []string{"/h/hub:", "/h/hub:not-hex", "/h/hub:0123456789abcdef///", "/h/hub:0123456789abcdef/a/art"} {
+		if relay.IsRelayedHubPath(bad) {
+			t.Fatalf("expected invalid relay hub path %q to be rejected", bad)
+		}
+	}
+	if got := catalog.DefaultName(store.Peer{URL: "https://relay.example.com/h/" + validID + "/a/artist"}); got != "hub-01234567" {
+		t.Fatalf("DefaultName single card via relay = %q, want hub-01234567", got)
+	}
+
+	// 2. Plain HTTP GET with valid token (no Upgrade: websocket) returns 426 without polluting replay cache,
+	//    and replayed jti on WebSocket upgrade is rejected with 401.
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Start()
+	defer srv.Close()
+	rs := relay.NewServer(srv.URL)
+	rs.MaxHubs = 1
+	defer rs.Close()
+
+	// Capture proxied request paths via handler of hub1.
+	gotRawPaths := make(chan string, 2)
+	_, priv1, _ := ed25519.GenerateKey(rand.Reader)
+	hub1ID := identity.HubIDOf(priv1)
+	rsHandler := rs.Handler()
+	srv.Config.Handler = rsHandler
+
+	tok, err := identity.SignToken(priv1, srv.URL, "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+relay.ConnectPath, nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUpgradeRequired {
+		t.Fatalf("non-ws connect status = %d, want 426", resp.StatusCode)
+	}
+
+	// Same token can now upgrade over WebSocket (because 426 short-circuited before jti recording).
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + relay.ConnectPath
+	ws, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPClient: srv.Client(),
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + tok}},
+	})
+	if err != nil {
+		t.Fatalf("first ws dial failed: %v (resp=%v)", err, resp)
+	}
+	ws.Close(websocket.StatusNormalClosure, "")
+
+	// Replaying the exact same token on WebSocket must be rejected with 401.
+	_, resp, err = websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPClient: srv.Client(),
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + tok}},
+	})
+	if err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("replayed jti ws status = %v, err = %v, want 401", resp, err)
+	}
+
+	// 3. Connect hub1 via relay.Client and verify MaxHubs=1 rejects hub2, plus RawPath %2F preservation.
+	rc1 := &relay.Client{
+		RelayURL: srv.URL,
+		Key:      priv1,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotRawPaths <- r.URL.EscapedPath()
+			w.WriteHeader(http.StatusOK)
+		}),
+		HTTPClient: srv.Client(),
+	}
+	c1Ctx, c1Cancel := context.WithCancel(ctx)
+	defer c1Cancel()
+	c1Done := make(chan struct{})
+	go func() {
+		defer close(c1Done)
+		_ = rc1.Run(c1Ctx)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for rs.ConnectedHubs() < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("hub1 did not connect in time")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Second hub exceeds MaxHubs=1 -> 503.
+	_, priv2, _ := ed25519.GenerateKey(rand.Reader)
+	rc2 := &relay.Client{RelayURL: srv.URL, Key: priv2, Handler: http.NotFoundHandler(), HTTPClient: srv.Client()}
+	if err := rc2.ConnectOnce(ctx); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("second hub expected 503, got: %v", err)
+	}
+
+	// Percent-encoded %2F in tail stays preserved when proxying through relay.
+	resp, err = srv.Client().Get(srv.URL + "/h/" + hub1ID + "/axpace/push/task%2Fsub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("proxied %%2F path status = %d, want 200", resp.StatusCode)
+	}
+	select {
+	case got := <-gotRawPaths:
+		if got != "/axpace/push/task%2Fsub" {
+			t.Fatalf("proxied escaped path = %q, want /axpace/push/task%%2Fsub", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("did not observe proxied path on hub")
+	}
+
+	// Clean shutdown waits for relay client without error, and closed server rejects new dials.
+	c1Cancel()
+	select {
+	case <-c1Done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay client did not shut down cleanly")
+	}
+
+	_ = rs.Close()
+	tok3, _ := identity.SignToken(priv2, srv.URL, "", time.Now())
+	_, resp, err = websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPClient: srv.Client(),
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + tok3}},
+	})
+	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("closed relay expected 503, got resp=%v err=%v", resp, err)
+	}
 }
