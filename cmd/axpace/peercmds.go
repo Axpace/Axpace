@@ -593,6 +593,13 @@ func newSpacePublishCmd() *cobra.Command {
 		p                                     config.Publish
 		approval                              string
 		perDay, concurrent, maxInputMB, price int
+		isolationMode                         string
+		containerRuntime                      string
+		containerImage                        string
+		containerNetwork                      string
+		containerMemory                       string
+		containerCPUs                         string
+		containerEnv                          []string
 	)
 	cmd := &cobra.Command{
 		Use:   "publish <이름>",
@@ -600,9 +607,12 @@ func newSpacePublishCmd() *cobra.Command {
 		Long: "공개한 스페이스는 다른 사람의 요청을 승인 정책(auto, manual, deny)을 거쳐 받습니다.\n" +
 			"외부 요청은 전용 격리 폴더(~/.axpace/work/<이름>/<대화>)와 결과 폴더(out/) 안에서 실행되며,\n" +
 			"본래 스페이스 폴더나 로컬 MCP/소켓에 접근할 수 없습니다.\n" +
+			"claude/codex 스페이스는 --isolation(process, sandbox, container)으로 OS·컨테이너 격리를 추가할 수 있습니다.\n" +
 			"manual이면 axpace inbox에서 승인합니다.",
 		Example: `  axpace space publish artist --skill "2D 캐릭터 컨셉 아트" --tags art,character --output image/png
-  axpace space publish artist --approval auto --per-day 5`,
+  axpace space publish artist --approval auto --per-day 5
+  axpace space publish artist --isolation sandbox
+  axpace space publish artist --isolation container --container-image axpace-sandbox:latest --container-network bridge --container-env ANTHROPIC_API_KEY`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnv()
@@ -641,7 +651,66 @@ func newSpacePublishCmd() *cobra.Command {
 					p.Approval.Default = old.Approval.Default
 				}
 				p.Approval.Rules, p.Approval.Limits = old.Approval.Rules, old.Approval.Limits
+				p.Approval.Rules, p.Approval.Limits = old.Approval.Rules, old.Approval.Limits
 				p.Price = old.Price
+				p.Isolation = old.Isolation.Clone()
+			}
+			flags := cmd.Flags()
+			isoChanged := flags.Changed("isolation") ||
+				flags.Changed("container-runtime") ||
+				flags.Changed("container-image") ||
+				flags.Changed("container-network") ||
+				flags.Changed("container-memory") ||
+				flags.Changed("container-cpus") ||
+				flags.Changed("container-env")
+			if isoChanged {
+				modeTarget := p.Isolation.EffectiveMode()
+				if flags.Changed("isolation") {
+					modeTarget = isolationMode
+					if modeTarget == "" {
+						modeTarget = config.IsolationProcess
+					}
+				}
+				if modeTarget == config.IsolationProcess {
+					if flags.Changed("container-runtime") || flags.Changed("container-image") ||
+						flags.Changed("container-network") || flags.Changed("container-memory") ||
+						flags.Changed("container-cpus") || flags.Changed("container-env") {
+						return errors.New("컨테이너/네트워크 격리 옵션을 쓰려면 --isolation container(또는 --isolation sandbox)를 함께 지정하세요")
+					}
+					p.Isolation = nil
+				} else {
+					if p.Isolation == nil {
+						p.Isolation = &config.Isolation{}
+					}
+					if flags.Changed("isolation") {
+						p.Isolation.Mode = modeTarget
+					}
+					if flags.Changed("container-runtime") {
+						p.Isolation.Runtime = containerRuntime
+					}
+					if flags.Changed("container-image") {
+						p.Isolation.Image = containerImage
+					}
+					if flags.Changed("container-network") {
+						p.Isolation.Network = containerNetwork
+					}
+					if flags.Changed("container-memory") {
+						p.Isolation.Memory = containerMemory
+					}
+					if flags.Changed("container-cpus") {
+						p.Isolation.CPUs = containerCPUs
+					}
+					if flags.Changed("container-env") {
+						if len(containerEnv) == 1 && containerEnv[0] == "" {
+							p.Isolation.PassEnv = nil
+						} else {
+							p.Isolation.PassEnv = append([]string(nil), containerEnv...)
+						}
+					}
+					if err := config.ValidateIsolation(p.Isolation); err != nil {
+						return err
+					}
+				}
 			}
 			if p.Approval.Default == "" {
 				p.Approval.Default = config.ApproveManual
@@ -671,6 +740,22 @@ func newSpacePublishCmd() *cobra.Command {
 			if s.Runner != config.RunnerEcho {
 				fmt.Fprintf(out, "외부 요청 전용 폴더: %s\n", filepath.Join(e.home, config.WorkDir, s.Name))
 			}
+			if mode := p.Isolation.EffectiveMode(); mode != config.IsolationProcess {
+				iso := p.Isolation.WithDefaults()
+				if mode == config.IsolationContainer {
+					rt := iso.Runtime
+					if rt == "" {
+						rt = "자동 감지"
+					}
+					fmt.Fprintf(out, "외부 요청 격리: container (런타임: %s, 이미지: %s, 네트워크: %s, 메모리: %s, CPU: %s)\n",
+						rt, iso.Image, iso.Network, iso.Memory, iso.CPUs)
+				} else {
+					fmt.Fprintf(out, "외부 요청 격리: %s (네트워크: %s)\n", mode, iso.Network)
+				}
+				if s.Runner != config.RunnerClaude && s.Runner != config.RunnerCodex {
+					fmt.Fprintln(out, "참고: OS/컨테이너 격리는 claude·codex 러너의 외부 요청에만 적용됩니다.")
+				}
+			}
 			if pub := effectivePublicURL(e); pub == "" {
 				fmt.Fprintln(out, "공개 입구가 아직 닫혀 있습니다. 터널을 연 뒤: axpace serve --public <터널 주소>  (또는 axpace relay use <중계 주소>)")
 			} else {
@@ -690,6 +775,13 @@ func newSpacePublishCmd() *cobra.Command {
 	f.IntVar(&concurrent, "concurrent", 0, "동시에 처리할 요청 수 (기본 2)")
 	f.IntVar(&maxInputMB, "max-input-mb", 0, "요청 하나의 최대 크기 MB (기본 20)")
 	f.IntVar(&price, "price", 0, "요청당 크레딧 가격 (기본 0: 무료)")
+	f.StringVar(&isolationMode, "isolation", "", "외부 요청 격리 모드: process(기본), sandbox(macOS/Linux OS 샌드박스), container(Docker/Podman)")
+	f.StringVar(&containerRuntime, "container-runtime", "", "컨테이너 런타임: docker 또는 podman (기본: 자동 감지)")
+	f.StringVar(&containerImage, "container-image", "", "container 모드에서 실행할 이미지")
+	f.StringVar(&containerNetwork, "container-network", "", "sandbox/container 네트워크: none(기본, 차단) 또는 bridge")
+	f.StringVar(&containerMemory, "container-memory", "", "container 메모리 한도 (기본 2g)")
+	f.StringVar(&containerCPUs, "container-cpus", "", "container CPU 한도 (기본 2)")
+	f.StringArrayVar(&containerEnv, "container-env", nil, "컨테이너로 전달할 호스트 환경 변수 이름 (여러 번 지정 가능, AXPACE_* 제외)")
 	return cmd
 }
 

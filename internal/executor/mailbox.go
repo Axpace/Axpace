@@ -745,10 +745,7 @@ func (m *Mailbox) extractIncomingFiles(ec *a2asrv.ExecutorContext, remote bool, 
 	return out
 }
 
-func saveRawFile(dir string, i int, part *a2a.Part, raw []byte) (string, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
+func rawFileName(i int, part *a2a.Part) string {
 	name := filepath.Base(filepath.Clean("/" + part.Filename))
 	if name == "/" || name == "." || name == "" {
 		name = fmt.Sprintf("file-%d", i+1)
@@ -756,6 +753,14 @@ func saveRawFile(dir string, i int, part *a2a.Part, raw []byte) (string, error) 
 			name += exts[0]
 		}
 	}
+	return name
+}
+
+func saveRawFile(dir string, i int, part *a2a.Part, raw []byte) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	name := rawFileName(i, part)
 	path := filepath.Join(dir, name)
 	for n := 2; ; n++ {
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
@@ -765,6 +770,55 @@ func saveRawFile(dir string, i int, part *a2a.Part, raw []byte) (string, error) 
 		path = filepath.Join(dir, fmt.Sprintf("%s-%d%s", strings.TrimSuffix(name, ext), n, ext))
 	}
 	return path, os.WriteFile(path, raw, 0o600)
+}
+
+// SaveRawFileInRoot writes an attachment under <workDir>/<subDir>/ using os.OpenRoot and O_EXCL
+// so a symlink planted inside workDir cannot redirect host file writes outside the sandbox.
+func SaveRawFileInRoot(workDir, subDir string, i int, part *a2a.Part, raw []byte) (string, error) {
+	root, err := os.OpenRoot(workDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if fi, err := root.Lstat(subDir); err == nil {
+		if !fi.IsDir() {
+			return "", fmt.Errorf("%s/%s가 디렉터리가 아닙니다", workDir, subDir)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		if merr := root.Mkdir(subDir, 0o700); merr != nil {
+			return "", merr
+		}
+	} else {
+		return "", err
+	}
+	subRoot, err := root.OpenRoot(subDir)
+	if err != nil {
+		return "", err
+	}
+	defer subRoot.Close()
+
+	base := rawFileName(i, part)
+	candidate := base
+	for n := 2; ; n++ {
+		f, ferr := subRoot.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(ferr, os.ErrExist) {
+			ext := filepath.Ext(base)
+			candidate = fmt.Sprintf("%s-%d%s", strings.TrimSuffix(base, ext), n, ext)
+			continue
+		}
+		if ferr != nil {
+			return "", ferr
+		}
+		_, werr := f.Write(raw)
+		cerr := f.Close()
+		if werr != nil {
+			return "", werr
+		}
+		if cerr != nil {
+			return "", cerr
+		}
+		return filepath.Join(workDir, subDir, candidate), nil
+	}
 }
 
 func buildResultParts(text string, files []string, attachments []InlineAttachment, remote bool) ([]*a2a.Part, error) {
