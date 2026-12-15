@@ -33,10 +33,18 @@ const MaxResultBytes = 20 << 20
 // ErrWorkNotFound is returned when a task is not currently waiting in the mailbox.
 var ErrWorkNotFound = errors.New("메일함에 해당 작업이 없습니다")
 
-// WorkItem describes a task waiting for, or being processed by, a mailbox space session.
+// InlineAttachment is a file supplied directly in memory (e.g. from a remote-bridge MCP connector).
+type InlineAttachment struct {
+	Name      string
+	MediaType string
+	Data      []byte
+}
+
+// WorkItem describes a task waiting for, or being processed by, a mailbox/remote-bridge/human space.
 type WorkItem struct {
 	TaskID     string    `json:"taskId"`
 	Space      string    `json:"space"`
+	Runner     string    `json:"runner,omitempty"`
 	ContextID  string    `json:"contextId"`
 	From       string    `json:"from,omitempty"`
 	ParentTask string    `json:"parentTask,omitempty"`
@@ -67,10 +75,11 @@ type mailResult struct {
 }
 
 type mailAction struct {
-	kind  actionKind
-	text  string
-	files []string
-	resp  chan mailResult
+	kind        actionKind
+	text        string
+	files       []string
+	attachments []InlineAttachment
+	resp        chan mailResult
 }
 
 func (a mailAction) reply(item WorkItem, err error) {
@@ -93,6 +102,7 @@ type mailEntry struct {
 // or the Axpace MCP tools, processes it in its working directory, and submits the result.
 type Mailbox struct {
 	agent     string
+	runner    string
 	cwd       string
 	workSpace *WorkSpace
 	filesDir  string
@@ -118,6 +128,7 @@ func NewMailbox(space config.Space, d Deps) *Mailbox {
 	}
 	return &Mailbox{
 		agent:     space.Name,
+		runner:    space.Runner,
 		cwd:       space.Cwd,
 		workSpace: d.WorkSpace,
 		filesDir:  d.FilesDir,
@@ -160,6 +171,7 @@ func (m *Mailbox) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.
 			item: WorkItem{
 				TaskID:     string(ec.TaskID),
 				Space:      m.agent,
+				Runner:     m.runner,
 				ContextID:  ec.ContextID,
 				From:       from,
 				ParentTask: metaString(ec.Message, MetaParentTask),
@@ -233,7 +245,7 @@ func (m *Mailbox) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.
 					act.reply(cur, nil)
 
 				case actionDone:
-					parts, err := buildResultParts(act.text, act.files, remote)
+					parts, err := buildResultParts(act.text, act.files, act.attachments, remote)
 					if err != nil {
 						act.reply(WorkItem{}, err)
 						continue
@@ -362,6 +374,7 @@ func (m *Mailbox) Restore(task *a2a.Task) error {
 		item: WorkItem{
 			TaskID:     string(task.ID),
 			Space:      m.agent,
+			Runner:     m.runner,
 			ContextID:  task.ContextID,
 			From:       from,
 			ParentTask: metaString(firstMsg, MetaParentTask),
@@ -414,6 +427,17 @@ func (m *Mailbox) Has(taskID a2a.TaskID) bool {
 	defer m.mu.Unlock()
 	_, ok := m.items[taskID]
 	return ok
+}
+
+// Get returns the active WorkItem for taskID, or ErrWorkNotFound.
+func (m *Mailbox) Get(taskID a2a.TaskID) (WorkItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.items[taskID]
+	if !ok {
+		return WorkItem{}, ErrWorkNotFound
+	}
+	return e.item, nil
 }
 
 // List returns active work items matching status (empty or "all" returns both pending and claimed),
@@ -499,9 +523,22 @@ func (m *Mailbox) Complete(ctx context.Context, taskID a2a.TaskID, text string, 
 		return ErrWorkNotFound
 	}
 	if e.recovered {
-		return m.completeRecovered(ctx, e, text, files)
+		return m.completeRecovered(ctx, e, text, files, nil)
 	}
 	_, err := m.sendAction(ctx, e, mailAction{kind: actionDone, text: text, files: files})
+	return err
+}
+
+// CompleteInline finishes a task with text and inline binary attachments (used by remote-bridge MCP connectors).
+func (m *Mailbox) CompleteInline(ctx context.Context, taskID a2a.TaskID, text string, attachments []InlineAttachment) error {
+	e := m.entry(taskID)
+	if e == nil {
+		return ErrWorkNotFound
+	}
+	if e.recovered {
+		return m.completeRecovered(ctx, e, text, nil, attachments)
+	}
+	_, err := m.sendAction(ctx, e, mailAction{kind: actionDone, text: text, attachments: attachments})
 	return err
 }
 
@@ -575,8 +612,8 @@ func (m *Mailbox) claimRecovered(ctx context.Context, e *mailEntry) (WorkItem, e
 	return cur, nil
 }
 
-func (m *Mailbox) completeRecovered(ctx context.Context, e *mailEntry, text string, files []string) error {
-	parts, err := buildResultParts(text, files, e.item.Remote)
+func (m *Mailbox) completeRecovered(ctx context.Context, e *mailEntry, text string, files []string, attachments []InlineAttachment) error {
+	parts, err := buildResultParts(text, files, attachments, e.item.Remote)
 	if err != nil {
 		return err
 	}
@@ -730,7 +767,7 @@ func saveRawFile(dir string, i int, part *a2a.Part, raw []byte) (string, error) 
 	return path, os.WriteFile(path, raw, 0o600)
 }
 
-func buildResultParts(text string, files []string, remote bool) ([]*a2a.Part, error) {
+func buildResultParts(text string, files []string, attachments []InlineAttachment, remote bool) ([]*a2a.Part, error) {
 	var parts []*a2a.Part
 	if text != "" {
 		parts = append(parts, a2a.NewTextPart(text))
@@ -767,6 +804,27 @@ func buildResultParts(text string, files []string, remote bool) ([]*a2a.Part, er
 			p.Filename = filepath.Base(f)
 			parts = append(parts, p)
 		}
+	}
+	for i, att := range attachments {
+		total += int64(len(att.Data))
+		if total > MaxResultBytes {
+			return nil, fmt.Errorf("결과 파일이 너무 큽니다 (%d MB 이하)", MaxResultBytes>>20)
+		}
+		name := filepath.Base(filepath.Clean("/" + att.Name))
+		if name == "/" || name == "." || name == "" {
+			name = fmt.Sprintf("attachment-%d", i+1)
+		}
+		media := att.MediaType
+		if media == "" {
+			media = mime.TypeByExtension(filepath.Ext(name))
+		}
+		if media == "" {
+			media = "application/octet-stream"
+		}
+		p := a2a.NewRawPart(att.Data)
+		p.Filename = name
+		p.MediaType = media
+		parts = append(parts, p)
 	}
 	return parts, nil
 }

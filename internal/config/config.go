@@ -11,8 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Space runners. RunnerClaude, RunnerCodex, RunnerMailbox and RunnerEcho run now;
-// the others are reserved for later steps.
+// Space runners supported by Axpace.
 const (
 	RunnerClaude       = "claude"
 	RunnerCodex        = "codex"
@@ -23,15 +22,23 @@ const (
 	RunnerHuman        = "human"
 )
 
-// SupportedRunners lists the runners the hub can execute now.
-var SupportedRunners = []string{RunnerClaude, RunnerCodex, RunnerMailbox, RunnerEcho}
+// SupportedRunners lists all runners the hub can execute.
+var SupportedRunners = []string{
+	RunnerClaude,
+	RunnerCodex,
+	RunnerMailbox,
+	RunnerEcho,
+	RunnerRemoteA2A,
+	RunnerRemoteBridge,
+	RunnerHuman,
+}
 
-// PlannedRunners lists runners from the roadmap that are not implemented yet.
-// Other people's published spaces are added with `axpace peer add`, not as a runner.
-var PlannedRunners = map[string]string{
-	RunnerRemoteA2A:    "5단계 (다른 사람의 스페이스는 axpace peer add로 추가하세요)",
-	RunnerRemoteBridge: "5단계",
-	RunnerHuman:        "5단계",
+// PlannedRunners lists runners reserved for future phases (currently empty; all step 5 runners are supported).
+var PlannedRunners = map[string]string{}
+
+// UsesMailbox reports whether a runner receives incoming tasks via a Mailbox queue.
+func UsesMailbox(runner string) bool {
+	return runner == RunnerMailbox || runner == RunnerRemoteBridge || runner == RunnerHuman
 }
 
 // File names inside the home directory.

@@ -100,6 +100,15 @@ func (h *Hub) Recover(ctx context.Context) (RecoveryReport, error) {
 				continue
 			}
 		}
+		if ok && s.exec != nil {
+			if _, isProxy := s.exec.(*executor.Proxy); isProxy {
+				if link, hasLink, err := db.Link(ctx, string(t.ID)); err == nil && hasLink {
+					peers = append(peers, recoveredPeer{agent: at.Agent, task: t, link: link})
+					rep.PeersToResume++
+					continue
+				}
+			}
+		}
 		_ = db.SetTaskStatus(ctx, at.Agent, t.ID, a2a.TaskStateFailed, "허브 재시작으로 중단된 작업입니다")
 		rep.FailedUnrecovered++
 	}
@@ -119,12 +128,21 @@ func (h *Hub) startRecoveredPeers(ctx context.Context) {
 	h.recMu.Unlock()
 	for _, rp := range list {
 		go func() {
-			a, err := h.peerAgent(ctx, rp.agent)
+			var s *space
+			var err error
+			if IsPeerRef(rp.agent) {
+				s, err = h.peerAgent(ctx, rp.agent)
+			} else {
+				var ok bool
+				if s, ok = h.space(rp.agent); !ok {
+					err = fmt.Errorf("스페이스 %s를 찾을 수 없습니다", rp.agent)
+				}
+			}
 			if err != nil {
-				h.log.Warn("복구된 피어 에이전트 로드 실패", "peer", rp.agent, "task", rp.task.ID, "err", err)
+				h.log.Warn("복구된 원격 스페이스 로드 실패", "target", rp.agent, "task", rp.task.ID, "err", err)
 				return
 			}
-			proxy, ok := a.exec.(*executor.Proxy)
+			proxy, ok := s.exec.(*executor.Proxy)
 			if !ok {
 				return
 			}
@@ -245,6 +263,8 @@ func (h *Hub) runRecoveredApproval(s *space, task *a2a.Task, sender string) {
 			}
 			return true
 		})
-		_ = h.opts.DB.SetTaskStatus(ctx, s.cfg.Name, task.ID, finalState, finalText, arts...)
+		if err := h.opts.DB.SetTaskStatus(ctx, s.cfg.Name, task.ID, finalState, finalText, arts...); err == nil {
+			h.notifyRecoveredPush(ctx, s.cfg.Name, task.ID)
+		}
 	}()
 }

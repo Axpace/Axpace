@@ -96,8 +96,10 @@ func (h *Hub) peerAgent(ctx context.Context, ref string) (*space, error) {
 	}
 	signed := peer.HubID != ""
 	proxy := &executor.Proxy{
-		Ref:   ref,
-		Links: h.opts.DB,
+		Ref:     ref,
+		Links:   h.opts.DB,
+		Push:    h.push,
+		CanPush: func() bool { return card.Capabilities.PushNotifications },
 		Dial: func(ctx context.Context, sub string) (executor.RemoteClient, error) {
 			opts := []a2aclient.FactoryOption{
 				a2aclient.WithRESTTransport(h.opts.HTTPClient),

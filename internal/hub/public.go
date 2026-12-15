@@ -74,7 +74,8 @@ func (h *Hub) publicCard(sc config.Space) (*a2a.AgentCard, http.Handler, error) 
 		DefaultInputModes:   in,
 		DefaultOutputModes:  out,
 		Capabilities: a2a.AgentCapabilities{
-			Streaming: true,
+			Streaming:         true,
+			PushNotifications: true,
 			Extensions: []a2a.AgentExtension{{
 				URI:         CreditsExtension,
 				Description: "Axpace credits (not charged yet)",
@@ -142,6 +143,8 @@ func (h *Hub) PublicHandler() http.Handler {
 	mux.HandleFunc("GET "+catalog.JWKSPath, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, identity.JWKS{Keys: []identity.JWK{identity.PublicJWK(h.opts.Key.Public().(ed25519.PublicKey))}})
 	})
+	mux.HandleFunc("POST "+PushWebhookPath+"{task}", h.handlePushWebhook)
+	mux.HandleFunc(BridgePathPrefix, h.routeBridge)
 	mux.HandleFunc("/a/", h.routePublic)
 	return mux
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/axpace/axpace/internal/auth"
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/hub"
 	"github.com/axpace/axpace/internal/identity"
@@ -173,7 +174,8 @@ func newServeCmd() *cobra.Command {
 				MaxHops: e.cfg.MaxHops, Spaces: e.cfg.Spaces,
 				DB: db, Logger: logger,
 				Key: priv, Public: e.cfg.Public,
-				WorkDir: filepath.Join(e.home, config.WorkDir), FilesDir: filepath.Join(e.home, config.FilesDir),
+				Credentials: auth.DefaultStore(e.home),
+				WorkDir:     filepath.Join(e.home, config.WorkDir), FilesDir: filepath.Join(e.home, config.FilesDir),
 			})
 			if err != nil {
 				closeListeners()
@@ -211,7 +213,11 @@ func newServeCmd() *cobra.Command {
 				if s.Publish != nil {
 					pub = "  [공개]"
 				}
-				fmt.Fprintf(out, "  %-16s %-8s %s%s\n", s.Name, s.Runner, s.Cwd, pub)
+				loc := s.Cwd
+				if loc == "" && s.URL != "" {
+					loc = s.URL
+				}
+				fmt.Fprintf(out, "  %-16s %-13s %s%s\n", s.Name, s.Runner, loc, pub)
 			}
 			if len(e.cfg.Spaces) == 0 {
 				fmt.Fprintln(out, "  (등록된 스페이스 없음: axpace space add review --runner claude)")

@@ -58,9 +58,18 @@ CREATE TABLE IF NOT EXISTS remote_links (
 	local_context  TEXT NOT NULL,
 	peer_agent     TEXT NOT NULL,
 	remote_task    TEXT NOT NULL,
-	remote_context TEXT NOT NULL
+	remote_context TEXT NOT NULL,
+	push_token     TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS remote_links_context ON remote_links(peer_agent, local_context);
+CREATE TABLE IF NOT EXISTS push_configs (
+	agent      TEXT NOT NULL,
+	task_id    TEXT NOT NULL,
+	config_id  TEXT NOT NULL,
+	data       BLOB NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (agent, task_id, config_id)
+);
 CREATE TABLE IF NOT EXISTS ratings (
 	task_id TEXT PRIMARY KEY,
 	agent   TEXT NOT NULL,
@@ -113,8 +122,39 @@ func migrate(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS tasks_context ON tasks(agent, context_id)`); err != nil {
 		return err
 	}
-	_, err = db.Exec(networkSchema)
-	return err
+	if _, err := db.Exec(networkSchema); err != nil {
+		return err
+	}
+	return migratePushToken(db)
+}
+
+func migratePushToken(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(remote_links)`)
+	if err != nil {
+		return err
+	}
+	hasPush := false
+	for rows.Next() {
+		var (
+			cid, notnull, pk int
+			name, typ        string
+			dflt             sql.NullString
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "push_token" {
+			hasPush = true
+		}
+	}
+	rows.Close()
+	if !hasPush {
+		if _, err := db.Exec(`ALTER TABLE remote_links ADD COLUMN push_token TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // --- task ownership ---
@@ -568,28 +608,30 @@ func (d *DB) ExpirePendingApprovals(ctx context.Context, reason string) error {
 
 // --- links between a local task and the task on another person's hub ---
 
-// RemoteLink ties a local task to another person's agent's task.
+// RemoteLink ties a local task to a remote A2A task (peer or remote-a2a space).
 type RemoteLink struct {
 	LocalTask     string
 	LocalContext  string
 	PeerAgent     string
 	RemoteTask    string
 	RemoteContext string
+	PushToken     string
 }
 
 // PutLink records a link.
 func (d *DB) PutLink(ctx context.Context, l RemoteLink) error {
-	_, err := d.db.ExecContext(ctx, `INSERT INTO remote_links (local_task, local_context, peer_agent, remote_task, remote_context) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(local_task) DO UPDATE SET remote_task = excluded.remote_task, remote_context = excluded.remote_context`,
-		l.LocalTask, l.LocalContext, l.PeerAgent, l.RemoteTask, l.RemoteContext)
+	_, err := d.db.ExecContext(ctx, `INSERT INTO remote_links (local_task, local_context, peer_agent, remote_task, remote_context, push_token) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(local_task) DO UPDATE SET remote_task = excluded.remote_task, remote_context = excluded.remote_context,
+		push_token = CASE WHEN excluded.push_token != '' THEN excluded.push_token ELSE remote_links.push_token END`,
+		l.LocalTask, l.LocalContext, l.PeerAgent, l.RemoteTask, l.RemoteContext, l.PushToken)
 	return err
 }
 
 // Link returns the link of a local task, if any.
 func (d *DB) Link(ctx context.Context, localTask string) (RemoteLink, bool, error) {
 	l := RemoteLink{LocalTask: localTask}
-	err := d.db.QueryRowContext(ctx, `SELECT local_context, peer_agent, remote_task, remote_context FROM remote_links WHERE local_task = ?`, localTask).
-		Scan(&l.LocalContext, &l.PeerAgent, &l.RemoteTask, &l.RemoteContext)
+	err := d.db.QueryRowContext(ctx, `SELECT local_context, peer_agent, remote_task, remote_context, push_token FROM remote_links WHERE local_task = ?`, localTask).
+		Scan(&l.LocalContext, &l.PeerAgent, &l.RemoteTask, &l.RemoteContext, &l.PushToken)
 	if errors.Is(err, sql.ErrNoRows) {
 		return l, false, nil
 	}
