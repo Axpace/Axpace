@@ -204,9 +204,17 @@ type Config struct {
 	MaxHops int    `yaml:"maxHops,omitempty"`
 	// Public is the public entrance for published spaces.
 	Public Public `yaml:"public,omitempty"`
+	// Relay configures an outbound-tunnel relay server (step 6).
+	Relay Relay `yaml:"relay,omitempty"`
 	// Directory is the central directory of hubs (design §7.5).
 	Directory Directory `yaml:"directory,omitempty"`
 	Spaces    []Space   `yaml:"spaces"`
+}
+
+// Relay configures an Axpace relay server so the hub gets a public URL (https://relay/h/<hub-id>)
+// using only an outbound WebSocket connection, without running a separate tunnel tool.
+type Relay struct {
+	URL string `yaml:"url,omitempty"`
 }
 
 // Directory configures the central directory: a phone book of hubs and their published spaces.
