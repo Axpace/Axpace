@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,19 @@ import (
 
 	"github.com/axpace/axpace/internal/config"
 )
+
+func execCLIWithErr(t *testing.T, home string, args ...string) (string, error) {
+	t.Helper()
+	t.Setenv("AXPACE_HOME", home)
+	t.Setenv("AXPACE_SOCKET", filepath.Join(home, "missing.sock"))
+	var buf bytes.Buffer
+	cmd := newRoot()
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return buf.String(), err
+}
 
 func TestRunnerCommandsAndSpacePublishPolicy(t *testing.T) {
 	home := t.TempDir()
@@ -47,7 +61,7 @@ func TestRunnerCommandsAndSpacePublishPolicy(t *testing.T) {
 	}
 
 	// 3. space add supports agy, gemini, custom runner, and exec (requiring --bin for exec).
-	if _, err := runCLIErr(t, home, "", "space", "add", "bad-exec", "--runner", "exec", "--cwd", workDir); err == nil {
+	if _, err := execCLIWithErr(t, home, "space", "add", "bad-exec", "--runner", "exec", "--cwd", workDir); err == nil {
 		t.Fatal("expected space add --runner exec without --bin to fail")
 	}
 	runCLI(t, home, "", "space", "add", "antigravity", "--runner", "agy", "--cwd", workDir, "--description", "AGY space")
@@ -61,7 +75,7 @@ func TestRunnerCommandsAndSpacePublishPolicy(t *testing.T) {
 		t.Fatalf("expected agy publish to succeed: %s", pubAgy)
 	}
 	for _, name := range []string{"gem", "custom-exec", "qwen-space"} {
-		if _, err := runCLIErr(t, home, "", "space", "publish", name, "--skill", "Test"); err == nil {
+		if _, err := execCLIWithErr(t, home, "space", "publish", name, "--skill", "Test"); err == nil {
 			t.Fatalf("expected space publish %s without sandbox/container to fail", name)
 		}
 		pubOut := runCLI(t, home, "", "space", "publish", name, "--skill", "Test", "--isolation", "sandbox")

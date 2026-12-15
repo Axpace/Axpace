@@ -179,7 +179,7 @@ printf 'EXEC args=[%s] stdin=[%s]\n' "$*" "$stdin"
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			bin := writeFakeScript(t, dir, tc.runner, tc.script)
-			sessions := newMemSessions()
+			sessions := &memSessions{}
 			exec, err := NewCLI(config.Space{
 				Name:   tc.name,
 				Runner: tc.runner,
@@ -319,7 +319,7 @@ esac
 		Runner: "mybot",
 		Cwd:    root,
 		Model:  "fast-v1",
-	}, Deps{Sessions: newMemSessions(), CustomRunners: custom})
+	}, Deps{Sessions: &memSessions{}, CustomRunners: custom})
 	if err != nil {
 		t.Fatal(err)
 	}
