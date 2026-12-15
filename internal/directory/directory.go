@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"golang.org/x/time/rate"
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 
 	"github.com/axpace/axpace/internal/catalog"
@@ -31,10 +33,20 @@ import (
 	"github.com/axpace/axpace/internal/store"
 )
 
+// DefaultURL is the official central directory URL. Override at build time with:
+//
+//	go build -ldflags "-X github.com/axpace/axpace/internal/directory.DefaultURL=https://..."
+var DefaultURL = "https://directory.axpace.dev"
+
+// Version reported by /v1/stats.
+const Version = "0.6.0"
+
 // API paths.
 const (
 	RegisterPath = "/v1/hubs"
 	SearchPath   = "/v1/search"
+	HealthPath   = "/healthz"
+	StatsPath    = "/v1/stats"
 )
 
 // StaleAfter is how long an entry stays searchable without the hub registering again.
@@ -75,13 +87,23 @@ type Server struct {
 	db  *sql.DB
 	// HTTPClient fetches registering hubs.
 	HTTPClient *http.Client
-	// AllowHTTP accepts hub addresses without TLS (local testing only).
+	// AllowHTTP accepts hub addresses without TLS and skips private-IP SSRF checks (local testing only).
 	AllowHTTP bool
-	Now       func() time.Time
-	Log       *slog.Logger
+	// SearchRatePerMin and RegisterRatePerMin cap requests per client IP per minute (0 = default, <0 = unlimited).
+	SearchRatePerMin   int
+	RegisterRatePerMin int
+	StartedAt          time.Time
+	Now                func() time.Time
+	Log                *slog.Logger
 
-	mu   sync.Mutex
-	seen map[string]time.Time // token IDs, against replay
+	mu       sync.Mutex
+	seen     map[string]time.Time // token IDs, against replay
+	limiters map[string]*ipLimiter
+}
+
+type ipLimiter struct {
+	lim      *rate.Limiter
+	lastSeen time.Time
 }
 
 // Open opens the directory database at path.
@@ -101,8 +123,16 @@ func Open(path, selfURL string) (*Server, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Server{URL: strings.TrimRight(selfURL, "/"), db: db, HTTPClient: &http.Client{Timeout: 15 * time.Second},
-		Now: time.Now, Log: slog.Default(), seen: map[string]time.Time{}}, nil
+	return &Server{
+		URL:        strings.TrimRight(selfURL, "/"),
+		db:         db,
+		HTTPClient: &http.Client{Timeout: 15 * time.Second},
+		StartedAt:  time.Now(),
+		Now:        time.Now,
+		Log:        slog.Default(),
+		seen:       map[string]time.Time{},
+		limiters:   map[string]*ipLimiter{},
+	}, nil
 }
 
 // Close closes the database.
@@ -111,18 +141,22 @@ func (s *Server) Close() error { return s.db.Close() }
 // Handler is the directory's HTTP API.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+RegisterPath, s.handleRegister)
-	mux.HandleFunc("DELETE "+RegisterPath+"/{hub}", s.handleUnregister)
-	mux.HandleFunc("GET "+SearchPath, s.handleSearch)
-	mux.HandleFunc("GET "+RegisterPath+"/{hub}", s.handleGet)
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"service": "axpace-directory", "search": SearchPath + "?q=..."})
+	mux.HandleFunc("GET "+HealthPath, s.handleHealth)
+	mux.HandleFunc("GET "+StatsPath, s.handleStats)
+	mux.HandleFunc("POST "+RegisterPath, s.withRateLimit("register", s.registerRPM(), s.handleRegister))
+	mux.HandleFunc("DELETE "+RegisterPath+"/{hub}", s.withRateLimit("register", s.registerRPM(), s.handleUnregister))
+	mux.HandleFunc("GET "+SearchPath, s.withRateLimit("search", s.searchRPM(), s.handleSearch))
+	mux.HandleFunc("GET "+RegisterPath+"/{hub}", s.withRateLimit("search", s.searchRPM(), s.handleGet))
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{
+			"service": "axpace-directory",
+			"version": Version,
+			"search":  SearchPath + "?q=...",
+			"stats":   StatsPath,
+			"health":  HealthPath,
+		})
 	})
-	return mux
+	return withReadCORS(mux)
 }
 
 // caller checks the hub token: it must be made for this directory and used once.
@@ -166,6 +200,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(s.AllowHTTP && u.Scheme == "http")) {
 		writeErr(w, http.StatusBadRequest, errors.New("공개 주소는 https://호스트 형태여야 합니다"))
 		return
+	}
+	if !s.AllowHTTP {
+		if err := checkPublicHost(u.Hostname()); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
 	}
 	// Fetch the hub ourselves: the address must serve cards signed by the same key that signed the token.
 	p, err := catalog.Fetch(r.Context(), s.HTTPClient, u.String())
@@ -307,6 +347,199 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, e[0])
+}
+
+// Stats summarizes active hubs and published agents in the directory.
+type Stats struct {
+	Service              string `json:"service"`
+	Version              string `json:"version"`
+	URL                  string `json:"url"`
+	Hubs                 int    `json:"hubs"`
+	Agents               int    `json:"agents"`
+	StaleAfterSeconds    int64  `json:"staleAfterSeconds"`
+	RegisterEverySeconds int64  `json:"registerEverySeconds"`
+	UptimeSeconds        int64  `json:"uptimeSeconds"`
+}
+
+// Stats returns counts of currently active (non-stale) hubs and published agents.
+func (s *Server) Stats(ctx context.Context) (Stats, error) {
+	all, err := s.entries(ctx, "")
+	if err != nil {
+		return Stats{}, err
+	}
+	agents := 0
+	for _, e := range all {
+		agents += len(e.Agents)
+	}
+	uptime := int64(0)
+	if !s.StartedAt.IsZero() {
+		uptime = max(int64(s.Now().Sub(s.StartedAt).Seconds()), 0)
+	}
+	return Stats{
+		Service:              "axpace-directory",
+		Version:              Version,
+		URL:                  s.URL,
+		Hubs:                 len(all),
+		Agents:               agents,
+		StaleAfterSeconds:    int64(StaleAfter.Seconds()),
+		RegisterEverySeconds: int64(RegisterEvery.Seconds()),
+		UptimeSeconds:        uptime,
+	}, nil
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if err := s.db.PingContext(r.Context()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	st, err := s.Stats(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":        "ok",
+		"service":       st.Service,
+		"hubs":          st.Hubs,
+		"agents":        st.Agents,
+		"uptimeSeconds": st.UptimeSeconds,
+	})
+}
+
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	st, err := s.Stats(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+// Prune deletes hub entries that have not re-registered within maxAge.
+func (s *Server) Prune(ctx context.Context, maxAge time.Duration) (int64, error) {
+	cutoff := s.Now().Add(-maxAge).UnixNano()
+	res, err := s.db.ExecContext(ctx, `DELETE FROM hubs WHERE last_seen < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// PruneLoop periodically removes long-expired hubs (older than 7 * StaleAfter) until ctx ends.
+func (s *Server) PruneLoop(ctx context.Context) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n, err := s.Prune(ctx, 7*StaleAfter); err == nil && n > 0 {
+				s.Log.Info("오래된 허브 항목을 정리했습니다", "removed", n)
+			}
+		}
+	}
+}
+
+func (s *Server) searchRPM() int {
+	if s.SearchRatePerMin == 0 {
+		return 120
+	}
+	return s.SearchRatePerMin
+}
+
+func (s *Server) registerRPM() int {
+	if s.RegisterRatePerMin == 0 {
+		return 30
+	}
+	return s.RegisterRatePerMin
+}
+
+func (s *Server) withRateLimit(bucket string, rpm int, next http.HandlerFunc) http.HandlerFunc {
+	if rpm < 0 {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIP(r)
+		now := s.Now()
+		key := bucket + ":" + ip
+		s.mu.Lock()
+		if len(s.limiters) > 2000 {
+			for k, v := range s.limiters {
+				if now.Sub(v.lastSeen) > 10*time.Minute {
+					delete(s.limiters, k)
+				}
+			}
+		}
+		entry := s.limiters[key]
+		if entry == nil {
+			burst := max(rpm/4, 1)
+			entry = &ipLimiter{lim: rate.NewLimiter(rate.Every(time.Minute/time.Duration(rpm)), burst)}
+			s.limiters[key] = entry
+		}
+		entry.lastSeen = now
+		allowed := entry.lim.AllowN(now, 1)
+		s.mu.Unlock()
+		if !allowed {
+			w.Header().Set("Retry-After", "60")
+			writeErr(w, http.StatusTooManyRequests, errors.New("요청이 너무 많습니다. 잠시 후 다시 시도하세요"))
+			return
+		}
+		next(w, r)
+	}
+}
+
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		first, _, _ := strings.Cut(xff, ",")
+		if s := strings.TrimSpace(first); s != "" {
+			return s
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func withReadCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodOptions {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Accept, Content-Type")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func checkPublicHost(host string) error {
+	low := strings.ToLower(host)
+	if low == "localhost" || strings.HasSuffix(low, ".localhost") {
+		return errors.New("로컬 호스트는 공개 디렉터리에 등록할 수 없습니다")
+	}
+	isPrivate := func(ip net.IP) bool {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if isPrivate(ip) {
+			return errors.New("사설/로컬 IP는 공개 디렉터리에 등록할 수 없습니다")
+		}
+		return nil
+	}
+	if ips, err := net.LookupIP(host); err == nil {
+		for _, ip := range ips {
+			if isPrivate(ip) {
+				return errors.New("사설/로컬 IP로 해석되는 호스트는 공개 디렉터리에 등록할 수 없습니다")
+			}
+		}
+	}
+	return nil
 }
 
 // --- client, used by hubs ---
