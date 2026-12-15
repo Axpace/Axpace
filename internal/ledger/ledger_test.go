@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"math"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,9 @@ func TestReceiptDualSignAndTamperDetection(t *testing.T) {
 			Amount:       25,
 			CompletedAt:  time.Now().Unix(),
 		},
+	}
+	if err := r.SignProvider(nil); err == nil {
+		t.Fatal("expected nil priv key error")
 	}
 	if err := r.SignProvider(otherPriv); err == nil {
 		t.Fatal("expected error signing provider with wrong key")
@@ -84,6 +88,7 @@ func TestLedgerSettleIdempotentInsufficientAndGrant(t *testing.T) {
 			Payload: ledger.ReceiptPayload{
 				TaskID: id, RequesterHub: reqID, ProviderHub: provID,
 				Space: "artist", Amount: amt, CompletedAt: time.Now().Unix(),
+				LedgerURL: srv.URL,
 			},
 		}
 		if err := r.SignProvider(provPriv); err != nil {
@@ -130,5 +135,72 @@ func TestLedgerSettleIdempotentInsufficientAndGrant(t *testing.T) {
 	hist, err := provC.History(ctx, 10)
 	if err != nil || len(hist) < 2 {
 		t.Fatalf("History = %+v, %v", hist, err)
+	}
+
+	// Reject amount == 0 receipts.
+	zeroR := ledger.Receipt{
+		Payload: ledger.ReceiptPayload{
+			TaskID: "t-zero", RequesterHub: reqID, ProviderHub: provID,
+			Space: "artist", Amount: 0, CompletedAt: time.Now().Unix(), LedgerURL: srv.URL,
+		},
+	}
+	if err := zeroR.SignProvider(provPriv); err == nil {
+		t.Fatal("expected SignProvider to reject amount=0")
+	}
+
+	// Reject cross-ledger replay (wrong or missing LedgerURL).
+	otherLedgerR := ledger.Receipt{
+		Payload: ledger.ReceiptPayload{
+			TaskID: "t-other-ledger", RequesterHub: reqID, ProviderHub: provID,
+			Space: "artist", Amount: 5, CompletedAt: time.Now().Unix(), LedgerURL: "https://other-ledger.example.com",
+		},
+	}
+	_ = otherLedgerR.SignProvider(provPriv)
+	_ = otherLedgerR.SignRequester(reqPriv)
+	if _, err := reqC.Settle(ctx, otherLedgerR); err == nil || !strings.Contains(err.Error(), "일치하지 않습니다") {
+		t.Fatalf("expected cross-ledger rejection, got %v", err)
+	}
+
+	// Same task_id + same provider with different payload returns 409 Conflict (no squatting).
+	tamperedDup := makeReceipt("t1", 99)
+	if _, err := reqC.Settle(ctx, tamperedDup); err == nil || !strings.Contains(err.Error(), "다릅니다") {
+		t.Fatalf("expected conflict on differing receipt for same provider/task, got %v", err)
+	}
+
+	// Different provider using the same task_id "t1" settles independently (scoped by provider_hub).
+	_, prov2Priv, _ := ed25519.GenerateKey(rand.Reader)
+	prov2ID := identity.HubIDOf(prov2Priv)
+	rOtherProv := ledger.Receipt{
+		Payload: ledger.ReceiptPayload{
+			TaskID: "t1", RequesterHub: reqID, ProviderHub: prov2ID,
+			Space: "music", Amount: 10, CompletedAt: time.Now().Unix(), LedgerURL: srv.URL,
+		},
+	}
+	_ = rOtherProv.SignProvider(prov2Priv)
+	_ = rOtherProv.SignRequester(reqPriv)
+	if res3, err := reqC.Settle(ctx, rOtherProv); err != nil || res3.AlreadySettled || res3.Amount != 10 {
+		t.Fatalf("different provider with same task_id failed: res=%+v err=%v", res3, err)
+	}
+
+	// Prevent int64 overflow on Grant and Settle.
+	if _, err := reqC.Grant(ctx, "adm-secret", reqID, math.MaxInt64, "overflow"); err == nil || !strings.Contains(err.Error(), "초과") {
+		t.Fatalf("expected grant overflow error, got %v", err)
+	}
+	if _, err := reqC.Grant(ctx, "adm-secret", prov2ID, math.MaxInt64-100, "near-max"); err != nil {
+		t.Fatalf("near-max grant failed: %v", err)
+	}
+	if _, err := reqC.Grant(ctx, "adm-secret", reqID, 500, "fund"); err != nil {
+		t.Fatalf("fund grant failed: %v", err)
+	}
+	overflowSettle := ledger.Receipt{
+		Payload: ledger.ReceiptPayload{
+			TaskID: "t-ovf", RequesterHub: reqID, ProviderHub: prov2ID,
+			Space: "music", Amount: 200, CompletedAt: time.Now().Unix(), LedgerURL: srv.URL,
+		},
+	}
+	_ = overflowSettle.SignProvider(prov2Priv)
+	_ = overflowSettle.SignRequester(reqPriv)
+	if _, err := reqC.Settle(ctx, overflowSettle); err == nil || !strings.Contains(err.Error(), "초과") {
+		t.Fatalf("expected settle overflow error, got %v", err)
 	}
 }

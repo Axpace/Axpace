@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"math"
 	"mime"
 	"net/url"
 	"os"
@@ -121,11 +122,23 @@ func (p *Proxy) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Se
 			if ec.Message != nil && ec.Message.Metadata != nil {
 				switch v := ec.Message.Metadata[MetaCredits].(type) {
 				case int:
-					maxSpend = v
+					maxSpend = max(v, 0)
 				case int64:
-					maxSpend = int(v)
+					if v > 0 {
+						if v > int64(math.MaxInt) {
+							maxSpend = math.MaxInt
+						} else {
+							maxSpend = int(v)
+						}
+					}
 				case float64:
-					maxSpend = int(v)
+					if !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0 {
+						if v >= float64(math.MaxInt) {
+							maxSpend = math.MaxInt
+						} else {
+							maxSpend = int(v)
+						}
+					}
 				}
 			}
 			meta[MetaCredits] = maxSpend
@@ -371,6 +384,9 @@ func (p *Proxy) follow(ctx context.Context, ec *a2asrv.ExecutorContext, c Remote
 					if t, err := c.GetTask(ctx, &a2a.GetTaskRequest{ID: remote.ID}); err == nil && t != nil {
 						remote = t
 						continue
+					}
+					if pst == a2a.TaskStateCompleted && p.OnComplete != nil {
+						p.OnComplete(context.WithoutCancel(ctx), ec.TaskID, &a2a.Task{ID: remote.ID, Status: v.Status})
 					}
 					st, msg := p.finalStatusMessage(ec, pst, v.Status.Message, pnote)
 					yield(a2a.NewStatusUpdateEvent(ec, st, msg), nil)

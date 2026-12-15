@@ -199,6 +199,11 @@ func (d *DB) Unfinished(ctx context.Context) ([]AgentTask, error) {
 // SetTaskStatus updates a task's status (and appends optional artifacts) directly in SQLite.
 // Used when recovering tasks across a hub restart where no live a2asrv Execute stream exists.
 func (d *DB) SetTaskStatus(ctx context.Context, agent string, id a2a.TaskID, state a2a.TaskState, text string, artifacts ...*a2a.Artifact) error {
+	return d.SetTaskStatusWithMeta(ctx, agent, id, state, text, nil, artifacts...)
+}
+
+// SetTaskStatusWithMeta updates a task's status, optional message metadata, and artifacts directly in SQLite.
+func (d *DB) SetTaskStatusWithMeta(ctx context.Context, agent string, id a2a.TaskID, state a2a.TaskState, text string, meta map[string]any, artifacts ...*a2a.Artifact) error {
 	ts := d.Tasks(agent)
 	for range 3 {
 		cur, err := ts.Get(ctx, id)
@@ -214,8 +219,15 @@ func (d *DB) SetTaskStatus(ctx context.Context, agent string, id a2a.TaskID, sta
 		}
 		now := d.now()
 		var msg *a2a.Message
-		if text != "" {
-			msg = a2a.NewMessageForTask(a2a.MessageRoleAgent, &t, a2a.NewTextPart(text))
+		if text != "" || len(meta) > 0 {
+			var parts []*a2a.Part
+			if text != "" {
+				parts = append(parts, a2a.NewTextPart(text))
+			}
+			msg = a2a.NewMessageForTask(a2a.MessageRoleAgent, &t, parts...)
+			for k, v := range meta {
+				msg.SetMeta(k, v)
+			}
 		}
 		t.Status = a2a.TaskStatus{State: state, Message: msg, Timestamp: &now}
 		_, err = ts.Update(ctx, &taskstore.UpdateRequest{Task: &t, PrevTask: cur.Task, PrevVersion: cur.Version})

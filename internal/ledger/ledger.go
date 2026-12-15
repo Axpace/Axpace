@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -36,14 +38,15 @@ CREATE TABLE IF NOT EXISTS accounts (
 	updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settled_receipts (
-	task_id       TEXT PRIMARY KEY,
+	task_id       TEXT NOT NULL,
 	requester_hub TEXT NOT NULL,
 	provider_hub  TEXT NOT NULL,
 	space         TEXT NOT NULL,
 	amount        INTEGER NOT NULL,
 	completed_at  INTEGER NOT NULL,
 	data          BLOB NOT NULL,
-	settled_at    INTEGER NOT NULL
+	settled_at    INTEGER NOT NULL,
+	PRIMARY KEY (provider_hub, task_id)
 );
 CREATE TABLE IF NOT EXISTS transfers (
 	id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,14 +104,25 @@ type Server struct {
 	Now          func() time.Time
 	Log          *slog.Logger
 
-	db   *sql.DB
-	mu   sync.Mutex
-	seen map[string]time.Time
+	db            *sql.DB
+	seenMu        sync.Mutex
+	seen          map[string]time.Time
+	lastSeenSweep time.Time
 }
+
+const (
+	maxLedgerSeenTokens = 100000
+	maxLedgerTokenLen   = 4096
+	maxLedgerJTILen     = 128
+	ledgerSweepInterval = 60 * time.Second
+	maxLedgerClientBody = 5 << 20
+)
+
+var errLedgerTooManyTokens = errors.New("원장 서버 토큰 캐시가 가득 찼습니다")
 
 // Open opens or creates the central ledger SQLite database at path.
 func Open(path, selfURL string) (*Server, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -161,23 +175,43 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) authenticateHub(r *http.Request) (string, error) {
+	want := strings.TrimRight(strings.TrimSpace(s.URL), "/")
+	if want == "" {
+		return "", errors.New("원장 서버 URL이 설정되지 않았습니다")
+	}
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || strings.TrimSpace(tok) == "" {
 		return "", errors.New("허브 서명 토큰이 필요합니다")
 	}
+	if len(tok) > maxLedgerTokenLen {
+		return "", errors.New("허브 서명 토큰이 너무 깁니다")
+	}
 	now := s.now()
-	c, err := identity.VerifyToken(tok, func(aud string) bool { return strings.TrimRight(aud, "/") == s.URL }, now)
+	c, err := identity.VerifyToken(tok, func(aud string) bool { return strings.TrimRight(strings.TrimSpace(aud), "/") == want }, now)
 	if err != nil {
 		return "", err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.seen) > 1000 {
+	if len(c.Jti) > maxLedgerJTILen {
+		return "", errors.New("토큰 JTI가 너무 깁니다")
+	}
+	if !identity.ValidHubID(c.Iss) {
+		return "", errors.New("유효하지 않은 허브 ID입니다")
+	}
+	s.seenMu.Lock()
+	defer s.seenMu.Unlock()
+	if s.seen == nil {
+		s.seen = map[string]time.Time{}
+	}
+	if len(s.seen) >= maxLedgerSeenTokens || (len(s.seen) > 1000 && now.Sub(s.lastSeenSweep) >= ledgerSweepInterval) {
 		for k, exp := range s.seen {
 			if now.After(exp) {
 				delete(s.seen, k)
 			}
 		}
+		s.lastSeenSweep = now
+	}
+	if len(s.seen) >= maxLedgerSeenTokens {
+		return "", errLedgerTooManyTokens
 	}
 	key := c.Iss + "/" + c.Jti
 	if _, dup := s.seen[key]; dup {
@@ -188,6 +222,9 @@ func (s *Server) authenticateHub(r *http.Request) (string, error) {
 }
 
 func (s *Server) ensureAccountTx(ctx context.Context, tx *sql.Tx, hubID string) (int64, int64, error) {
+	if s.InitialGrant < 0 {
+		return 0, 0, errors.New("초기 지급 크레딧은 0 이상이어야 합니다")
+	}
 	var bal, updated int64
 	err := tx.QueryRowContext(ctx, `SELECT balance, updated_at FROM accounts WHERE hub_id = ?`, hubID).Scan(&bal, &updated)
 	if err == nil {
@@ -201,8 +238,10 @@ func (s *Server) ensureAccountTx(ctx context.Context, tx *sql.Tx, hubID string) 
 		return 0, 0, err
 	}
 	if s.InitialGrant > 0 {
-		_, _ = tx.ExecContext(ctx, `INSERT INTO transfers (from_hub, to_hub, amount, kind, note, at) VALUES ('system', ?, ?, 'grant', '초기 지급', ?)`,
-			hubID, s.InitialGrant, now)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO transfers (from_hub, to_hub, amount, kind, note, at) VALUES ('system', ?, ?, 'grant', '초기 지급', ?)`,
+			hubID, s.InitialGrant, now); err != nil {
+			return 0, 0, err
+		}
 	}
 	return s.InitialGrant, now, nil
 }
@@ -210,7 +249,11 @@ func (s *Server) ensureAccountTx(ctx context.Context, tx *sql.Tx, hubID string) 
 func (s *Server) handleBalance(w http.ResponseWriter, r *http.Request) {
 	hubID, err := s.authenticateHub(r)
 	if err != nil {
-		writeErr(w, http.StatusUnauthorized, err)
+		status := http.StatusUnauthorized
+		if errors.Is(err, errLedgerTooManyTokens) {
+			status = http.StatusServiceUnavailable
+		}
+		writeErr(w, status, err)
 		return
 	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
@@ -234,12 +277,16 @@ func (s *Server) handleBalance(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	hubID, err := s.authenticateHub(r)
 	if err != nil {
-		writeErr(w, http.StatusUnauthorized, err)
+		status := http.StatusUnauthorized
+		if errors.Is(err, errLedgerTooManyTokens) {
+			status = http.StatusServiceUnavailable
+		}
+		writeErr(w, status, err)
 		return
 	}
 	limit := 50
-	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 200 {
-		limit = l
+	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
+		limit = min(l, 200)
 	}
 	rows, err := s.db.QueryContext(r.Context(),
 		`SELECT id, task_id, from_hub, to_hub, amount, kind, note, at FROM transfers WHERE from_hub = ? OR to_hub = ? ORDER BY at DESC, id DESC LIMIT ?`,
@@ -260,13 +307,21 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		t.At = time.Unix(0, at)
 		out = append(out, t)
 	}
+	if err := rows.Err(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleSettle(w http.ResponseWriter, r *http.Request) {
 	caller, err := s.authenticateHub(r)
 	if err != nil {
-		writeErr(w, http.StatusUnauthorized, err)
+		status := http.StatusUnauthorized
+		if errors.Is(err, errLedgerTooManyTokens) {
+			status = http.StatusServiceUnavailable
+		}
+		writeErr(w, status, err)
 		return
 	}
 	var rcpt Receipt
@@ -276,6 +331,15 @@ func (s *Server) handleSettle(w http.ResponseWriter, r *http.Request) {
 	}
 	if caller != rcpt.Payload.RequesterHub && caller != rcpt.Payload.ProviderHub {
 		writeErr(w, http.StatusForbidden, errors.New("영수증 당사자 허브만 정산을 요청할 수 있습니다"))
+		return
+	}
+	wantURL := strings.TrimRight(strings.TrimSpace(s.URL), "/")
+	if wantURL != "" && strings.TrimRight(strings.TrimSpace(rcpt.Payload.LedgerURL), "/") != wantURL {
+		writeErr(w, http.StatusBadRequest, errors.New("영수증의 원장 주소(ledgerUrl)가 이 서버와 일치하지 않습니다"))
+		return
+	}
+	if rcpt.Payload.Amount <= 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("정산 금액은 0보다 커야 합니다"))
 		return
 	}
 	if err := rcpt.VerifyBoth(); err != nil {
@@ -291,9 +355,22 @@ func (s *Server) handleSettle(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	var existingAmt, existingAt int64
-	err = tx.QueryRowContext(r.Context(), `SELECT amount, settled_at FROM settled_receipts WHERE task_id = ?`, rcpt.Payload.TaskID).Scan(&existingAmt, &existingAt)
+	var (
+		existingReq, existingSpace                   string
+		existingAmt, existingCompletedAt, existingAt int64
+	)
+	err = tx.QueryRowContext(r.Context(),
+		`SELECT requester_hub, space, amount, completed_at, settled_at FROM settled_receipts WHERE provider_hub = ? AND task_id = ?`,
+		rcpt.Payload.ProviderHub, rcpt.Payload.TaskID,
+	).Scan(&existingReq, &existingSpace, &existingAmt, &existingCompletedAt, &existingAt)
 	if err == nil {
+		if existingReq != rcpt.Payload.RequesterHub ||
+			existingSpace != rcpt.Payload.Space ||
+			existingAmt != rcpt.Payload.Amount ||
+			existingCompletedAt != rcpt.Payload.CompletedAt {
+			writeErr(w, http.StatusConflict, errors.New("동일 작업 ID의 정산 영수증 내용이 기존 기록과 다릅니다"))
+			return
+		}
 		writeJSON(w, http.StatusOK, SettleResult{
 			TaskID:         rcpt.Payload.TaskID,
 			Amount:         existingAmt,
@@ -312,7 +389,8 @@ func (s *Server) handleSettle(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	if _, _, err := s.ensureAccountTx(r.Context(), tx, rcpt.Payload.ProviderHub); err != nil {
+	provBal, _, err := s.ensureAccountTx(r.Context(), tx, rcpt.Payload.ProviderHub)
+	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -320,23 +398,30 @@ func (s *Server) handleSettle(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusPaymentRequired, fmt.Errorf("크레딧 잔액이 부족합니다 (보유: %d, 필요: %d)", reqBal, rcpt.Payload.Amount))
 		return
 	}
+	if rcpt.Payload.Amount > math.MaxInt64-provBal {
+		writeErr(w, http.StatusBadRequest, errors.New("제공자 잔액 한도를 초과합니다"))
+		return
+	}
 	now := s.now().UnixNano()
-	if rcpt.Payload.Amount > 0 {
-		if _, err := tx.ExecContext(r.Context(), `UPDATE accounts SET balance = balance - ?, updated_at = ? WHERE hub_id = ?`,
-			rcpt.Payload.Amount, now, rcpt.Payload.RequesterHub); err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		if _, err := tx.ExecContext(r.Context(), `UPDATE accounts SET balance = balance + ?, updated_at = ? WHERE hub_id = ?`,
-			rcpt.Payload.Amount, now, rcpt.Payload.ProviderHub); err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		if _, err := tx.ExecContext(r.Context(), `INSERT INTO transfers (task_id, from_hub, to_hub, amount, kind, note, at) VALUES (?, ?, ?, ?, 'settle', ?, ?)`,
-			rcpt.Payload.TaskID, rcpt.Payload.RequesterHub, rcpt.Payload.ProviderHub, rcpt.Payload.Amount, rcpt.Payload.Space, now); err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
+	res, err := tx.ExecContext(r.Context(), `UPDATE accounts SET balance = balance - ?, updated_at = ? WHERE hub_id = ? AND balance >= ?`,
+		rcpt.Payload.Amount, now, rcpt.Payload.RequesterHub, rcpt.Payload.Amount)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if n, rerr := res.RowsAffected(); rerr != nil || n != 1 {
+		writeErr(w, http.StatusPaymentRequired, errors.New("크레딧 차감에 실패했습니다"))
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `UPDATE accounts SET balance = balance + ?, updated_at = ? WHERE hub_id = ?`,
+		rcpt.Payload.Amount, now, rcpt.Payload.ProviderHub); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `INSERT INTO transfers (task_id, from_hub, to_hub, amount, kind, note, at) VALUES (?, ?, ?, ?, 'settle', ?, ?)`,
+		rcpt.Payload.TaskID, rcpt.Payload.RequesterHub, rcpt.Payload.ProviderHub, rcpt.Payload.Amount, rcpt.Payload.Space, now); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
 	}
 	if _, err := tx.ExecContext(r.Context(), `INSERT INTO settled_receipts (task_id, requester_hub, provider_hub, space, amount, completed_at, data, settled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		rcpt.Payload.TaskID, rcpt.Payload.RequesterHub, rcpt.Payload.ProviderHub, rcpt.Payload.Space, rcpt.Payload.Amount, rcpt.Payload.CompletedAt, raw, now); err != nil {
@@ -366,8 +451,8 @@ func (s *Server) handleGrant(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if !strings.HasPrefix(req.HubID, "hub:") || req.Amount <= 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("hub: 형식의 hubId와 양수 amount가 필요합니다"))
+	if !identity.ValidHubID(req.HubID) || req.Amount <= 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("유효한 hubId(hub:...)와 양수 amount가 필요합니다"))
 		return
 	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
@@ -379,6 +464,10 @@ func (s *Server) handleGrant(w http.ResponseWriter, r *http.Request) {
 	bal, _, err := s.ensureAccountTx(r.Context(), tx, req.HubID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if req.Amount > math.MaxInt64-bal {
+		writeErr(w, http.StatusBadRequest, errors.New("잔액 한도를 초과합니다"))
 		return
 	}
 	now := s.now().UnixNano()
@@ -484,7 +573,7 @@ func (c *Client) do(ctx context.Context, method, path, authHeader string, body, 
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		var e struct{ Error string }
-		_ = json.NewDecoder(resp.Body).Decode(&e)
+		_ = json.NewDecoder(io.LimitReader(resp.Body, maxLedgerClientBody)).Decode(&e)
 		if e.Error == "" {
 			e.Error = resp.Status
 		}
@@ -493,7 +582,7 @@ func (c *Client) do(ctx context.Context, method, path, authHeader string, body, 
 	if out == nil {
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	return json.NewDecoder(io.LimitReader(resp.Body, maxLedgerClientBody)).Decode(out)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

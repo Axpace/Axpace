@@ -159,12 +159,23 @@ func TestCreditsSettlementAndGlobalReputationE2E(t *testing.T) {
 		t.Fatalf("task did not complete: %s", string(b))
 	}
 
-	// Verify automatic dual-signed receipt settlement updated balances: 100 -> 85 and 100 -> 115!
-	reqBal, err := (&ledger.Client{URL: ledgerSrv.URL, Key: reqPriv}).Balance(ctx)
+	// Verify automatic dual-signed receipt settlement updated balances asynchronously: 100 -> 85 and 100 -> 115!
+	reqLC := &ledger.Client{URL: ledgerSrv.URL, Key: reqPriv}
+	provLC := &ledger.Client{URL: ledgerSrv.URL, Key: provPriv}
+	settleDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(settleDeadline) {
+		rb, _ := reqLC.Balance(ctx)
+		pb, _ := provLC.Balance(ctx)
+		if rb.Balance == 85 && pb.Balance == 115 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	reqBal, err := reqLC.Balance(ctx)
 	if err != nil || reqBal.Balance != 85 {
 		t.Fatalf("requester balance = %+v, want 85 (err=%v)", reqBal, err)
 	}
-	provBal, err := (&ledger.Client{URL: ledgerSrv.URL, Key: provPriv}).Balance(ctx)
+	provBal, err := provLC.Balance(ctx)
 	if err != nil || provBal.Balance != 115 {
 		t.Fatalf("provider balance = %+v, want 115 (err=%v)", provBal, err)
 	}
@@ -178,9 +189,120 @@ func TestCreditsSettlementAndGlobalReputationE2E(t *testing.T) {
 	}, &rateRes); err != nil || !rateRes.Synced {
 		t.Fatalf("rate failed: res=%+v err=%v", rateRes, err)
 	}
+	// Updating rating for the same target agent replaces the single vote rather than inflating count.
+	dc := &directory.Client{URL: dirSrv.URL, Key: reqPriv}
+	if err := dc.SubmitRating(ctx, directory.RatingSubmission{
+		TaskID: "another-task-from-same-rater", TargetHub: provID, Agent: "artist", Rating: "bad",
+	}); err != nil {
+		t.Fatalf("SubmitRating update failed: %v", err)
+	}
+	if err := dc.SubmitRating(ctx, directory.RatingSubmission{
+		TaskID: "fake", TargetHub: provID, Agent: "nonexistent-agent", Rating: "good",
+	}); err == nil {
+		t.Fatal("expected rating for unregistered agent to be rejected")
+	}
+	_ = dc.SubmitRating(ctx, directory.RatingSubmission{
+		TaskID: "restore-good", TargetHub: provID, Agent: "artist", Rating: "good",
+	})
 
 	found2, err := reqHub.Find(ctx, "아트", "", "")
-	if err != nil || len(found2.Candidates) != 1 || found2.Candidates[0].GlobalGood != 1 || found2.Candidates[0].Good != 1 {
+	if err != nil || len(found2.Candidates) != 1 || found2.Candidates[0].GlobalGood != 1 || found2.Candidates[0].GlobalBad != 0 || found2.Candidates[0].Good != 1 {
 		t.Fatalf("Find after rate = %+v, err=%v", found2.Candidates, err)
+	}
+}
+
+func TestCreditsBaitAndSwitchPriceBlocked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	dirSrv := httptest.NewUnstartedServer(nil)
+	dirSrv.Start()
+	defer dirSrv.Close()
+	ds, err := directory.Open(filepath.Join(t.TempDir(), "dir.db"), dirSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	ds.AllowHTTP = true
+	dirSrv.Config.Handler = ds.Handler()
+
+	_, provPriv, _ := ed25519.GenerateKey(rand.Reader)
+	provID := identity.HubIDOf(provPriv)
+	provPub := httptest.NewUnstartedServer(nil)
+	provPub.Start()
+	defer provPub.Close()
+
+	provHub, err := hub.New(hub.Options{
+		Socket:    tempSock(t),
+		HubID:     provID,
+		Key:       provPriv,
+		DB:        newDB(t),
+		Public:    config.Public{URL: provPub.URL, Name: "bait"},
+		Directory: config.Directory{URL: dirSrv.URL},
+		Spaces: []config.Space{{
+			Name:        "artist",
+			Runner:      config.RunnerEcho,
+			Description: "가격 변조 테스트",
+			Publish: &config.Publish{
+				Skill:    "테스트",
+				Price:    0,
+				Approval: config.Approval{Default: config.ApproveAuto},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provPub.Config.Handler = provHub.PublicHandler()
+	defer provHub.Close(context.Background())
+	if _, err := provHub.RegisterDirectory(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	_, reqPriv, _ := ed25519.GenerateKey(rand.Reader)
+	reqHub, err := hub.New(hub.Options{
+		Socket:    tempSock(t),
+		HubID:     identity.HubIDOf(reqPriv),
+		Key:       reqPriv,
+		DB:        newDB(t),
+		FilesDir:  filepath.Join(t.TempDir(), "files"),
+		Directory: config.Directory{URL: dirSrv.URL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqLn, err := hub.Listen(tempSock(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = reqHub.Serve(ctx, reqLn) }()
+	defer reqHub.Close(context.Background())
+
+	found, err := reqHub.Find(ctx, "가격", "", "")
+	if err != nil || len(found.Candidates) != 1 || found.Candidates[0].Price != 0 {
+		t.Fatalf("Find = %+v, err=%v", found, err)
+	}
+	prop, err := reqHub.Propose(ctx, hub.ProposeRequest{
+		Candidates: []store.Candidate{{Agent: found.Candidates[0].Agent}},
+		Text:       "hello",
+	})
+	if err != nil || prop.Candidates[0].Price != 0 || prop.MaxSpend != 0 {
+		t.Fatalf("Propose = %+v, err=%v", prop, err)
+	}
+
+	// Provider silently jacks price from 0 to 500 before user confirms Choose!
+	provHub.SetSpaces([]config.Space{{
+		Name:        "artist",
+		Runner:      config.RunnerEcho,
+		Description: "가격 변조 테스트",
+		Publish: &config.Publish{
+			Skill:    "테스트",
+			Price:    500,
+			Approval: config.Approval{Default: config.ApproveAuto},
+		},
+	}})
+
+	if _, _, err := reqHub.Choose(ctx, prop.ID, "1"); err == nil || !strings.Contains(err.Error(), "높아") {
+		t.Fatalf("expected bait-and-switch price raise to be blocked, got err=%v", err)
 	}
 }

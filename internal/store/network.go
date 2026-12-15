@@ -422,6 +422,8 @@ const (
 type Candidate struct {
 	Agent  string `json:"agent"` // peer/agent
 	Reason string `json:"reason,omitempty"`
+	// Price is the quoted credit price when the proposal was created.
+	Price int `json:"price,omitempty"`
 	// URL and HubID are set for an agent found in the central directory and not yet in the
 	// catalog: choosing it adds that hub, if it still has this hub ID.
 	URL   string `json:"url,omitempty"`
@@ -437,7 +439,9 @@ type Proposal struct {
 	// FromContext is the proposing agent's conversation, to link the sent task to its work.
 	FromContext string      `json:"fromContext,omitempty"`
 	Candidates  []Candidate `json:"candidates"`
-	Text        string      `json:"text"`
+	// MaxSpend is the maximum quoted credit price approved across Candidates.
+	MaxSpend int    `json:"maxSpend,omitempty"`
+	Text     string `json:"text"`
 	// Files are absolute paths of files to attach.
 	Files     []string `json:"files,omitempty"`
 	ContextID string   `json:"contextId,omitempty"`
@@ -705,6 +709,16 @@ func (d *DB) Record(ctx context.Context, taskID, direction, peerHub, agent strin
 	return err
 }
 
+// LedgerEntry reads a previously recorded ledger entry for taskID.
+func (d *DB) LedgerEntry(ctx context.Context, taskID string) (direction, peerHub string, credits int, ok bool, err error) {
+	err = d.db.QueryRowContext(ctx, `SELECT direction, peer_hub, credits FROM ledger WHERE task_id = ?`, taskID).
+		Scan(&direction, &peerHub, &credits)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", 0, false, nil
+	}
+	return direction, peerHub, credits, err == nil, err
+}
+
 // StoredReceipt is a dual-signed settlement receipt stored locally on the hub.
 type StoredReceipt struct {
 	TaskID    string          `json:"taskId"`
@@ -715,13 +729,24 @@ type StoredReceipt struct {
 	UpdatedAt time.Time       `json:"updatedAt"`
 }
 
-// PutReceipt saves a receipt (preserving settled=1 if already settled).
+// PutReceipt saves a receipt, refusing to overwrite an already-settled receipt or one from another local task.
 func (d *DB) PutReceipt(ctx context.Context, r StoredReceipt) error {
+	var existingLocal string
+	var existingSettled int
+	err := d.db.QueryRowContext(ctx, `SELECT local_task, settled FROM receipts WHERE task_id = ?`, r.TaskID).
+		Scan(&existingLocal, &existingSettled)
+	if err == nil {
+		if existingSettled != 0 || (existingLocal != "" && existingLocal != r.LocalTask) {
+			return errors.New("이미 저장되었거나 정산된 영수증과 충돌합니다")
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	settled := 0
 	if r.Settled {
 		settled = 1
 	}
-	_, err := d.db.ExecContext(ctx, `INSERT INTO receipts (task_id, local_task, amount, settled, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+	_, err = d.db.ExecContext(ctx, `INSERT INTO receipts (task_id, local_task, amount, settled, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(task_id) DO UPDATE SET settled = MAX(receipts.settled, excluded.settled), data = excluded.data, updated_at = excluded.updated_at`,
 		r.TaskID, r.LocalTask, r.Amount, settled, []byte(r.Data), d.now().UnixNano())
 	return err

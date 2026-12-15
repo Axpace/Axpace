@@ -15,6 +15,8 @@ import (
 // MetaReceipt is the A2A message metadata key carrying a provider-signed receipt on task completion.
 const MetaReceipt = "axpace/credits/receipt"
 
+const receiptDomain = "axpace/receipt/v1\x00"
+
 // ReceiptPayload is the canonical settlement statement signed by both provider and requester hubs.
 type ReceiptPayload struct {
 	TaskID       string `json:"taskId"`
@@ -23,6 +25,7 @@ type ReceiptPayload struct {
 	Space        string `json:"space"`
 	Amount       int64  `json:"amount"`
 	CompletedAt  int64  `json:"completedAt"`
+	LedgerURL    string `json:"ledgerUrl,omitempty"`
 }
 
 // Signature is a self-verifying Ed25519 signature over canonical ReceiptPayload JSON.
@@ -41,22 +44,29 @@ type Receipt struct {
 }
 
 func (p ReceiptPayload) canonical() ([]byte, error) {
-	if p.TaskID == "" || p.RequesterHub == "" || p.ProviderHub == "" {
-		return nil, errors.New("영수증에 taskId, requesterHub, providerHub가 필요합니다")
+	if p.TaskID == "" || !identity.ValidHubID(p.RequesterHub) || !identity.ValidHubID(p.ProviderHub) {
+		return nil, errors.New("영수증에 유효한 taskId, requesterHub, providerHub가 필요합니다")
 	}
 	if p.RequesterHub == p.ProviderHub {
 		return nil, errors.New("요청자와 제공자 허브가 같을 수 없습니다")
 	}
-	if p.Amount < 0 {
-		return nil, errors.New("영수증 금액은 0 이상이어야 합니다")
+	if p.Amount <= 0 {
+		return nil, errors.New("영수증 금액은 0보다 커야 합니다")
 	}
 	// Go's encoding/json serializes struct fields in deterministic declaration order with no spaces.
-	return json.Marshal(p)
+	b, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, len(receiptDomain)+len(b))
+	out = append(out, receiptDomain...)
+	out = append(out, b...)
+	return out, nil
 }
 
 // SignPayload creates an Ed25519 signature over p using priv.
 func SignPayload(priv ed25519.PrivateKey, p ReceiptPayload) (*Signature, error) {
-	if priv == nil {
+	if len(priv) != ed25519.PrivateKeySize {
 		return nil, errors.New("서명할 허브 키가 없습니다")
 	}
 	msg, err := p.canonical()
@@ -97,6 +107,9 @@ func VerifySignature(p ReceiptPayload, expectedHub string, sig *Signature) error
 
 // SignProvider signs the receipt as the provider hub.
 func (r *Receipt) SignProvider(priv ed25519.PrivateKey) error {
+	if len(priv) != ed25519.PrivateKeySize {
+		return errors.New("서명할 허브 키가 없습니다")
+	}
 	if identity.HubIDOf(priv) != r.Payload.ProviderHub {
 		return errors.New("제공자 허브 키가 영수증의 providerHub와 다릅니다")
 	}
@@ -110,6 +123,9 @@ func (r *Receipt) SignProvider(priv ed25519.PrivateKey) error {
 
 // SignRequester co-signs the receipt as the requester hub.
 func (r *Receipt) SignRequester(priv ed25519.PrivateKey) error {
+	if len(priv) != ed25519.PrivateKeySize {
+		return errors.New("서명할 허브 키가 없습니다")
+	}
 	if identity.HubIDOf(priv) != r.Payload.RequesterHub {
 		return errors.New("요청자 허브 키가 영수증의 requesterHub와 다릅니다")
 	}

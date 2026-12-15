@@ -361,6 +361,9 @@ func printProposal(w io.Writer, e *env, ctx context.Context, p *store.Proposal) 
 			where = c.HubID + "  " + c.URL + "  (디렉터리에서 찾음, 고르면 목록에 추가)"
 		}
 		fmt.Fprintf(w, "    %d. %s  %s\n", i+1, c.Agent, where)
+		if c.Price > 0 {
+			fmt.Fprintf(w, "       비용: %d 크레딧\n", c.Price)
+		}
 		if c.Reason != "" {
 			fmt.Fprintf(w, "       이유: %s\n", c.Reason)
 		}
