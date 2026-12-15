@@ -33,10 +33,10 @@ const MaxResultBytes = 20 << 20
 // ErrWorkNotFound is returned when a task is not currently waiting in the mailbox.
 var ErrWorkNotFound = errors.New("메일함에 해당 작업이 없습니다")
 
-// WorkItem describes a task waiting for, or being processed by, a local agent session.
+// WorkItem describes a task waiting for, or being processed by, a mailbox space session.
 type WorkItem struct {
 	TaskID     string    `json:"taskId"`
-	Agent      string    `json:"agent"`
+	Space      string    `json:"space"`
 	ContextID  string    `json:"contextId"`
 	From       string    `json:"from,omitempty"`
 	ParentTask string    `json:"parentTask,omitempty"`
@@ -110,15 +110,15 @@ type Mailbox struct {
 
 var _ a2asrv.AgentExecutor = (*Mailbox)(nil)
 
-// NewMailbox creates a mailbox executor for a local agent.
-func NewMailbox(agent config.Agent, d Deps) *Mailbox {
+// NewMailbox creates a mailbox executor for a space.
+func NewMailbox(space config.Space, d Deps) *Mailbox {
 	log := d.Logger
 	if log == nil {
 		log = slog.Default()
 	}
 	return &Mailbox{
-		agent:     agent.Name,
-		cwd:       agent.Cwd,
+		agent:     space.Name,
+		cwd:       space.Cwd,
 		workSpace: d.WorkSpace,
 		filesDir:  d.FilesDir,
 		turn:      d.Turn,
@@ -159,7 +159,7 @@ func (m *Mailbox) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.
 		entry := &mailEntry{
 			item: WorkItem{
 				TaskID:     string(ec.TaskID),
-				Agent:      m.agent,
+				Space:      m.agent,
 				ContextID:  ec.ContextID,
 				From:       from,
 				ParentTask: metaString(ec.Message, MetaParentTask),
@@ -361,7 +361,7 @@ func (m *Mailbox) Restore(task *a2a.Task) error {
 	entry := &mailEntry{
 		item: WorkItem{
 			TaskID:     string(task.ID),
-			Agent:      m.agent,
+			Space:      m.agent,
 			ContextID:  task.ContextID,
 			From:       from,
 			ParentTask: metaString(firstMsg, MetaParentTask),

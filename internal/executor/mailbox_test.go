@@ -29,7 +29,7 @@ func TestResultTextJoinsStreamedChunks(t *testing.T) {
 func TestMailboxWaitClaimComplete(t *testing.T) {
 	dir := t.TempDir()
 	turnStarted, turnEnded := false, false
-	m := NewMailbox(config.Agent{Name: "codex", Kind: config.KindLocal, Cwd: dir}, Deps{
+	m := NewMailbox(config.Space{Name: "codex", Runner: config.RunnerMailbox, Cwd: dir}, Deps{
 		FilesDir: filepath.Join(dir, "files"),
 		Turn: func(context.Context, *a2asrv.ExecutorContext) func() {
 			turnStarted = true
@@ -102,7 +102,7 @@ func TestMailboxWaitClaimComplete(t *testing.T) {
 func TestMailboxAskFailAndCancel(t *testing.T) {
 	dir := t.TempDir()
 	ws := &WorkSpace{Root: filepath.Join(dir, "work")}
-	m := NewMailbox(config.Agent{Name: "artist", Kind: config.KindLocal, Cwd: dir}, Deps{WorkSpace: ws})
+	m := NewMailbox(config.Space{Name: "artist", Runner: config.RunnerMailbox, Cwd: dir}, Deps{WorkSpace: ws})
 	defer m.Shutdown(context.Background())
 
 	// 1) Ask (input-required) for a remote task.

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2asrv"
 
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/store"
@@ -48,15 +49,15 @@ func (h *Hub) Recover(ctx context.Context) (RecoveryReport, error) {
 	}
 	pendingAp := map[string]store.Approval{}
 	for _, ap := range approvals {
-		a, ok := h.agent(ap.Agent)
-		if !ok || a.cfg.Publish == nil || a.mailbox == nil {
-			reason := "허브 재시작 후 공개 에이전트를 찾을 수 없어 요청이 취소되었습니다"
+		s, ok := h.space(ap.Agent)
+		if !ok || s.cfg.Publish == nil || s.pubExec == nil {
+			reason := "허브 재시작 후 공개 스페이스를 찾을 수 없어 요청이 취소되었습니다"
 			_ = db.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalRejected, Reason: reason})
 			_ = db.SetTaskStatus(ctx, ap.Agent, a2a.TaskID(ap.TaskID), a2a.TaskStateRejected, reason)
 			rep.ApprovalsExpired++
 			continue
 		}
-		lim := a.cfg.Publish.Approval.Limits.WithDefaults()
+		lim := s.cfg.Publish.Approval.Limits.WithDefaults()
 		if now.After(ap.CreatedAt.Add(time.Duration(lim.PendingHours) * time.Hour)) {
 			reason := fmt.Sprintf("제공자가 %d시간 안에 승인하지 않았습니다", lim.PendingHours)
 			_ = db.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalRejected, Reason: "승인 시간 초과"})
@@ -92,9 +93,9 @@ func (h *Hub) Recover(ctx context.Context) (RecoveryReport, error) {
 			rep.FailedUnrecovered++
 			continue
 		}
-		a, ok := h.agent(at.Agent)
-		if ok && a.mailbox != nil {
-			if err := a.mailbox.Restore(t); err == nil {
+		s, ok := h.space(at.Agent)
+		if ok && s.mailbox != nil {
+			if err := s.mailbox.Restore(t); err == nil {
 				rep.MailboxRestored++
 				continue
 			}
@@ -192,4 +193,58 @@ func (h *Hub) collectOutFiles(agentName string, ws *executor.WorkSpace, contextI
 		h.gate.mu.Unlock()
 	}
 	return out
+}
+
+// runRecoveredApproval executes an approved remote request recovered across a hub restart for
+// non-mailbox runners (native claude/codex CLI or echo) and persists the outcome to SQLite.
+func (h *Hub) runRecoveredApproval(s *space, task *a2a.Task, sender string) {
+	g, ok := s.pubExec.(*gate)
+	if !ok {
+		return
+	}
+	var msg *a2a.Message
+	for i := len(task.History) - 1; i >= 0; i-- {
+		if task.History[i].Role == a2a.MessageRoleUser {
+			msg = task.History[i]
+			break
+		}
+	}
+	if msg == nil {
+		msg = a2a.NewMessageForTask(a2a.MessageRoleUser, task, a2a.NewTextPart(""))
+	}
+	ec := &a2asrv.ExecutorContext{
+		TaskID:     task.ID,
+		ContextID:  task.ContextID,
+		Message:    msg,
+		StoredTask: task,
+	}
+	go func() {
+		ctx := context.Background()
+		finalState := a2a.TaskStateFailed
+		finalText := "작업이 정상 종료되지 않았습니다"
+		var arts []*a2a.Artifact
+		g.run(ctx, ec, sender, func(ev a2a.Event, err error) bool {
+			if err != nil {
+				finalState = a2a.TaskStateFailed
+				finalText = err.Error()
+				return false
+			}
+			switch v := ev.(type) {
+			case *a2a.TaskArtifactUpdateEvent:
+				if v.Artifact != nil {
+					arts = append(arts, v.Artifact)
+				}
+			case *a2a.TaskStatusUpdateEvent:
+				if v.Status.State == a2a.TaskStateWorking {
+					_ = h.opts.DB.SetTaskStatus(ctx, s.cfg.Name, task.ID, a2a.TaskStateWorking, "")
+				}
+				if v.Status.State.Terminal() || v.Status.State == a2a.TaskStateInputRequired {
+					finalState = v.Status.State
+					finalText = executor.TextOf(v.Status.Message)
+				}
+			}
+			return true
+		})
+		_ = h.opts.DB.SetTaskStatus(ctx, s.cfg.Name, task.ID, finalState, finalText, arts...)
+	}()
 }
