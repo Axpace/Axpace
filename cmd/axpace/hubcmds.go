@@ -18,6 +18,7 @@ import (
 
 	"github.com/axpace/axpace/internal/auth"
 	"github.com/axpace/axpace/internal/config"
+	"github.com/axpace/axpace/internal/directory"
 	"github.com/axpace/axpace/internal/hub"
 	"github.com/axpace/axpace/internal/identity"
 	"github.com/axpace/axpace/internal/relay"
@@ -185,11 +186,20 @@ func newServeCmd() *cobra.Command {
 			defer stop()
 			exe, _ := os.Executable()
 			// The terminal closing (SIGHUP) doesn't stop a hub started with -d; it has no terminal.
+			dirCfg := e.cfg.Directory
+			dirCfg.URL = dirCfg.EffectiveURL(directory.DefaultURL)
 			h, err := hub.New(hub.Options{
 				OnShutdown: stop,
-				Reload:     func() (*config.Config, error) { return config.Load(e.home) },
-				Directory:  e.cfg.Directory,
-				Socket:     e.socket, AxpaceBin: exe, HubID: hubID,
+				Reload: func() (*config.Config, error) {
+					c, rerr := config.Load(e.home)
+					if rerr != nil {
+						return nil, rerr
+					}
+					c.Directory.URL = c.Directory.EffectiveURL(directory.DefaultURL)
+					return c, nil
+				},
+				Directory: dirCfg,
+				Socket:    e.socket, AxpaceBin: exe, HubID: hubID,
 				MaxHops: e.cfg.MaxHops, Spaces: e.cfg.Spaces,
 				DB: db, Logger: logger,
 				Key: priv, Public: e.cfg.Public,
@@ -227,8 +237,8 @@ func newServeCmd() *cobra.Command {
 				fmt.Fprintf(out, "중계 터널: %s (아웃바운드 연결, 별도 터널 불필요)\n", e.cfg.Relay.URL)
 				fmt.Fprintf(out, "공유 링크: %s (다른 사람은 axpace peer add %s)\n", e.cfg.Public.URL, e.cfg.Public.URL)
 			}
-			if e.cfg.Directory.URL != "" {
-				fmt.Fprintf(out, "디렉터리: %s (공개 스페이스를 올리고 find에서 함께 찾음)\n", e.cfg.Directory.URL)
+			if dirCfg.URL != "" {
+				fmt.Fprintf(out, "디렉터리: %s (공개 스페이스를 올리고 find에서 함께 찾음, 끄기: axpace directory off)\n", dirCfg.URL)
 			}
 			for _, s := range e.cfg.Spaces {
 				pub := ""
@@ -369,12 +379,10 @@ func newWhoamiCmd() *cobra.Command {
 			} else {
 				fmt.Fprintln(out, "공개 입구: 닫힘 (axpace serve --public <터널 주소>)")
 			}
-			if e.cfg.Directory.URL != "" {
-				var st hub.DirectoryStatus
-				if err := e.admin(cmd.Context(), "/axpace/api/directory", &st); err == nil {
-					fmt.Fprintf(out, "디렉터리: %s\n", st.URL)
-					printDirStatus(out, st)
-				}
+			var st hub.DirectoryStatus
+			if err := e.admin(cmd.Context(), "/axpace/api/directory", &st); err == nil && st.URL != "" {
+				fmt.Fprintf(out, "디렉터리: %s\n", st.URL)
+				printDirStatus(out, st)
 			}
 			return nil
 		},

@@ -145,12 +145,15 @@ axpace relay off                              # 중계 해제
 # 디렉터리 운영자
 axpace directory serve --url https://directory.example.com --listen 127.0.0.1:7790
 
-# 모든 허브
-axpace directory use https://directory.example.com              # 공개 스페이스를 올리고, find에서 함께 찾음
+# 모든 허브 (별도 설정 없으면 공식 기본 디렉터리 https://directory.axpace.dev 사용)
+axpace directory use                                            # 공식 기본 디렉터리 연결
+axpace directory use https://directory.example.com              # 자체 디렉터리 지정
 axpace directory use https://directory.example.com --unlisted   # 찾기만, 내 허브는 올리지 않음
 axpace directory                                                # 등록 상태
-axpace directory off
+axpace directory off                                            # 디렉터리 끄기 (AXPACE_DIRECTORY=off)
 ```
+
+공식/자체 디렉터리의 Docker Compose · Fly.io · systemd 배포 방법은 [docs/directory-hosting.md](docs/directory-hosting.md)를 참고하세요.
 
 ### 연결 구조
 
