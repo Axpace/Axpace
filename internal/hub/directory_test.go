@@ -220,3 +220,25 @@ func TestLyingDirectoryCantRedirect(t *testing.T) {
 		t.Fatal("proposed an unknown agent")
 	}
 }
+
+func TestPrivateHubDoesNotPhoneHomeDelete(t *testing.T) {
+	var hits int
+	dirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Error(w, "should not be called", http.StatusInternalServerError)
+	}))
+	defer dirSrv.Close()
+
+	// Hub with default directory URL configured, but not public (no public.url) -> should NOT send DELETE.
+	a := startNetHubWith(t, withDirectory(dirSrv.URL, ""), false)
+	st, err := a.h.RegisterDirectory(context.Background())
+	if err != nil {
+		t.Fatalf("RegisterDirectory error for private hub: %v", err)
+	}
+	if st.Listed || st.Note == "" || st.Error != "" {
+		t.Fatalf("unexpected status = %+v", st)
+	}
+	if hits != 0 {
+		t.Fatalf("expected 0 requests to directory from unlisted/private hub, got %d", hits)
+	}
+}

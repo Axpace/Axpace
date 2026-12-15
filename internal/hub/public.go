@@ -78,7 +78,7 @@ func (h *Hub) publicCard(sc config.Space) (*a2a.AgentCard, http.Handler, error) 
 			PushNotifications: true,
 			Extensions: []a2a.AgentExtension{{
 				URI:         CreditsExtension,
-				Description: "Axpace credits (not charged yet)",
+				Description: "Axpace credits",
 				Params:      map[string]any{"price": p.Price, "unit": "request"},
 			}},
 		},
@@ -121,6 +121,9 @@ func validatePublish(p *config.Publish) error {
 		if r.From != "*" && r.From != Anonymous && !strings.HasPrefix(r.From, "hub:") {
 			return fmt.Errorf("승인 규칙의 from %q: 허브 ID(hub:...), anonymous, * 중 하나여야 합니다", r.From)
 		}
+	}
+	if p.Price < 0 {
+		return fmt.Errorf("크레딧 가격 %d: 0 이상이어야 합니다", p.Price)
 	}
 	return config.ValidateIsolation(p.Isolation)
 }

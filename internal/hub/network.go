@@ -22,6 +22,7 @@ import (
 
 	"github.com/axpace/axpace/internal/catalog"
 	"github.com/axpace/axpace/internal/config"
+	"github.com/axpace/axpace/internal/directory"
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/identity"
 	"github.com/axpace/axpace/internal/store"
@@ -113,7 +114,10 @@ func (h *Hub) peerAgent(ctx context.Context, ref string) (*space, error) {
 		FilesDir: h.opts.FilesDir,
 		PollMin:  h.opts.PollMin,
 		PollMax:  h.opts.PollMax,
-		Logger:   h.log.With("peer", ref),
+		OnComplete: func(cctx context.Context, localTaskID a2a.TaskID, remote *a2a.Task) {
+			h.handleRemoteComplete(cctx, localTaskID, ref, remote)
+		},
+		Logger: h.log.With("peer", ref),
 	}
 	ts := h.opts.DB.Tasks(ref)
 	rh := a2asrv.NewHandler(proxy,
@@ -416,6 +420,11 @@ type Candidate struct {
 	// Good and Bad count the user's earlier ratings of this agent's results.
 	Good int `json:"good,omitempty"`
 	Bad  int `json:"bad,omitempty"`
+	// GlobalGood and GlobalBad count aggregated ratings from the central directory.
+	GlobalGood int `json:"globalGood,omitempty"`
+	GlobalBad  int `json:"globalBad,omitempty"`
+	// Price is the credit price declared on the card's credits extension (0 = free).
+	Price int `json:"price,omitempty"`
 }
 
 // Skill is a skill from an agent card.
@@ -488,6 +497,22 @@ func (h *Hub) Find(ctx context.Context, query, output, exclude string) (FindResu
 		h.log.Warn("디렉터리 검색 실패", "directory", res.Directory, "err", err)
 	}
 	all = append(all, dir...)
+	var globalReps map[string]directory.Reputation
+	if dirURL := h.dir.config().URL; dirURL != "" {
+		hubSeen := map[string]bool{}
+		var hubIDs []string
+		for _, c := range all {
+			if c.HubID != "" && !hubSeen[c.HubID] {
+				hubSeen[c.HubID] = true
+				hubIDs = append(hubIDs, c.HubID)
+			}
+		}
+		if len(hubIDs) > 0 {
+			rctx, rcancel := context.WithTimeout(ctx, 5*time.Second)
+			globalReps, _ = h.dirClient(dirURL).Reputations(rctx, hubIDs...)
+			rcancel()
+		}
+	}
 	var out []Candidate
 	for _, c := range all {
 		if output != "" && !catalog.ProducesType(c.Output, output) {
@@ -495,6 +520,13 @@ func (h *Hub) Find(ctx context.Context, query, output, exclude string) (FindResu
 		}
 		r := ratings[c.Agent]
 		c.Good, c.Bad = r[0], r[1]
+		if c.HubID != "" && c.GlobalGood == 0 && c.GlobalBad == 0 && globalReps != nil {
+			if _, slug, ok := strings.Cut(c.Agent, "/"); ok {
+				if rep, found := globalReps[c.HubID+"/"+slug]; found {
+					c.GlobalGood, c.GlobalBad = rep.Good, rep.Bad
+				}
+			}
+		}
 		out = append(out, c)
 	}
 	words := strings.Fields(strings.ToLower(query))
@@ -520,7 +552,7 @@ func (h *Hub) Find(ctx context.Context, query, output, exclude string) (FindResu
 }
 
 func cardCandidate(ref string, card *a2a.AgentCard) Candidate {
-	c := Candidate{Agent: ref, Description: card.Description, Input: card.DefaultInputModes, Output: card.DefaultOutputModes}
+	c := Candidate{Agent: ref, Description: card.Description, Input: card.DefaultInputModes, Output: card.DefaultOutputModes, Price: cardPrice(card)}
 	for _, s := range card.Skills {
 		c.Skills = append(c.Skills, Skill{Name: s.Name, Description: s.Description, Tags: s.Tags, Examples: s.Examples})
 		c.Output = append(c.Output, s.OutputModes...)
@@ -570,17 +602,23 @@ func (h *Hub) Propose(ctx context.Context, req ProposeRequest) (*store.Proposal,
 	if len(req.Candidates) == 0 {
 		return nil, errors.New("받을 후보(candidates)가 하나 이상 필요합니다")
 	}
+	maxSpend := 0
 	for i, c := range req.Candidates {
-		req.Candidates[i].URL, req.Candidates[i].HubID = "", ""
-		if _, _, err := h.opts.DB.PeerAgent(ctx, c.Agent); err == nil {
+		req.Candidates[i].URL, req.Candidates[i].HubID, req.Candidates[i].Price = "", "", 0
+		if _, pa, err := h.opts.DB.PeerAgent(ctx, c.Agent); err == nil {
+			if card, cerr := catalog.Card(pa); cerr == nil {
+				req.Candidates[i].Price = cardPrice(card)
+				maxSpend = max(maxSpend, req.Candidates[i].Price)
+			}
 			continue
 		}
-		// Found in the directory: remember its hub so choosing it can add it to the catalog.
+		// Found in the directory: remember its hub and quoted price so choosing it can verify the price.
 		hit, ok := h.directoryHit(c.Agent)
 		if !ok {
 			return nil, fmt.Errorf("후보 %s: 모르는 스페이스입니다 (find_spaces / axpace find로 먼저 찾으세요)", c.Agent)
 		}
-		req.Candidates[i].URL, req.Candidates[i].HubID = hit.URL, hit.HubID
+		req.Candidates[i].URL, req.Candidates[i].HubID, req.Candidates[i].Price = hit.URL, hit.HubID, hit.Price
+		maxSpend = max(maxSpend, hit.Price)
 	}
 	var total int64
 	for i, f := range req.Files {
@@ -598,7 +636,7 @@ func (h *Hub) Propose(ctx context.Context, req ProposeRequest) (*store.Proposal,
 		return nil, fmt.Errorf("첨부 파일이 너무 큽니다 (%d MB까지)", MaxAttachBytes>>20)
 	}
 	p := &store.Proposal{
-		ID: newID(), From: req.From, FromContext: req.FromContext, Candidates: req.Candidates,
+		ID: newID(), From: req.From, FromContext: req.FromContext, Candidates: req.Candidates, MaxSpend: maxSpend,
 		Text: req.Text, Files: req.Files, ContextID: req.ContextID, ReplyTo: req.ReplyTo, Status: store.ProposalPending,
 	}
 	if err := h.opts.DB.PutProposal(ctx, p); err != nil {
@@ -676,7 +714,23 @@ func (h *Hub) Choose(ctx context.Context, id, choice string) (*store.Proposal, *
 	} else {
 		msg.ContextID = p.ContextID
 	}
+	approvedPrice := picked.Price
+	if picked.Agent == "" {
+		approvedPrice = p.MaxSpend
+	}
+	var declaredPrice int
+	if _, pa, perr := h.opts.DB.PeerAgent(ctx, target); perr == nil && p.ReplyTo == "" {
+		if card, cerr := catalog.Card(pa); cerr == nil {
+			declaredPrice = cardPrice(card)
+		}
+	}
+	if p.ReplyTo == "" && declaredPrice > approvedPrice {
+		return p, nil, fmt.Errorf("%s의 현재 가격(%d 크레딧)이 확인 당시 가격(%d 크레딧)보다 높아 보내지 않았습니다", target, declaredPrice, approvedPrice)
+	}
 	msg.SetMeta(executor.MetaProposal, p.ID)
+	if declaredPrice > 0 {
+		msg.SetMeta(executor.MetaCredits, declaredPrice)
+	}
 	if p, err = h.opts.DB.ClaimProposal(ctx, id, target); err != nil {
 		return nil, nil, err
 	}
@@ -708,7 +762,7 @@ func (h *Hub) Choose(ctx context.Context, id, choice string) (*store.Proposal, *
 		return p, t, err
 	}
 	if peer, _, err := h.opts.DB.PeerAgent(ctx, target); err == nil && p.ReplyTo == "" {
-		_ = h.opts.DB.Record(ctx, string(t.ID), store.LedgerOut, peer.HubID, target, 0)
+		_ = h.opts.DB.Record(ctx, string(t.ID), store.LedgerOut, peer.HubID, target, declaredPrice)
 	}
 	h.log.Info("확인한 요청을 보냈습니다", "proposal", p.ID, "to", target, "task", t.ID)
 	return p, t, nil
@@ -856,7 +910,28 @@ func (h *Hub) handleRate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"task": req.Task, "agent": at.Agent, "rating": req.Rating})
+	synced := false
+	if IsPeerRef(at.Agent) && h.opts.Key != nil {
+		if dirURL := h.dir.config().URL; dirURL != "" {
+			if peer, pa, perr := h.opts.DB.PeerAgent(r.Context(), at.Agent); perr == nil && peer.HubID != "" {
+				remoteID := req.Task
+				if link, ok, _ := h.opts.DB.Link(r.Context(), req.Task); ok && link.RemoteTask != "" {
+					remoteID = link.RemoteTask
+				}
+				if serr := h.dirClient(dirURL).SubmitRating(r.Context(), directory.RatingSubmission{
+					TaskID:    remoteID,
+					TargetHub: peer.HubID,
+					Agent:     pa.Name,
+					Rating:    req.Rating,
+				}); serr == nil {
+					synced = true
+				} else {
+					h.log.Warn("디렉터리 평판 반영 실패", "task", req.Task, "err", serr)
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task": req.Task, "agent": at.Agent, "rating": req.Rating, "synced": synced})
 }
 
 func writeErr(w http.ResponseWriter, status int, err error) {

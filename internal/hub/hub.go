@@ -27,6 +27,9 @@ import (
 	"github.com/axpace/axpace/internal/catalog"
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
+	"github.com/axpace/axpace/internal/identity"
+	"github.com/axpace/axpace/internal/ledger"
+	"github.com/axpace/axpace/internal/relay"
 	"github.com/axpace/axpace/internal/store"
 )
 
@@ -87,6 +90,8 @@ type Options struct {
 	RefreshEvery time.Duration
 	// Directory is the central directory to list published spaces in and to search (optional).
 	Directory config.Directory
+	// Ledger is the central credit ledger for settling dual-signed task receipts (optional).
+	Ledger config.Ledger
 	// RegisterEvery is how often the directory listing is renewed (default 6 h).
 	RegisterEvery time.Duration
 	// Credentials stores OAuth/API key tokens for remote-a2a spaces and bridge tokens for remote-bridge spaces.
@@ -122,6 +127,13 @@ type Hub struct {
 
 	bridgeMu sync.Mutex
 	bridges  map[string]http.Handler
+
+	ledgerMu  sync.RWMutex
+	ledgerCfg config.Ledger
+	settleWg  sync.WaitGroup
+
+	relayMu     sync.RWMutex
+	relayStatus relay.Status
 
 	recMu          sync.Mutex
 	recoveredPeers []recoveredPeer
@@ -186,6 +198,7 @@ func New(opts Options) (*Hub, error) {
 		dir:        newDirState(opts.Directory),
 		pushSender: newPushSender(opts.AllowLocalPush),
 		bridges:    map[string]http.Handler{},
+		ledgerCfg:  opts.Ledger,
 	}
 	h.push = newPushBroker(h)
 	for _, sc := range opts.Spaces {
@@ -203,6 +216,7 @@ func New(opts Options) (*Hub, error) {
 	// Spaces come and go while the hub runs, so /a/ is routed by hand instead of per-space patterns.
 	h.mux.HandleFunc("/a/", h.routeSpace)
 	h.mux.HandleFunc("GET /axpace/api/hub", h.handleHub)
+	h.mux.HandleFunc("GET /axpace/api/relay", h.handleRelayStatus)
 	h.mux.HandleFunc("GET /axpace/api/spaces", h.handleSpaces)
 	h.mux.HandleFunc("GET /axpace/api/spaces/{name}/bridge", h.handleBridgeInfo)
 	h.mux.HandleFunc("POST /axpace/api/spaces/{name}/bridge/rotate", h.handleBridgeInfo)
@@ -213,6 +227,7 @@ func New(opts Options) (*Hub, error) {
 	h.mux.HandleFunc("/p/", h.routePeer)
 	h.mux.HandleFunc(BridgePathPrefix, h.routeBridge)
 	h.networkRoutes()
+	h.creditRoutes()
 	h.mailboxRoutes()
 	return h, nil
 }
@@ -247,7 +262,26 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 		PollMin:   h.opts.PollMin,
 		PollMax:   h.opts.PollMax,
 		Persist: func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error {
-			err := h.opts.DB.SetTaskStatus(ctx, sc.Name, taskID, state, text, artifacts...)
+			var meta map[string]any
+			if state == a2a.TaskStateCompleted && sc.Publish != nil && h.opts.Key != nil {
+				if dir, peerHub, credits, ok, lerr := h.opts.DB.LedgerEntry(ctx, string(taskID)); lerr == nil && ok && dir == store.LedgerIn && credits > 0 && identity.ValidHubID(peerHub) {
+					rcpt := ledger.Receipt{
+						Payload: ledger.ReceiptPayload{
+							TaskID:       string(taskID),
+							RequesterHub: peerHub,
+							ProviderHub:  h.opts.HubID,
+							Space:        sc.Name,
+							Amount:       int64(credits),
+							CompletedAt:  h.opts.Now().Unix(),
+							LedgerURL:    h.ledgerURL(),
+						},
+					}
+					if serr := rcpt.SignProvider(h.opts.Key); serr == nil {
+						meta = map[string]any{ledger.MetaReceipt: rcpt}
+					}
+				}
+			}
+			err := h.opts.DB.SetTaskStatusWithMeta(ctx, sc.Name, taskID, state, text, meta, artifacts...)
 			if err == nil {
 				h.notifyRecoveredPush(ctx, sc.Name, taskID)
 			}
@@ -298,7 +332,7 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 				return nil, err
 			}
 		}
-		pubExec = &gate{inner: inner, hub: h, space: sc.Name, policy: sc.Publish.Approval, workSpace: ws}
+		pubExec = &gate{inner: inner, hub: h, space: sc.Name, policy: sc.Publish.Approval, price: max(sc.Publish.Price, 0), workSpace: ws}
 	}
 	url := h.SpaceURL(sc.Name)
 	desc := sc.Description
@@ -499,10 +533,19 @@ func (h *Hub) currentTurn(spaceName, contextID string) (turn, bool) {
 // Close stops active agent sessions across all spaces, waiting up to ctx for running tasks.
 func (h *Hub) Close(ctx context.Context) error {
 	h.smu.RLock()
-	defer h.smu.RUnlock()
 	var errs []error
 	for _, s := range h.spaces {
 		errs = append(errs, shutdownExec(ctx, s.exec), shutdownExec(ctx, s.pubExec))
+	}
+	h.smu.RUnlock()
+	done := make(chan struct{})
+	go func() {
+		h.settleWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 	return errors.Join(errs...)
 }
@@ -702,8 +745,8 @@ func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCont
 		m := *send.Message
 		m.Metadata = make(map[string]any, len(send.Message.Metadata)+3)
 		for k, v := range send.Message.Metadata {
-			// Another hub can't speak for this hub: only its hop count is kept.
-			if who.remote && strings.HasPrefix(k, "axpace/") && k != executor.MetaHops {
+			// Another hub can't speak for this hub: only its hop count and declared maxSpend are kept.
+			if who.remote && strings.HasPrefix(k, "axpace/") && k != executor.MetaHops && k != executor.MetaCredits {
 				continue
 			}
 			m.Metadata[k] = v
@@ -936,6 +979,28 @@ func (h *Hub) names() []string {
 	return names
 }
 
+// SetRelayStatus updates the latest outbound relay tunnel status reported by GET /axpace/api/relay.
+func (h *Hub) SetRelayStatus(st relay.Status) {
+	h.relayMu.Lock()
+	was := h.relayStatus.Connected
+	h.relayStatus = st
+	h.relayMu.Unlock()
+	if !was && st.Connected {
+		h.kickDirectory()
+	}
+}
+
+// RelayStatus returns the current outbound relay tunnel status.
+func (h *Hub) RelayStatus() relay.Status {
+	h.relayMu.RLock()
+	defer h.relayMu.RUnlock()
+	return h.relayStatus
+}
+
+func (h *Hub) handleRelayStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, h.RelayStatus())
+}
+
 func (h *Hub) handleHub(w http.ResponseWriter, r *http.Request) {
 	info := HubInfo{HubID: h.opts.HubID, Socket: h.opts.Socket, Spaces: h.names(), Name: h.opts.Public.Name}
 	if h.PublicEnabled() {
@@ -985,6 +1050,7 @@ func (h *Hub) handleReload(w http.ResponseWriter, r *http.Request) {
 	}
 	ch := h.SetSpaces(c.Spaces)
 	h.SetDirectory(c.Directory)
+	h.SetLedger(c.Ledger)
 	writeJSON(w, http.StatusOK, ch)
 }
 
