@@ -53,16 +53,25 @@ func Fetch(ctx context.Context, client *http.Client, rawURL string) (store.Peer,
 		return store.Peer{}, fmt.Errorf("http(s) 주소가 아닙니다: %s", rawURL)
 	}
 	base := u.String()
-	if u.Path == "" {
+	isHubBase := u.Path == "" || isRelayedHubBasePath(u.Path)
+	if isHubBase {
 		var dir Directory
 		err := getJSON(ctx, client, base+DirectoryPath, &dir)
 		if err == nil && dir.HubID != "" {
 			return fromDirectory(ctx, base, dir)
 		}
-		// Not an Axpace hub: an ordinary A2A agent at the site's well-known card.
-		return fromCard(ctx, client, base, base+a2asrv.WellKnownAgentCardPath)
+		if u.Path == "" {
+			// Not an Axpace hub: an ordinary A2A agent at the site's well-known card.
+			return fromCard(ctx, client, base, base+a2asrv.WellKnownAgentCardPath)
+		}
+		return store.Peer{}, fmt.Errorf("중계 허브(%s)의 에이전트 목록을 받을 수 없습니다: %w", base, err)
 	}
 	return fromCard(ctx, client, base, base)
+}
+
+func isRelayedHubBasePath(p string) bool {
+	rest, ok := strings.CutPrefix(strings.TrimRight(p, "/"), "/h/")
+	return ok && strings.HasPrefix(rest, "hub:") && !strings.Contains(rest, "/")
 }
 
 // FetchCard retrieves an A2A AgentCard from rawURL, which may be a base URL
@@ -139,9 +148,13 @@ func fromCard(ctx context.Context, client *http.Client, base, cardURL string) (s
 	// is the key's fingerprint, so the signature ties the card to the hub.
 	kid := signatureKid(card.Signatures[0])
 	origin, _ := url.Parse(cardURL)
-	origin.Path, origin.RawQuery = "", ""
+	jwksBasePath := ""
+	if before, _, ok := strings.Cut(origin.Path, "/a/"); ok && isRelayedHubBasePath(before) {
+		jwksBasePath = strings.TrimRight(before, "/")
+	}
+	origin.Path, origin.RawQuery = jwksBasePath+JWKSPath, ""
 	var set identity.JWKS
-	if err := getJSON(ctx, client, origin.String()+JWKSPath, &set); err != nil {
+	if err := getJSON(ctx, client, origin.String(), &set); err != nil {
 		return store.Peer{}, fmt.Errorf("서명된 카드인데 허브 키를 받을 수 없습니다: %w", err)
 	}
 	pub, err := set.KeyFor(kid)
@@ -198,6 +211,13 @@ func Slug(s string) string {
 func DefaultName(p store.Peer) string {
 	if p.HubName != "" {
 		return Slug(p.HubName)
+	}
+	if u, err := url.Parse(p.URL); err == nil && isRelayedHubBasePath(u.Path) {
+		id := strings.TrimPrefix(strings.TrimRight(u.Path, "/"), "/h/hub:")
+		if len(id) > 8 {
+			id = id[:8]
+		}
+		return Slug("hub-" + id)
 	}
 	u, err := url.Parse(p.URL)
 	if err != nil {
