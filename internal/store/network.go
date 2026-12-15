@@ -84,6 +84,15 @@ CREATE TABLE IF NOT EXISTS ledger (
 	credits   INTEGER NOT NULL,
 	at        INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS receipts (
+	task_id    TEXT PRIMARY KEY,
+	local_task TEXT NOT NULL,
+	amount     INTEGER NOT NULL,
+	settled    INTEGER NOT NULL DEFAULT 0,
+	data       BLOB NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS receipts_local ON receipts(local_task);
 `
 
 // migrate adds what newer versions need to a database made by an older one.
@@ -689,9 +698,78 @@ const (
 	LedgerOut = "out" // I asked another hub's agent
 )
 
-// Record adds a ledger entry. Credits are always 0 until the relay phase settles them (design §8).
+// Record adds or updates a ledger entry.
 func (d *DB) Record(ctx context.Context, taskID, direction, peerHub, agent string, credits int) error {
 	_, err := d.db.ExecContext(ctx, `INSERT INTO ledger (task_id, direction, peer_hub, agent, credits, at) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(task_id) DO NOTHING`, taskID, direction, peerHub, agent, credits, d.now().UnixNano())
+		ON CONFLICT(task_id) DO UPDATE SET credits = excluded.credits`, taskID, direction, peerHub, agent, credits, d.now().UnixNano())
 	return err
+}
+
+// StoredReceipt is a dual-signed settlement receipt stored locally on the hub.
+type StoredReceipt struct {
+	TaskID    string          `json:"taskId"`
+	LocalTask string          `json:"localTask"`
+	Amount    int64           `json:"amount"`
+	Settled   bool            `json:"settled"`
+	Data      json.RawMessage `json:"data"`
+	UpdatedAt time.Time       `json:"updatedAt"`
+}
+
+// PutReceipt saves a receipt (preserving settled=1 if already settled).
+func (d *DB) PutReceipt(ctx context.Context, r StoredReceipt) error {
+	settled := 0
+	if r.Settled {
+		settled = 1
+	}
+	_, err := d.db.ExecContext(ctx, `INSERT INTO receipts (task_id, local_task, amount, settled, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(task_id) DO UPDATE SET settled = MAX(receipts.settled, excluded.settled), data = excluded.data, updated_at = excluded.updated_at`,
+		r.TaskID, r.LocalTask, r.Amount, settled, []byte(r.Data), d.now().UnixNano())
+	return err
+}
+
+// MarkReceiptSettled marks a stored receipt as settled on the central ledger.
+func (d *DB) MarkReceiptSettled(ctx context.Context, taskID string) error {
+	_, err := d.db.ExecContext(ctx, `UPDATE receipts SET settled = 1, updated_at = ? WHERE task_id = ?`, d.now().UnixNano(), taskID)
+	return err
+}
+
+// ReceiptByTask looks up a stored receipt by either remote task_id or local_task.
+func (d *DB) ReceiptByTask(ctx context.Context, id string) (StoredReceipt, bool, error) {
+	var r StoredReceipt
+	var settled int
+	var at int64
+	var data []byte
+	err := d.db.QueryRowContext(ctx, `SELECT task_id, local_task, amount, settled, data, updated_at FROM receipts WHERE task_id = ? OR local_task = ? LIMIT 1`, id, id).
+		Scan(&r.TaskID, &r.LocalTask, &r.Amount, &settled, &data, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, false, nil
+	}
+	r.Settled = settled != 0
+	r.Data = data
+	r.UpdatedAt = time.Unix(0, at)
+	return r, err == nil, err
+}
+
+// UnsettledReceipts lists receipts not yet settled on the central ledger.
+func (d *DB) UnsettledReceipts(ctx context.Context) ([]StoredReceipt, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT task_id, local_task, amount, settled, data, updated_at FROM receipts WHERE settled = 0 ORDER BY updated_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StoredReceipt
+	for rows.Next() {
+		var r StoredReceipt
+		var settled int
+		var at int64
+		var data []byte
+		if err := rows.Scan(&r.TaskID, &r.LocalTask, &r.Amount, &settled, &data, &at); err != nil {
+			return nil, err
+		}
+		r.Settled = settled != 0
+		r.Data = data
+		r.UpdatedAt = time.Unix(0, at)
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

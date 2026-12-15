@@ -205,7 +205,14 @@ type Config struct {
 	Public Public `yaml:"public,omitempty"`
 	// Directory is the central directory of hubs (design §7.5).
 	Directory Directory `yaml:"directory,omitempty"`
-	Spaces    []Space   `yaml:"spaces"`
+	// Ledger is the central credit ledger used to settle dual-signed task receipts (step 6).
+	Ledger Ledger  `yaml:"ledger,omitempty"`
+	Spaces []Space `yaml:"spaces"`
+}
+
+// Ledger configures a central credit ledger server.
+type Ledger struct {
+	URL string `yaml:"url,omitempty"`
 }
 
 // Directory configures the central directory: a phone book of hubs and their published spaces.
