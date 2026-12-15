@@ -25,11 +25,13 @@ import (
 	"github.com/axpace/axpace/internal/config"
 )
 
-// CLI runs a native coding agent CLI (`claude` or `codex`) directly inside a Space's folder
-// for each incoming request, persisting CLI session IDs so follow-up turns resume the same
-// Agent session cleanly. No external ACP adapter or PTY is needed.
+// CLI runs a local coding/AI agent CLI (`claude`, `codex`, `agy`, `gemini`, `opencode`,
+// `cursor`, `goose`, `aider`, `exec`, or custom YAML runners) directly inside a Space's folder
+// for each incoming request, persisting CLI session IDs when supported so follow-up turns resume
+// the same Agent session cleanly. No external ACP adapter or PTY is needed.
 type CLI struct {
 	space     config.Space
+	driver    CLIDriver
 	bin       string
 	socket    string
 	axpaceBin string
@@ -49,14 +51,18 @@ type CLI struct {
 
 var _ a2asrv.AgentExecutor = (*CLI)(nil)
 
-// NewCLI builds a native CLI executor for a claude or codex space.
+// NewCLI builds a native CLI executor for any built-in or custom CLI runner space.
 func NewCLI(space config.Space, d Deps) (*CLI, error) {
-	if space.Runner != config.RunnerClaude && space.Runner != config.RunnerCodex {
-		return nil, fmt.Errorf("CLI 러너는 claude 또는 codex만 지원합니다: %s", space.Runner)
+	driver, err := ResolveDriver(space.Runner, d.CustomRunners)
+	if err != nil {
+		return nil, err
 	}
-	bin := space.Bin
+	bin := strings.TrimSpace(space.Bin)
 	if bin == "" {
-		bin = space.Runner
+		bin = driver.Info().DefaultBin
+	}
+	if bin == "" {
+		return nil, fmt.Errorf("러너 %s에는 실행 파일(--bin) 지정이 필요합니다", space.Runner)
 	}
 	if space.Cwd != "" && d.WorkSpace == nil {
 		if fi, err := os.Stat(space.Cwd); err != nil || !fi.IsDir() {
@@ -69,6 +75,7 @@ func NewCLI(space config.Space, d Deps) (*CLI, error) {
 	}
 	return &CLI{
 		space:     space,
+		driver:    driver,
 		bin:       bin,
 		socket:    d.Socket,
 		axpaceBin: d.AxpaceBin,
@@ -130,6 +137,11 @@ func (c *CLI) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2
 
 		from := metaString(ec.Message, MetaFrom)
 		remote := isRemoteSender(from)
+		info := c.driver.Info()
+		if remote && c.isolationMode() == config.IsolationProcess && !info.Caps.HasNativeRestrict {
+			fail(fmt.Sprintf("러너 %s는 자체 제한 모드가 없으므로 외부 공개 시 --isolation sandbox 또는 container가 필요합니다", c.space.Runner))
+			return
+		}
 		workDir := c.space.Cwd
 		if remote && c.workSpace != nil {
 			dir, err := c.workSpace.Dir(ec.ContextID)
@@ -155,32 +167,53 @@ func (c *CLI) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2
 
 		var sessionID string
 		ephemeralIsolation := remote && c.isolationMode() != config.IsolationProcess
-		if !ephemeralIsolation && c.sessions != nil && ec.ContextID != "" {
+		if info.Caps.Sessions && !ephemeralIsolation && c.sessions != nil && ec.ContextID != "" {
 			if sid, ok, err := c.sessions.Get(runCtx, ec.ContextID); err == nil && ok {
 				sessionID = sid
 			}
 		}
 
-		var (
-			result    string
-			newSessID string
-			err       error
-		)
-		switch c.space.Runner {
-		case config.RunnerClaude:
-			result, newSessID, err = c.runClaude(runCtx, ec, workDir, remote, sessionID, prompt)
-		case config.RunnerCodex:
-			result, newSessID, err = c.runCodex(runCtx, ec, workDir, remote, sessionID, prompt)
-		default:
-			err = fmt.Errorf("지원하지 않는 러너: %s", c.space.Runner)
+		execWorkDir := workDir
+		if c.usesContainerPaths(remote) {
+			execWorkDir = ContainerWorkDir
+		}
+		inv, err := c.driver.BuildInvocation(InvokeRequest{
+			Space:         c.space,
+			WorkDir:       workDir,
+			ExecWorkDir:   execWorkDir,
+			Remote:        remote,
+			IsolationMode: c.isolationMode(),
+			SessionID:     sessionID,
+			Prompt:        prompt,
+			ContextID:     ec.ContextID,
+			Socket:        c.socket,
+			AxpaceBin:     c.axpaceBin,
+		})
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		if inv.Cleanup != nil {
+			defer inv.Cleanup()
 		}
 
+		stdout, stderr, runErr := c.execCLI(runCtx, ec.TaskID, workDir, remote, ec.ContextID, inv.Args, inv.Stdin, inv.Env)
 		if runCtx.Err() != nil {
 			// Canceled by Cancel() or hub shutdown; Cancel() emits TaskStateCanceled.
 			return
 		}
-		if !ephemeralIsolation && newSessID != "" && c.sessions != nil && ec.ContextID != "" {
-			if serr := c.sessions.Put(context.WithoutCancel(ctx), ec.ContextID, newSessID); serr != nil {
+
+		var outBytes []byte
+		if inv.OutFile != "" {
+			if remote && c.isolationMode() != config.IsolationProcess {
+				outBytes, _ = readRegularFileInRoot(workDir, filepath.Base(inv.OutFile), 4<<20)
+			} else {
+				outBytes, _ = readLimitedFile(inv.OutFile, 4<<20)
+			}
+		}
+		res, err := c.driver.ParseOutput(stdout, stderr, outBytes, runErr, sessionID)
+		if info.Caps.Sessions && !ephemeralIsolation && res.SessionID != "" && c.sessions != nil && ec.ContextID != "" {
+			if serr := c.sessions.Put(context.WithoutCancel(ctx), ec.ContextID, res.SessionID); serr != nil {
 				c.log.Warn("세션 ID 저장 실패", "space", c.space.Name, "err", serr)
 			}
 		}
@@ -188,6 +221,7 @@ func (c *CLI) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2
 			fail(err.Error())
 			return
 		}
+		result := res.Text
 
 		if result != "" {
 			art := a2a.NewArtifactEvent(ec, a2a.NewTextPart(result))
@@ -231,142 +265,19 @@ func (c *CLI) Shutdown(context.Context) error {
 	return nil
 }
 
-func (c *CLI) runClaude(ctx context.Context, ec *a2asrv.ExecutorContext, workDir string, remote bool, sessionID, prompt string) (result, newSession string, err error) {
-	args := []string{"-p", "--output-format", "json"}
-	if sessionID != "" {
-		args = append(args, "--resume", sessionID)
-	}
-	if c.space.Model != "" {
-		args = append(args, "--model", c.space.Model)
-	}
-	if remote {
-		// Isolate external peer requests: no shell/network tools, no MCP servers, confined to workDir.
-		args = append(args, "--restricted", "--strict-mcp-config", "--permission-mode", "acceptEdits", "--permission-prompts", "none")
-	} else {
-		if c.axpaceBin != "" && c.socket != "" {
-			cfgJSON, merr := buildClaudeMCPConfig(c.axpaceBin, c.socket, c.space.Name, ec.ContextID)
-			if merr == nil {
-				args = append(args, "--mcp-config", cfgJSON, "--allowedTools", "mcp__axpace__*")
-			}
-		}
-	}
-
-	stdout, stderr, runErr := c.execCLI(ctx, ec.TaskID, workDir, remote, ec.ContextID, args, prompt)
-	parsed, ok := parseClaudeJSON(stdout)
-	if ok {
-		newSession = parsed.SessionID
-		result = parsed.Result
-		if parsed.IsError {
-			if result == "" {
-				result = strings.TrimSpace(stderr)
-			}
-			if result == "" {
-				result = "claude 실행 오류"
-			}
-			return "", newSession, errors.New(result)
-		}
-		if runErr == nil {
-			return result, newSession, nil
-		}
-	}
-	if runErr != nil {
-		return "", newSession, cliError("claude", runErr, stdout, stderr)
-	}
-	return strings.TrimSpace(stdout), newSession, nil
-}
-
-func (c *CLI) runCodex(ctx context.Context, ec *a2asrv.ExecutorContext, workDir string, remote bool, sessionID, prompt string) (result, newSession string, err error) {
-	var (
-		hostOutFile string
-		execOutFile string
-		execWorkDir = workDir
-	)
-	if c.usesContainerPaths(remote) {
-		execWorkDir = ContainerWorkDir
-	}
-	if remote && c.isolationMode() != config.IsolationProcess {
-		// Keep codex's -o output inside workDir so sandbox/container mounts can write to it
-		// without exposing host temp directories (and outside out/ so it is not sent as an artifact).
-		tmp, err := os.CreateTemp(workDir, ".axpace-codex-out-*.txt")
-		if err != nil {
-			return "", "", err
-		}
-		hostOutFile = tmp.Name()
-		tmp.Close()
-		execOutFile = c.displayPath(remote, workDir, hostOutFile)
-	} else {
-		tmp, err := os.CreateTemp("", "axpace-codex-*.txt")
-		if err != nil {
-			return "", "", err
-		}
-		hostOutFile = tmp.Name()
-		tmp.Close()
-		execOutFile = hostOutFile
-	}
-	defer os.Remove(hostOutFile)
-
-	var args []string
-	sandboxMode := "workspace-write"
-	if remote && c.isolationMode() != config.IsolationProcess {
-		// Outer container/OS sandbox confines filesystem & network; nested codex Seatbelt/bwrap fails inside it.
-		sandboxMode = "danger-full-access"
-	}
-	if sessionID == "" {
-		args = []string{"exec", "--json", "--skip-git-repo-check", "--cd", execWorkDir, "-o", execOutFile, "--sandbox", sandboxMode}
-		if c.space.Model != "" {
-			args = append(args, "--model", c.space.Model)
-		}
-		if remote {
-			args = append(args, "--ignore-user-config")
-		}
-		args = append(args, "-")
-	} else {
-		args = []string{"exec", "resume", "--json", "--skip-git-repo-check", "-o", execOutFile}
-		if c.space.Model != "" {
-			args = append(args, "--model", c.space.Model)
-		}
-		if remote {
-			args = append(args, "--ignore-user-config")
-		}
-		args = append(args, sessionID, "-")
-	}
-
-	stdout, stderr, runErr := c.execCLI(ctx, ec.TaskID, workDir, remote, ec.ContextID, args, prompt)
-	tid, fallbackMsg := parseCodexJSONL(stdout)
-	if tid != "" {
-		newSession = tid
-	} else {
-		newSession = sessionID
-	}
-	var outBytes []byte
-	var readOutErr error
-	if remote && c.isolationMode() != config.IsolationProcess {
-		outBytes, readOutErr = readRegularFileInRoot(workDir, filepath.Base(hostOutFile), 4<<20)
-	} else {
-		outBytes, readOutErr = readLimitedFile(hostOutFile, 4<<20)
-	}
-	if readOutErr == nil && strings.TrimSpace(string(outBytes)) != "" {
-		result = strings.TrimSpace(string(outBytes))
-	} else if fallbackMsg != "" {
-		result = fallbackMsg
-	} else {
-		result = strings.TrimSpace(stdout)
-	}
-	if runErr != nil {
-		return "", newSession, cliError("codex", runErr, result, stderr)
-	}
-	return result, newSession, nil
-}
-
 func (c *CLI) isolationMode() string {
 	return c.isolation.EffectiveMode()
 }
 
 func (c *CLI) usesContainerPaths(remote bool) bool {
+	return usesContainerPathsFor(remote, c.isolationMode())
+}
+
+func usesContainerPathsFor(remote bool, isoMode string) bool {
 	if !remote {
 		return false
 	}
-	switch c.isolationMode() {
+	switch isoMode {
 	case config.IsolationContainer:
 		return true
 	case config.IsolationSandbox:
@@ -377,7 +288,11 @@ func (c *CLI) usesContainerPaths(remote bool) bool {
 }
 
 func (c *CLI) displayPath(remote bool, hostWorkDir, hostPath string) string {
-	if !c.usesContainerPaths(remote) {
+	return displayPathFor(remote, c.isolationMode(), hostWorkDir, hostPath)
+}
+
+func displayPathFor(remote bool, isoMode, hostWorkDir, hostPath string) string {
+	if !usesContainerPathsFor(remote, isoMode) {
 		return hostPath
 	}
 	rel, err := filepath.Rel(hostWorkDir, hostPath)
@@ -387,7 +302,7 @@ func (c *CLI) displayPath(remote bool, hostWorkDir, hostPath string) string {
 	return path.Join(ContainerWorkDir, filepath.ToSlash(rel))
 }
 
-func (c *CLI) execCLI(ctx context.Context, taskID a2a.TaskID, workDir string, remote bool, contextID string, args []string, prompt string) (stdout, stderr string, err error) {
+func (c *CLI) execCLI(ctx context.Context, taskID a2a.TaskID, workDir string, remote bool, contextID string, args []string, prompt string, extraEnv map[string]string) (stdout, stderr string, err error) {
 	if remote {
 		switch c.isolationMode() {
 		case config.IsolationContainer:
@@ -399,7 +314,7 @@ func (c *CLI) execCLI(ctx context.Context, taskID a2a.TaskID, workDir string, re
 	cmd := exec.CommandContext(ctx, c.bin, args...)
 	cmd.Dir = workDir
 	cmd.Stdin = strings.NewReader(prompt)
-	cmd.Env = c.childEnv(remote, contextID)
+	cmd.Env = c.childEnv(remote, contextID, extraEnv)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -424,9 +339,13 @@ func (c *CLI) execContainer(ctx context.Context, taskID a2a.TaskID, hostWorkDir 
 		return "", "", fmt.Errorf("컨테이너 마운트 경로에 사용할 수 없는 문자가 포함되어 있습니다: %q", absWork)
 	}
 	containerName := ContainerName(taskID)
-	// Always invoke the runner name ("claude"/"codex") inside the container so a host-specific
-	// --bin path (e.g. macOS Homebrew) does not break Linux container execution.
-	containerArgs := BuildContainerArgsForRuntime(runtimeBin, containerName, absWork, iso, os.LookupEnv, c.space.Runner, args)
+	// Always invoke the driver's default container binary (e.g. "claude", "codex", "agy", "agent")
+	// rather than a host-specific --bin path (like macOS Homebrew), falling back to base name for exec.
+	innerBin := c.driver.Info().DefaultBin
+	if innerBin == "" || c.driver.Info().Custom {
+		innerBin = filepath.Base(c.bin)
+	}
+	containerArgs := BuildContainerArgsForRuntime(runtimeBin, containerName, absWork, iso, os.LookupEnv, innerBin, args)
 	runtimeEnv := ContainerHostEnv(iso, os.LookupEnv)
 	cleanupContainer := func() {
 		killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -557,13 +476,18 @@ func readLimitedFile(p string, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, limit))
 }
 
-func (c *CLI) childEnv(remote bool, contextID string) []string {
+func (c *CLI) childEnv(remote bool, contextID string, extraEnv map[string]string) []string {
 	base := os.Environ()
-	out := make([]string, 0, len(base)+4)
+	out := make([]string, 0, len(base)+4+len(extraEnv))
 	for _, kv := range base {
 		k, _, _ := strings.Cut(kv, "=")
 		if remote && strings.HasPrefix(k, "AXPACE_") {
 			continue
+		}
+		if !remote && extraEnv != nil {
+			if _, override := extraEnv[k]; override {
+				continue
+			}
 		}
 		switch k {
 		case EnvSocket, EnvSpace, EnvAgent, EnvContext:
@@ -572,6 +496,12 @@ func (c *CLI) childEnv(remote bool, contextID string) []string {
 		out = append(out, kv)
 	}
 	if !remote {
+		for k, v := range extraEnv {
+			if k == "" || strings.HasPrefix(k, "AXPACE_") {
+				continue
+			}
+			out = append(out, k+"="+v)
+		}
 		if c.socket != "" {
 			out = append(out, EnvSocket+"="+c.socket)
 		}
