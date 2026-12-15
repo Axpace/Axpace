@@ -22,8 +22,16 @@
 
 | 러너 | 용도 | 실행 방식 |
 |---|---|---|
-| `claude` | 로컬 Claude Code 워크스페이스 | Space 폴더에서 `claude` 네이티브 CLI 실행, MCP(`axpace mcp --as <space>`) 자동 주입 및 `--resume` 세션 유지 |
-| `codex` | 로컬 Codex CLI 워크스페이스 | Space 폴더에서 `codex exec` 실행 및 `exec resume` 세션 유지 |
+| `claude` | 로컬 Claude Code 워크스페이스 | Space 폴더에서 `claude` 네이티브 CLI 실행, MCP(`axpace mcp --as <space>`) 자동 주입, `--resume`, `--restricted` 지원 |
+| `codex` | 로컬 Codex CLI 워크스페이스 | Space 폴더에서 `codex exec` 실행, `exec resume` 및 `--sandbox workspace-write` 지원 |
+| `agy` | Google Antigravity CLI 워크스페이스 | Space 폴더에서 `agy` CLI 실행, `--output-format json`, `--resume`, `--sandbox` 지원 |
+| `gemini` | Google Gemini CLI 워크스페이스 | Space 폴더에서 `gemini` CLI 실행, `--output-format json` 및 `--resume` 지원 |
+| `opencode` | OpenCode CLI 워크스페이스 | Space 폴더에서 `opencode run --format json` 실행 및 `--session` 세션 유지 |
+| `cursor` | Cursor Agent CLI 워크스페이스 | Space 폴더에서 `agent -p --output-format json` 실행 및 `--resume` 지원 |
+| `goose` | Block Goose CLI 워크스페이스 | Space 폴더에서 `goose run --output-format json` 실행 및 `--name`/`--resume` 지원 |
+| `aider` | Aider CLI 워크스페이스 | Space 폴더에서 `aider --yes-always --no-stream --message` 실행 |
+| `exec` | 임의의 로컬 스크립트/바이너리 | `--bin <경로>` 실행, `--arg` 템플릿(`{{prompt}}`, `{{cwd}}`, `{{model}}`, `{{session_id}}`) 또는 stdin 전달 |
+| 커스텀 YAML | 사용자 정의 로컬 CLI 에이전트 | `~/.axpace/runners/*.yaml` 선언적 프로필 (`axpace runner init`) |
 | `mailbox` | 대화형 에이전트 수동 수령 | 스페이스 메일함에 일감을 적재하고, 열려 있는 세션이 `axpace work` 또는 MCP 도구로 수령·처리 |
 | `remote-a2a` | 원격 개인 A2A 에이전트 | OS 키체인 자격 증명(`axpace space login`) 및 A2A 푸시 웹훅으로 외부 A2A 엔드포인트 호출 |
 | `remote-bridge` | A2A 미지원 원격 에이전트 | Bearer 토큰 기반 Streamable HTTP MCP 엔드포인트(`/bridge/<space>/mcp`)로 원격 에이전트 연결 |
@@ -100,6 +108,22 @@ axpace work ask <task-id> "어느 브랜치 기준인가요?"
 - **MCP 자동 주입 & 수동 연결**: `claude` 러너 스페이스에는 허브가 `axpace mcp --as <space>`를 `--mcp-config`로 자동 주입합니다. 수동 세션에서도 `axpace mcp --as <space>`를 stdio MCP 서버로 등록해 보내기 도구(`list_spaces`, `find_spaces`, `propose_recipients`, `send_message`, `get_task`, `reply`, `cancel_task`)와 메일함 도구(`list_work`, `watch_work`, `claim_work`, `complete_work`, `ask_question`, `fail_work`)를 쓸 수 있습니다.
 - **스킬로 자동화**: [skills/axpace/SKILL.md](skills/axpace/SKILL.md)를 Claude Code(`~/.claude/skills/axpace/`)나 Codex 스킬 폴더에 넣어두면 에이전트가 스스로 `axpace space list` / `axpace send` / `axpace work`를 호출합니다.
 - **SQLite 상태 복구**: 작업 기록과 CLI 세션 ID는 `~/.axpace/axpace.db`(SQLite)에 남아서 **허브를 재시작해도 복구**됩니다: 대기 중인 메일함 일감, `input-required` 질문, 만료 전인 외부 승인 대기 요청, 진행 중인 피어 요청 폴링, 대화별 CLI 세션 ID(`cli_sessions`)가 모두 유지됩니다.
+
+### 로컬 러너 및 커스텀 에이전트 확장
+
+`axpace runner list`로 내장 CLI 러너(`claude`, `codex`, `agy`, `gemini`, `opencode`, `cursor`, `goose`, `aider`, `exec`)의 설치 상태를 확인하고, `~/.axpace/runners/*.yaml`에 선언적 커스텀 러너를 추가할 수 있습니다:
+
+```sh
+axpace runner list                                  # 지원 러너 목록, PATH 설치 여부, 격리 요건 확인
+axpace space add builder --runner agy --cwd ~/app   # Google Antigravity CLI 사용
+axpace space add bot --runner exec --bin ./agent.sh --arg --dir --arg '{{cwd}}' --cwd ~/app
+
+# 선언적 커스텀 YAML 러너 등록 (~/.axpace/runners/qwen.yaml)
+axpace runner init qwen --bin qwen --prompt-via arg --arg -p --output-format json --model-flag --model
+axpace space add qwen-dev --runner qwen --cwd ~/app
+```
+
+> **비제한 러너 공개 시 격리 필수:** `claude`, `codex`, `agy`는 자체 제한/샌드박스 플래그를 지원하지만, 나머지 CLI 러너(`gemini`, `opencode`, `cursor`, `goose`, `aider`, `exec`, 기본 커스텀 러너)를 `axpace space publish`로 외부에 공개할 때는 반드시 `--isolation sandbox` 또는 `--isolation container`를 지정해야 합니다.
 
 ---
 
