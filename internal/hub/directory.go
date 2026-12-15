@@ -40,6 +40,7 @@ type DirectoryStatus struct {
 // dirHit is an agent found in the directory, remembered so a proposal can name it.
 type dirHit struct {
 	URL, HubID, HubName string
+	Price               int
 }
 
 type dirState struct {
@@ -268,7 +269,7 @@ func (h *Hub) searchDirectory(ctx context.Context, query, output string) ([]Cand
 			c.GlobalGood, c.GlobalBad = r.Reputation.Good, r.Reputation.Bad
 		}
 		out = append(out, c)
-		hits[ref] = dirHit{URL: r.HubURL, HubID: r.HubID, HubName: r.HubName}
+		hits[ref] = dirHit{URL: r.HubURL, HubID: r.HubID, HubName: r.HubName, Price: c.Price}
 	}
 	h.dir.mu.Lock()
 	if h.dir.cfg.URL == cfg.URL {

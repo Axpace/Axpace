@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -48,6 +50,30 @@ func (h *Hub) ledgerClient() (*ledger.Client, error) {
 	return &ledger.Client{URL: u, Key: h.opts.Key, HTTP: h.opts.HTTPClient, Now: h.opts.Now}, nil
 }
 
+func parseCredits(v any) int {
+	switch x := v.(type) {
+	case int:
+		return max(x, 0)
+	case int64:
+		if x <= 0 {
+			return 0
+		}
+		if x > int64(math.MaxInt) {
+			return math.MaxInt
+		}
+		return int(x)
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) || x <= 0 {
+			return 0
+		}
+		if x >= float64(math.MaxInt) {
+			return math.MaxInt
+		}
+		return int(x)
+	}
+	return 0
+}
+
 // cardPrice extracts the declared credit price from a card's Axpace credits extension (0 if absent).
 func cardPrice(card *a2a.AgentCard) int {
 	if card == nil {
@@ -57,14 +83,7 @@ func cardPrice(card *a2a.AgentCard) int {
 		if ext.URI != CreditsExtension || ext.Params == nil {
 			continue
 		}
-		switch v := ext.Params["price"].(type) {
-		case int:
-			return max(v, 0)
-		case int64:
-			return max(int(v), 0)
-		case float64:
-			return max(int(v), 0)
-		}
+		return parseCredits(ext.Params["price"])
 	}
 	return 0
 }
@@ -73,19 +92,11 @@ func messageMaxSpend(m *a2a.Message) int {
 	if m == nil || m.Metadata == nil {
 		return 0
 	}
-	switch v := m.Metadata[executor.MetaCredits].(type) {
-	case int:
-		return max(v, 0)
-	case int64:
-		return max(int(v), 0)
-	case float64:
-		return max(int(v), 0)
-	}
-	return 0
+	return parseCredits(m.Metadata[executor.MetaCredits])
 }
 
 // handleRemoteComplete inspects a completed peer task for a provider-signed receipt, verifies it,
-// co-signs it as the requester, stores it locally, and settles it on the central ledger if configured.
+// co-signs it as the requester, stores it locally, and settles it asynchronously on the central ledger.
 func (h *Hub) handleRemoteComplete(ctx context.Context, localTaskID a2a.TaskID, peerRef string, remote *a2a.Task) {
 	if remote == nil || remote.Status.Message == nil || h.opts.Key == nil {
 		return
@@ -101,7 +112,7 @@ func (h *Hub) handleRemoteComplete(ctx context.Context, localTaskID a2a.TaskID, 
 	if rcpt.Payload.Amount <= 0 {
 		return
 	}
-	peer, _, err := h.opts.DB.PeerAgent(ctx, peerRef)
+	peer, pa, err := h.opts.DB.PeerAgent(ctx, peerRef)
 	if err != nil || peer.HubID == "" {
 		return
 	}
@@ -109,42 +120,68 @@ func (h *Hub) handleRemoteComplete(ctx context.Context, localTaskID a2a.TaskID, 
 		h.log.Warn("크레딧 영수증 당사자 불일치", "task", localTaskID, "peer", peerRef)
 		return
 	}
+	if rcpt.Payload.TaskID != string(remote.ID) || rcpt.Payload.Space != pa.Name {
+		h.log.Warn("크레딧 영수증 작업·스페이스 불일치", "task", localTaskID, "rcptTask", rcpt.Payload.TaskID, "remoteTask", remote.ID, "rcptSpace", rcpt.Payload.Space, "wantSpace", pa.Name)
+		return
+	}
+	if myLedger := h.ledgerURL(); myLedger != "" && rcpt.Payload.LedgerURL != "" && strings.TrimRight(strings.TrimSpace(rcpt.Payload.LedgerURL), "/") != myLedger {
+		h.log.Warn("크레딧 영수증 원장 주소 불일치", "task", localTaskID, "rcptLedger", rcpt.Payload.LedgerURL, "ledger", myLedger)
+		return
+	}
+	if _, exists, rerr := h.opts.DB.ReceiptByTask(ctx, string(localTaskID)); rerr != nil || exists {
+		return
+	}
 	if err := rcpt.VerifyProvider(); err != nil {
 		h.log.Warn("제공자 크레딧 영수증 서명 검증 실패", "task", localTaskID, "err", err)
 		return
 	}
-	// Verify amount does not exceed what the user authorized on this task.
-	if at, err := h.opts.DB.Get(ctx, localTaskID); err == nil && len(at.Task.History) > 0 {
-		if maxSpend := messageMaxSpend(at.Task.History[0]); rcpt.Payload.Amount > int64(maxSpend) {
-			h.log.Warn("영수증 금액이 승인된 한도를 초과했습니다", "task", localTaskID, "amount", rcpt.Payload.Amount, "maxSpend", maxSpend)
-			return
-		}
+	// Fail closed: never co-sign if we cannot verify the authorized maxSpend on the local task.
+	at, err := h.opts.DB.Get(ctx, localTaskID)
+	if err != nil || len(at.Task.History) == 0 {
+		h.log.Warn("영수증 한도 확인용 로컬 작업 기록이 없습니다", "task", localTaskID, "err", err)
+		return
+	}
+	if maxSpend := messageMaxSpend(at.Task.History[0]); rcpt.Payload.Amount > int64(maxSpend) {
+		h.log.Warn("영수증 금액이 승인된 한도를 초과했습니다", "task", localTaskID, "amount", rcpt.Payload.Amount, "maxSpend", maxSpend)
+		return
 	}
 	if err := rcpt.SignRequester(h.opts.Key); err != nil {
 		h.log.Warn("요청자 영수증 공동 서명 실패", "task", localTaskID, "err", err)
 		return
 	}
-	raw, _ := json.Marshal(rcpt)
-	_ = h.opts.DB.PutReceipt(ctx, store.StoredReceipt{
+	raw, merr := json.Marshal(rcpt)
+	if merr != nil {
+		h.log.Warn("크레딧 영수증 직렬화 실패", "task", localTaskID, "err", merr)
+		return
+	}
+	if perr := h.opts.DB.PutReceipt(ctx, store.StoredReceipt{
 		TaskID:    rcpt.Payload.TaskID,
 		LocalTask: string(localTaskID),
 		Amount:    rcpt.Payload.Amount,
 		Data:      raw,
-	})
+	}); perr != nil {
+		h.log.Warn("크레딧 영수증 저장 실패", "task", localTaskID, "err", perr)
+		return
+	}
 	_ = h.opts.DB.Record(ctx, string(localTaskID), store.LedgerOut, peer.HubID, peerRef, int(rcpt.Payload.Amount))
 
 	lc, err := h.ledgerClient()
 	if err != nil {
 		return
 	}
-	sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	if _, err := lc.Settle(sctx, *rcpt); err != nil {
-		h.log.Warn("크레딧 자동 정산 실패 (나중에 `axpace credits settle`로 재시도하세요)", "task", localTaskID, "err", err)
-		return
-	}
-	_ = h.opts.DB.MarkReceiptSettled(ctx, rcpt.Payload.TaskID)
-	h.log.Info("크레딧 자동 정산 완료", "task", localTaskID, "peer", peerRef, "amount", rcpt.Payload.Amount)
+	receiptCopy := *rcpt
+	h.settleWg.Add(1)
+	go func() {
+		defer h.settleWg.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if _, err := lc.Settle(sctx, receiptCopy); err != nil {
+			h.log.Warn("크레딧 자동 정산 실패 (나중에 `axpace credits settle`로 재시도하세요)", "task", localTaskID, "err", err)
+			return
+		}
+		_ = h.opts.DB.MarkReceiptSettled(sctx, receiptCopy.Payload.TaskID)
+		h.log.Info("크레딧 자동 정산 완료", "task", localTaskID, "peer", peerRef, "amount", receiptCopy.Payload.Amount)
+	}()
 }
 
 func (h *Hub) handleCreditBalance(w http.ResponseWriter, r *http.Request) {
@@ -184,7 +221,10 @@ func (h *Hub) handleCreditSettle(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Task string `json:"task"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
 
 	var list []store.StoredReceipt
 	if req.Task != "" {
@@ -205,19 +245,27 @@ func (h *Hub) handleCreditSettle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	results := []ledger.SettleResult{}
+	resp := struct {
+		Results []ledger.SettleResult `json:"results"`
+		Errors  []string              `json:"errors,omitempty"`
+	}{Results: []ledger.SettleResult{}}
 	for _, sr := range list {
 		var rcpt ledger.Receipt
 		if err := json.Unmarshal(sr.Data, &rcpt); err != nil {
+			resp.Errors = append(resp.Errors, fmt.Sprintf("%s: 영수증 파싱 실패 (%v)", sr.TaskID, err))
 			continue
 		}
 		res, err := lc.Settle(r.Context(), rcpt)
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
+			if req.Task != "" {
+				writeErr(w, http.StatusBadGateway, err)
+				return
+			}
+			resp.Errors = append(resp.Errors, fmt.Sprintf("%s: %v", sr.TaskID, err))
+			continue
 		}
 		_ = h.opts.DB.MarkReceiptSettled(r.Context(), sr.TaskID)
-		results = append(results, res)
+		resp.Results = append(resp.Results, res)
 	}
-	writeJSON(w, http.StatusOK, results)
+	writeJSON(w, http.StatusOK, resp)
 }

@@ -27,6 +27,8 @@ import (
 	"github.com/axpace/axpace/internal/catalog"
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
+	"github.com/axpace/axpace/internal/identity"
+	"github.com/axpace/axpace/internal/ledger"
 	"github.com/axpace/axpace/internal/relay"
 	"github.com/axpace/axpace/internal/store"
 )
@@ -128,6 +130,7 @@ type Hub struct {
 
 	ledgerMu  sync.RWMutex
 	ledgerCfg config.Ledger
+	settleWg  sync.WaitGroup
 
 	relayMu     sync.RWMutex
 	relayStatus relay.Status
@@ -259,7 +262,26 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 		PollMin:   h.opts.PollMin,
 		PollMax:   h.opts.PollMax,
 		Persist: func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error {
-			err := h.opts.DB.SetTaskStatus(ctx, sc.Name, taskID, state, text, artifacts...)
+			var meta map[string]any
+			if state == a2a.TaskStateCompleted && sc.Publish != nil && h.opts.Key != nil {
+				if dir, peerHub, credits, ok, lerr := h.opts.DB.LedgerEntry(ctx, string(taskID)); lerr == nil && ok && dir == store.LedgerIn && credits > 0 && identity.ValidHubID(peerHub) {
+					rcpt := ledger.Receipt{
+						Payload: ledger.ReceiptPayload{
+							TaskID:       string(taskID),
+							RequesterHub: peerHub,
+							ProviderHub:  h.opts.HubID,
+							Space:        sc.Name,
+							Amount:       int64(credits),
+							CompletedAt:  h.opts.Now().Unix(),
+							LedgerURL:    h.ledgerURL(),
+						},
+					}
+					if serr := rcpt.SignProvider(h.opts.Key); serr == nil {
+						meta = map[string]any{ledger.MetaReceipt: rcpt}
+					}
+				}
+			}
+			err := h.opts.DB.SetTaskStatusWithMeta(ctx, sc.Name, taskID, state, text, meta, artifacts...)
 			if err == nil {
 				h.notifyRecoveredPush(ctx, sc.Name, taskID)
 			}
@@ -510,10 +532,19 @@ func (h *Hub) currentTurn(spaceName, contextID string) (turn, bool) {
 // Close stops active agent sessions across all spaces, waiting up to ctx for running tasks.
 func (h *Hub) Close(ctx context.Context) error {
 	h.smu.RLock()
-	defer h.smu.RUnlock()
 	var errs []error
 	for _, s := range h.spaces {
 		errs = append(errs, shutdownExec(ctx, s.exec), shutdownExec(ctx, s.pubExec))
+	}
+	h.smu.RUnlock()
+	done := make(chan struct{})
+	go func() {
+		h.settleWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 	return errors.Join(errs...)
 }

@@ -159,7 +159,7 @@ func Open(path, selfURL string) (*Server, error) {
 		agent      TEXT NOT NULL,
 		rating     TEXT NOT NULL,
 		at         INTEGER NOT NULL,
-		PRIMARY KEY (task_id, rater_hub)
+		PRIMARY KEY (target_hub, agent, rater_hub)
 	);
 	CREATE INDEX IF NOT EXISTS ratings_target ON ratings(target_hub, agent);`); err != nil {
 		db.Close()
@@ -803,8 +803,27 @@ func (c *Client) Unregister(ctx context.Context) error {
 }
 
 // Reputations returns aggregated good/bad counts keyed by "<targetHub>/<agent>".
-func (s *Server) Reputations(ctx context.Context) (map[string]Reputation, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT target_hub, agent, rating, COUNT(*) FROM ratings GROUP BY target_hub, agent, rating`)
+// When hubs is non-empty, only ratings for those target hub IDs are returned.
+func (s *Server) Reputations(ctx context.Context, hubs ...string) (map[string]Reputation, error) {
+	q := `SELECT target_hub, agent, rating, COUNT(*) FROM ratings`
+	var args []any
+	if len(hubs) > 0 {
+		placeholders := make([]string, 0, len(hubs))
+		seen := map[string]bool{}
+		for _, h := range hubs {
+			if h == "" || seen[h] {
+				continue
+			}
+			seen[h] = true
+			placeholders = append(placeholders, "?")
+			args = append(args, h)
+		}
+		if len(placeholders) > 0 {
+			q += ` WHERE target_hub IN (` + strings.Join(placeholders, ",") + `)`
+		}
+	}
+	q += ` GROUP BY target_hub, agent, rating`
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -828,6 +847,22 @@ func (s *Server) Reputations(ctx context.Context) (map[string]Reputation, error)
 	return out, rows.Err()
 }
 
+func (s *Server) hasRegisteredAgent(ctx context.Context, targetHub, agentSlug string) (bool, error) {
+	rows, err := s.entries(ctx, targetHub)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range rows {
+		for _, raw := range e.Agents {
+			var c a2a.AgentCard
+			if json.Unmarshal(raw, &c) == nil && catalog.Slug(c.Name) == agentSlug {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func (s *Server) handleSubmitRating(w http.ResponseWriter, r *http.Request) {
 	rater, err := s.caller(r)
 	if err != nil {
@@ -839,8 +874,8 @@ func (s *Server) handleSubmitRating(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if req.TaskID == "" || !strings.HasPrefix(req.TargetHub, "hub:") || req.Agent == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("taskId, targetHub(hub:...), agent가 필요합니다"))
+	if req.TaskID == "" || !identity.ValidHubID(req.TargetHub) || req.Agent == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("taskId, 유효한 targetHub(hub:...), agent가 필요합니다"))
 		return
 	}
 	if req.Rating != "good" && req.Rating != "bad" {
@@ -851,9 +886,19 @@ func (s *Server) handleSubmitRating(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, errors.New("자기 자신의 허브는 평가할 수 없습니다"))
 		return
 	}
+	slug := catalog.Slug(req.Agent)
+	exists, err := s.hasRegisteredAgent(r.Context(), req.TargetHub, slug)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if !exists {
+		writeErr(w, http.StatusNotFound, errors.New("디렉터리에 등록되지 않은 허브 또는 에이전트입니다"))
+		return
+	}
 	if _, err := s.db.ExecContext(r.Context(), `INSERT INTO ratings (task_id, rater_hub, target_hub, agent, rating, at) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(task_id, rater_hub) DO UPDATE SET rating = excluded.rating, at = excluded.at`,
-		req.TaskID, rater, req.TargetHub, catalog.Slug(req.Agent), req.Rating, s.Now().UnixNano()); err != nil {
+		ON CONFLICT(target_hub, agent, rater_hub) DO UPDATE SET task_id = excluded.task_id, rating = excluded.rating, at = excluded.at`,
+		req.TaskID, rater, req.TargetHub, slug, req.Rating, s.Now().UnixNano()); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -861,7 +906,8 @@ func (s *Server) handleSubmitRating(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReputation(w http.ResponseWriter, r *http.Request) {
-	reps, err := s.Reputations(r.Context())
+	hubs := r.URL.Query()["hub"]
+	reps, err := s.Reputations(r.Context(), hubs...)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -875,9 +921,21 @@ func (c *Client) SubmitRating(ctx context.Context, sub RatingSubmission) error {
 }
 
 // Reputations fetches aggregated ratings keyed by "<targetHub>/<agent>".
-func (c *Client) Reputations(ctx context.Context) (map[string]Reputation, error) {
+func (c *Client) Reputations(ctx context.Context, hubs ...string) (map[string]Reputation, error) {
+	p := ReputationPath
+	if len(hubs) > 0 {
+		q := url.Values{}
+		for _, h := range hubs {
+			if h != "" {
+				q.Add("hub", h)
+			}
+		}
+		if enc := q.Encode(); enc != "" {
+			p += "?" + enc
+		}
+	}
 	var out map[string]Reputation
-	err := c.do(ctx, http.MethodGet, ReputationPath, nil, &out)
+	err := c.do(ctx, http.MethodGet, p, nil, &out)
 	return out, err
 }
 

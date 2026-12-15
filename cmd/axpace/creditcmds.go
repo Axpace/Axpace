@@ -177,21 +177,30 @@ func newCreditsSettleCmd() *cobra.Command {
 			if len(args) == 1 {
 				body["task"] = args[0]
 			}
-			var results []ledger.SettleResult
-			if err := e.adminDo(cmd.Context(), http.MethodPost, "/axpace/api/credits/settle", body, &results); err != nil {
+			var resp struct {
+				Results []ledger.SettleResult `json:"results"`
+				Errors  []string              `json:"errors,omitempty"`
+			}
+			if err := e.adminDo(cmd.Context(), http.MethodPost, "/axpace/api/credits/settle", body, &resp); err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			if len(results) == 0 {
+			if len(resp.Results) == 0 && len(resp.Errors) == 0 {
 				fmt.Fprintln(out, "정산할 미정산 영수증이 없습니다.")
 				return nil
 			}
-			for _, r := range results {
+			for _, r := range resp.Results {
 				st := "정산 완료"
 				if r.AlreadySettled {
 					st = "이미 정산됨"
 				}
 				fmt.Fprintf(out, "task %s  %d 크레딧  (%s)\n", r.TaskID, r.Amount, st)
+			}
+			for _, errMsg := range resp.Errors {
+				fmt.Fprintf(out, "오류: %s\n", errMsg)
+			}
+			if len(resp.Errors) > 0 {
+				return fmt.Errorf("영수증 %d건 정산 실패", len(resp.Errors))
 			}
 			return nil
 		},
@@ -206,7 +215,10 @@ func newCreditsGrantCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if adminToken == "" {
-				return errors.New("--admin-token이 필요합니다")
+				adminToken = strings.TrimSpace(os.Getenv("AXPACE_LEDGER_ADMIN_TOKEN"))
+			}
+			if adminToken == "" {
+				return errors.New("--admin-token(또는 AXPACE_LEDGER_ADMIN_TOKEN)이 필요합니다")
 			}
 			u := ledgerURL
 			if u == "" {
@@ -230,7 +242,7 @@ func newCreditsGrantCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&adminToken, "admin-token", "", "원장 서버 관리자 토큰")
+	cmd.Flags().StringVar(&adminToken, "admin-token", "", "원장 서버 관리자 토큰 (또는 AXPACE_LEDGER_ADMIN_TOKEN)")
 	cmd.Flags().StringVar(&ledgerURL, "url", "", "원장 서버 주소 (기본: config.yaml의 ledger.url)")
 	cmd.Flags().StringVar(&note, "note", "", "지급 메모")
 	return cmd
@@ -240,16 +252,23 @@ func newCreditsServeCmd() *cobra.Command {
 	var listen, selfURL, dbPath, adminToken string
 	var initialGrant int64
 	cmd := &cobra.Command{
-		Use:     "serve",
-		Short:   "중앙 크레딧 원장 서버 실행",
-		Example: `  axpace credits serve --url https://ledger.example.com --listen 0.0.0.0:7792 --initial-grant 100`,
-		Args:    cobra.NoArgs,
+		Use:   "serve",
+		Short: "중앙 크레딧 원장 서버 실행",
+		Example: `  axpace credits serve --url https://ledger.example.com --listen 0.0.0.0:7792
+  axpace credits serve --url http://127.0.0.1:7792 --initial-grant 100   # 로컬 개발/테스트용`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if selfURL == "" {
 				return errors.New("--url이 필요합니다 (이 원장 서버의 공개 주소)")
 			}
+			if initialGrant < 0 {
+				return errors.New("--initial-grant는 0 이상이어야 합니다")
+			}
 			if err := checkPublicURL(selfURL); err != nil {
 				return err
+			}
+			if adminToken == "" {
+				adminToken = strings.TrimSpace(os.Getenv("AXPACE_LEDGER_ADMIN_TOKEN"))
 			}
 			if dbPath == "" {
 				home, err := config.Home()
@@ -282,8 +301,12 @@ func newCreditsServeCmd() *cobra.Command {
 				defer cancel()
 				_ = srv.Shutdown(sctx)
 			}()
-			fmt.Fprintf(cmd.OutOrStdout(), "Axpace 중앙 원장 실행 중: %s → %s\n저장: %s (초기 지급: %d 크레딧)\n",
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Axpace 중앙 원장 실행 중: %s → %s\n저장: %s (초기 지급: %d 크레딧)\n",
 				strings.TrimRight(selfURL, "/"), ln.Addr(), dbPath, initialGrant)
+			if initialGrant > 0 {
+				fmt.Fprintln(out, "주의: --initial-grant > 0은 새 허브 키마다 무료 크레딧을 부여합니다(개발/테스트용).")
+			}
 			if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 				return err
 			}
@@ -293,7 +316,7 @@ func newCreditsServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:7792", "듣는 주소")
 	cmd.Flags().StringVar(&selfURL, "url", "", "이 원장 서버의 공개 주소 (필수)")
 	cmd.Flags().StringVar(&dbPath, "db", "", "저장 파일 (기본 ~/.axpace/ledger.db)")
-	cmd.Flags().Int64Var(&initialGrant, "initial-grant", 100, "신규 허브 최초 접속 시 초기 지급 크레딧")
-	cmd.Flags().StringVar(&adminToken, "admin-token", "", "POST /v1/grant 허용용 관리자 토큰 (선택)")
+	cmd.Flags().Int64Var(&initialGrant, "initial-grant", 0, "신규 허브 최초 접속 시 초기 지급 크레딧 (기본 0, 개발/테스트용)")
+	cmd.Flags().StringVar(&adminToken, "admin-token", "", "POST /v1/grant 허용용 관리자 토큰 (또는 AXPACE_LEDGER_ADMIN_TOKEN)")
 	return cmd
 }
