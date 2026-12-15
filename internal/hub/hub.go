@@ -20,8 +20,11 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
+	"github.com/a2aproject/a2a-go/v2/a2asrv/push"
 	"github.com/a2aproject/a2a-go/v2/a2asrv/taskstore"
 
+	"github.com/axpace/axpace/internal/auth"
+	"github.com/axpace/axpace/internal/catalog"
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/store"
@@ -86,6 +89,10 @@ type Options struct {
 	Directory config.Directory
 	// RegisterEvery is how often the directory listing is renewed (default 6 h).
 	RegisterEvery time.Duration
+	// Credentials stores OAuth/API key tokens for remote-a2a spaces and bridge tokens for remote-bridge spaces.
+	Credentials auth.Store
+	// AllowLocalPush permits http:// and loopback/private push webhook targets (for local testing only).
+	AllowLocalPush bool
 	// Now is the clock (tests).
 	Now func() time.Time
 }
@@ -105,11 +112,16 @@ type Hub struct {
 	pmu   sync.Mutex
 	peers map[string]*space // other people's spaces in use, by peer/space
 
-	gate   *gateState
-	tokens *replayCache
-	usedMu sync.Mutex
-	used   map[string]bool // proposals already spent on a request
-	dir    *dirState
+	gate       *gateState
+	tokens     *replayCache
+	usedMu     sync.Mutex
+	used       map[string]bool // proposals already spent on a request
+	dir        *dirState
+	push       *pushBroker
+	pushSender *push.HTTPPushSender
+
+	bridgeMu sync.Mutex
+	bridges  map[string]http.Handler
 
 	recMu          sync.Mutex
 	recoveredPeers []recoveredPeer
@@ -162,17 +174,20 @@ func New(opts Options) (*Hub, error) {
 		opts.HTTPClient = &http.Client{Timeout: 30 * time.Second}
 	}
 	h := &Hub{
-		opts:   opts,
-		log:    opts.Logger,
-		spaces: map[string]*space{},
-		mux:    http.NewServeMux(),
-		turns:  map[turnKey]turn{},
-		peers:  map[string]*space{},
-		gate:   newGateState(),
-		tokens: newReplayCache(),
-		used:   map[string]bool{},
-		dir:    newDirState(opts.Directory),
+		opts:       opts,
+		log:        opts.Logger,
+		spaces:     map[string]*space{},
+		mux:        http.NewServeMux(),
+		turns:      map[turnKey]turn{},
+		peers:      map[string]*space{},
+		gate:       newGateState(),
+		tokens:     newReplayCache(),
+		used:       map[string]bool{},
+		dir:        newDirState(opts.Directory),
+		pushSender: newPushSender(opts.AllowLocalPush),
+		bridges:    map[string]http.Handler{},
 	}
+	h.push = newPushBroker(h)
 	for _, sc := range opts.Spaces {
 		if _, dup := h.spaces[sc.Name]; dup {
 			h.Close(context.Background())
@@ -189,11 +204,14 @@ func New(opts Options) (*Hub, error) {
 	h.mux.HandleFunc("/a/", h.routeSpace)
 	h.mux.HandleFunc("GET /axpace/api/hub", h.handleHub)
 	h.mux.HandleFunc("GET /axpace/api/spaces", h.handleSpaces)
+	h.mux.HandleFunc("GET /axpace/api/spaces/{name}/bridge", h.handleBridgeInfo)
+	h.mux.HandleFunc("POST /axpace/api/spaces/{name}/bridge/rotate", h.handleBridgeInfo)
 	h.mux.HandleFunc("GET /axpace/api/tasks", h.handleTasks)
 	h.mux.HandleFunc("GET /axpace/api/tasks/{id}", h.handleTask)
 	h.mux.HandleFunc("POST /axpace/api/shutdown", h.handleShutdown)
 	h.mux.HandleFunc("POST /axpace/api/reload", h.handleReload)
 	h.mux.HandleFunc("/p/", h.routePeer)
+	h.mux.HandleFunc(BridgePathPrefix, h.routeBridge)
 	h.networkRoutes()
 	h.mailboxRoutes()
 	return h, nil
@@ -209,7 +227,7 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 		if err := validatePublish(sc.Publish); err != nil {
 			return nil, err
 		}
-		if sc.Runner != config.RunnerEcho {
+		if sc.Runner != config.RunnerEcho && sc.Runner != config.RunnerRemoteA2A {
 			if h.opts.WorkDir == "" {
 				return nil, errors.New("공개 스페이스의 작업 폴더(WorkDir)가 정해지지 않았습니다")
 			}
@@ -224,14 +242,30 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 		Sessions:  h.opts.DB.Sessions(sc.Name),
 		Turn:      h.turnTracker(sc.Name),
 		FilesDir:  h.opts.FilesDir,
+		Links:     h.opts.DB,
+		Push:      h.push,
+		PollMin:   h.opts.PollMin,
+		PollMax:   h.opts.PollMax,
 		Persist: func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error {
-			return h.opts.DB.SetTaskStatus(ctx, sc.Name, taskID, state, text, artifacts...)
+			err := h.opts.DB.SetTaskStatus(ctx, sc.Name, taskID, state, text, artifacts...)
+			if err == nil {
+				h.notifyRecoveredPush(ctx, sc.Name, taskID)
+			}
+			return err
 		},
 		Logger: h.log.With("space", sc.Name),
 	}
-	// Mailbox spaces share one Mailbox between owner and public entrance, so pass ws on owner deps.
+	if sc.Runner == config.RunnerRemoteA2A {
+		if strings.TrimSpace(sc.URL) == "" {
+			return nil, errors.New("remote-a2a 스페이스는 --url이 필요합니다")
+		}
+		dial, canPush := h.remoteA2ADialer(sc)
+		deps.RemoteDial = dial
+		deps.CanPush = canPush
+	}
+	// Mailbox-backed spaces (mailbox, remote-bridge, human) share one Mailbox between owner and public entrance.
 	// Native CLI spaces keep owner calls in sc.Cwd and isolate public calls in a separate CLI instance with ws.
-	if sc.Runner == config.RunnerMailbox && ws != nil {
+	if config.UsesMailbox(sc.Runner) && ws != nil {
 		deps.WorkSpace = ws
 		deps.OutFiles = func(contextID string) []*a2a.Artifact {
 			return h.collectOutFiles(sc.Name, ws, contextID)
@@ -243,12 +277,12 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 	}
 	mb, _ := exec.(*executor.Mailbox)
 	// Other people's requests (public entrance) pass through the approval gate.
-	// Mailbox spaces share the same mailbox (remote items carry Remote=true and WorkDir/OutDir).
+	// Mailbox-backed and remote-a2a spaces share their executor behind the gate.
 	// Native CLI and echo spaces get an isolated executor for public requests (no socket/MCP/caller access).
 	var pubExec a2asrv.AgentExecutor
 	if sc.Publish != nil {
 		inner := exec
-		if mb == nil {
+		if mb == nil && sc.Runner != config.RunnerRemoteA2A {
 			pd := executor.Deps{
 				Caller:    nil,
 				Socket:    "",
@@ -286,22 +320,26 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 		}},
 	}
 
-	handler := func(e a2asrv.AgentExecutor) http.Handler {
-		rh := a2asrv.NewHandler(e,
+	handler := func(e a2asrv.AgentExecutor, enablePush bool) http.Handler {
+		opts := []a2asrv.RequestHandlerOption{
 			a2asrv.WithTaskStore(ts),
 			a2asrv.WithExtendedAgentCard(card),
 			a2asrv.WithLogger(h.log.With("space", sc.Name)),
 			a2asrv.WithCallInterceptors(&callerInterceptor{hub: h, space: sc.Name}),
-		)
+		}
+		if enablePush && h.pushSender != nil {
+			opts = append(opts, a2asrv.WithPushNotifications(h.opts.DB.PushConfigs(sc.Name, h.validatePushConfig), h.pushSender))
+		}
+		rh := a2asrv.NewHandler(e, opts...)
 		return http.StripPrefix("/a/"+sc.Name, a2asrv.NewRESTHandler(rh))
 	}
-	rest := handler(exec)
+	rest := handler(exec, false)
 	// The card is served at the space URL itself (what agentcard.Resolver fetches for a URL with a path)
 	// and at the usual well-known path under it.
 	cardHandler := a2asrv.NewAgentCardHandler(cardForListener(card, sc.Name))
 	s := &space{cfg: sc, card: card, store: ts, exec: exec, mailbox: mb, cardH: cardHandler, restH: h.authenticate(rest), rest: rest}
 	if pubExec != nil {
-		s.pubExec, s.pubRest = pubExec, handler(pubExec)
+		s.pubExec, s.pubRest = pubExec, handler(pubExec, true)
 	}
 	if sc.Publish != nil && h.opts.Key != nil && h.opts.Public.URL != "" {
 		if s.pubCard, s.pubCardH, err = h.publicCard(sc); err != nil {
@@ -392,6 +430,7 @@ func (h *Hub) SetSpaces(list []config.Space) Changes {
 	h.smu.Unlock()
 
 	for _, s := range retired {
+		h.dropBridgeHandler(s.cfg.Name)
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
@@ -628,7 +667,15 @@ type callerInterceptor struct {
 
 // remoteMethods are what another hub may call on a published space.
 var remoteMethods = map[string]bool{
-	"SendMessage": true, "SendStreamingMessage": true, "GetTask": true, "CancelTask": true, "SubscribeToTask": true,
+	"SendMessage":          true,
+	"SendStreamingMessage": true,
+	"GetTask":              true,
+	"CancelTask":           true,
+	"SubscribeToTask":      true,
+	"CreateTaskPushConfig": true,
+	"GetTaskPushConfig":    true,
+	"ListTaskPushConfigs":  true,
+	"DeleteTaskPushConfig": true,
 }
 
 func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallContext, req *a2asrv.Request) (context.Context, any, error) {
@@ -780,8 +827,70 @@ func (c *callerInterceptor) checkOwner(ctx context.Context, who caller, payload 
 		return own(p.ID)
 	case *a2a.SubscribeToTaskRequest:
 		return own(p.ID)
+	case *a2a.PushConfig:
+		return own(p.TaskID)
+	case *a2a.GetTaskPushConfigRequest:
+		return own(p.TaskID)
+	case *a2a.ListTaskPushConfigRequest:
+		return own(p.TaskID)
+	case *a2a.DeleteTaskPushConfigRequest:
+		return own(p.TaskID)
 	}
 	return nil
+}
+
+// remoteA2ADialer returns a lazy card-fetching dialer and push-capability probe for a remote-a2a space.
+func (h *Hub) remoteA2ADialer(sc config.Space) (func(context.Context, string) (executor.RemoteClient, error), func() bool) {
+	var (
+		mu   sync.Mutex
+		card *a2a.AgentCard
+	)
+	resolve := func(ctx context.Context) (*a2a.AgentCard, error) {
+		mu.Lock()
+		c := card
+		mu.Unlock()
+		if c != nil {
+			return c, nil
+		}
+		fetched, err := catalog.FetchCard(ctx, h.opts.HTTPClient, sc.URL)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		card = fetched
+		mu.Unlock()
+		return fetched, nil
+	}
+	dial := func(ctx context.Context, _ string) (executor.RemoteClient, error) {
+		c, err := resolve(ctx)
+		if err != nil {
+			return nil, err
+		}
+		opts := []a2aclient.FactoryOption{
+			a2aclient.WithRESTTransport(h.opts.HTTPClient),
+			a2aclient.WithJSONRPCTransport(h.opts.HTTPClient),
+		}
+		if h.opts.Credentials != nil {
+			opts = append(opts, a2aclient.WithCallInterceptors(&auth.ClientInterceptor{
+				Space:      sc.Name,
+				Store:      h.opts.Credentials,
+				HTTPClient: h.opts.HTTPClient,
+				Now:        h.opts.Now,
+			}))
+		}
+		return a2aclient.NewFromCard(ctx, c, opts...)
+	}
+	canPush := func() bool {
+		mu.Lock()
+		c := card
+		mu.Unlock()
+		if c == nil {
+			// Card not fetched yet; allow Dial-time check (Proxy retries without push if unsupported).
+			return true
+		}
+		return c.Capabilities.PushNotifications
+	}
+	return dial, canPush
 }
 
 // --- admin API (CLI only) ---
@@ -791,6 +900,7 @@ type SpaceInfo struct {
 	Name        string `json:"name"`
 	Runner      string `json:"runner"`
 	Cwd         string `json:"cwd,omitempty"`
+	RemoteURL   string `json:"remoteUrl,omitempty"`
 	Description string `json:"description"`
 	URL         string `json:"url"`
 	// PublicURL is set for a published space: the address other people use.
@@ -843,7 +953,7 @@ func (h *Hub) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			continue
 		}
-		info := SpaceInfo{Name: n, Runner: s.cfg.Runner, Cwd: s.cfg.Cwd, Description: s.card.Description, URL: h.SpaceURL(n)}
+		info := SpaceInfo{Name: n, Runner: s.cfg.Runner, Cwd: s.cfg.Cwd, RemoteURL: s.cfg.URL, Description: s.card.Description, URL: h.SpaceURL(n)}
 		if s.pubCard != nil {
 			info.PublicURL = s.pubCard.SupportedInterfaces[0].URL
 		}
