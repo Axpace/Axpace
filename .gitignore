@@ -1,2 +1,21 @@
+# Build outputs
 /axpace
 /dist/
+*.exe
+*.test
+*.out
+coverage.out
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.obsidian/
+.vscode/
+.idea/
+
+# Local secrets & databases
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm

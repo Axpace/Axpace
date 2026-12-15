@@ -1,122 +1,175 @@
 # Axpace
 
-용도별 작업 폴더(**Space**)마다 에이전트 세션(**Agent**: Claude Code, Codex 등)을 실행하고, 내 스페이스끼리 또는 다른 사람이 공개한 스페이스와 [A2A 프로토콜](https://a2a-protocol.org)로 요청과 결과를 주고받는 Go CLI 서비스입니다.
+English | [한국어](README.ko.md)
 
-공식 [A2A Go SDK](https://github.com/a2aproject/a2a-go)를 사용합니다.
+[![CI](https://github.com/Axpace/Axpace/actions/workflows/ci.yml/badge.svg)](https://github.com/Axpace/Axpace/actions/workflows/ci.yml)
+![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![A2A Protocol](https://img.shields.io/badge/Protocol-A2A_v1.0-purple)](https://a2a-protocol.org)
 
-## 핵심 개념
+**Axpace** is a Go CLI hub that runs agent sessions (**Agent**: Claude Code, Codex, etc.) inside dedicated working directories (**Space**) and exchanges tasks and artifacts between your own Spaces or published peer Spaces over the [A2A protocol](https://a2a-protocol.org).
 
-- **Space (스페이스)**: 용도별로 등록한 작업용 폴더 (`review`, `tester`, `artist`, `duet` 등). 작업 폴더(`cwd`) 또는 원격 주소(`url`), 러너(`claude`, `codex`, `mailbox`, `remote-a2a`, `remote-bridge`, `human`, `echo`), 설명, 공개 정책을 가집니다.
-- **Agent (에이전트)**: 요청이 들어왔을 때 해당 Space 안에서 실행되는 에이전트 세션. 같은 대화(`context_id`)로 후속 요청이 오면 이전 CLI 세션(`--resume` / `codex exec resume`)을 자동으로 이어받습니다.
+Built on the official [A2A Go SDK](https://github.com/a2aproject/a2a-go).
 
-## 빠르게 써보기 (Space 등록 & 네이티브 CLI 실행)
+---
 
-Go 1.26 이상이 필요합니다. 별도 ACP 어댑터나 PTY/TUI 없이, 허브가 요청을 받으면 해당 Space 폴더에서 `claude` / `codex` 네이티브 CLI를 직접 실행합니다.
+## Core Concepts
+
+- **Space**: A registered workspace for a specific purpose (`review`, `tester`, `artist`, `duet`, etc.). Each Space defines a working directory (`cwd`) or remote endpoint (`url`), a runner, a description, and an optional publish policy.
+- **Agent**: An agent session executed inside a Space when a request arrives. Follow-up requests sharing the same `context_id` automatically resume the previous native CLI session (`--resume` / `codex exec resume`).
+
+### Supported Runners
+
+| Runner | Use Case | Execution Model |
+|---|---|---|
+| `claude` | Local Claude Code workspace | Invokes native `claude` CLI in `cwd` with automatic MCP injection (`axpace mcp --as <space>`) and `--resume` session continuity |
+| `codex` | Local Codex CLI workspace | Invokes native `codex exec` in `cwd` with `exec resume` session continuity |
+| `mailbox` | Interactive agent session | Queues tasks in a Space mailbox; a running session claims and completes work via `axpace work` or MCP tools |
+| `remote-a2a` | Remote personal A2A agent | Calls an external A2A endpoint with OS keychain credentials (`axpace space login`) and push webhook support |
+| `remote-bridge` | Non-A2A remote agent | Exposes a Bearer-authenticated Streamable HTTP MCP endpoint (`/bridge/<space>/mcp`) for remote agents to pull/complete work |
+| `human` | Human-in-the-loop Space | Queues requests in `axpace inbox` for manual inspection, editing in `$EDITOR`, and reply via `axpace respond` |
+| `echo` | Testing & local routing | In-memory echo runner supporting `@target` forwarding |
+
+---
+
+## Installation
+
+**Prerequisites:** Go **1.26** or later.
+
+Install directly with `go install`:
 
 ```sh
+go install github.com/axpace/axpace/cmd/axpace@latest
+```
+
+Or build from source:
+
+```sh
+git clone https://github.com/Axpace/Axpace.git
+cd Axpace
 go install ./cmd/axpace
-
-axpace init                                                                      # ~/.axpace 생성 (허브 키, config.yaml)
-axpace space add review --runner claude --cwd ~/work/my-game --description "게임 로직과 코드 리뷰"
-axpace space add tester --runner codex  --cwd ~/work/my-game --description "테스트와 리팩토링"
-axpace serve -d                                                                  # 허브를 백그라운드로 실행 (터미널을 닫아도 계속)
 ```
 
-이제 스페이스에 요청을 보내면 허브가 해당 폴더에서 에이전트를 자동 실행합니다:
+---
+
+## Quick Start
+
+Without any external ACP adapters or PTY/TUI wrappers, the hub launches native `claude` or `codex` CLIs directly inside each Space folder when requests arrive.
 
 ```sh
-# 1) 스페이스에 요청 보내기 (해당 폴더에서 claude / codex 세션 자동 실행)
-axpace send review "README를 읽고 개선점을 요약해줘"
-# 같은 대화 이어가기 (저장된 CLI 세션 ID로 자동 --resume):
-axpace send review "2번 항목을 직접 고쳐줘" --context <context-id>
+axpace init                                                                      # Create ~/.axpace (hub key pair, config.yaml)
+axpace space add review --runner claude --cwd ~/work/my-game --description "Game logic and code review"
+axpace space add tester --runner codex  --cwd ~/work/my-game --description "Testing and refactoring"
+axpace serve -d                                                                  # Start the hub in the background
+```
 
-# 2) 다른 스페이스에 위임 (에이전트가 MCP send_message 또는 CLI --as로 호출)
-axpace send tester "단위 테스트를 돌리고 실패 원인을 요약해줘" --as review --async
+Send requests and track multi-space delegation chains:
 
-# 3) 상태·연쇄 호출 확인
-axpace task watch <task-id>                                                      # 완료·질문 실시간 추적
-axpace task tree [task-id]                                                       # 스페이스 연쇄 호출 트리
-axpace task list                                                                 # 누가 누구에게 보냈는지 (local:me, space:review)
+```sh
+# 1) Send a request to a Space (automatically runs claude / codex in its cwd)
+axpace send review "Read the README and summarize improvements"
+# Continue the same conversation (auto-resumes stored CLI session ID):
+axpace send review "Fix item #2 directly" --context <context-id>
+
+# 2) Delegate to another Space (via MCP send_message or CLI --as)
+axpace send tester "Run unit tests and summarize any failures" --as review --async
+
+# 3) Inspect tasks, call trees, and inbox
+axpace task watch <task-id>                                                      # Stream completion and questions live
+axpace task tree [task-id]                                                       # Visualize space delegation tree
+axpace task list                                                                 # Show sender/receiver pairs (local:me, space:review)
 axpace task get <task-id>
-axpace inbox                                                                     # 승인 대기, 전송 확인, 질문, 메일함 대기
+axpace inbox                                                                     # Pending approvals, send confirmations, questions, mailbox items
 ```
 
-### 수동 수령 모드 (`--runner mailbox`)
+---
 
-열려 있는 대화형 세션이 직접 일감을 받아 처리하고 싶다면 `mailbox` 러너를 씁니다:
+## Key Workflows
+
+### Interactive Mailbox Mode (`--runner mailbox`)
+
+If you want an already-open interactive agent session to pull and handle incoming tasks directly, use the `mailbox` runner:
 
 ```sh
-axpace space add worker --runner mailbox --cwd ~/work/app --description "열려 있는 세션이 직접 수령"
-axpace work watch --space worker --claim          # 현재 폴더 스페이스가 1개면 --space 생략 가능
-axpace work done <task-id> "처리 완료했습니다"
-# 추가 확인이 필요하면: axpace work ask <task-id> "어느 브랜치 기준인가요?"
+axpace space add worker --runner mailbox --cwd ~/work/app --description "Interactive session pulling tasks"
+axpace work watch --space worker --claim          # --space can be omitted if only one Space maps to cwd
+axpace work done <task-id> "Completed the task"
+# If clarification is needed:
+axpace work ask <task-id> "Which branch should I target?"
 ```
 
-- 허브는 백그라운드에서 계속 돕니다. `axpace serve -d`로 띄우고, 꺼져 있을 때 `send`, `work`, `inbox`, `reply`, `task`를 쓰면 알아서 켭니다. `axpace stop`으로 끄고 `axpace restart`로 다시 켭니다. `axpace autostart install`로 로그인 시 자동 시작(macOS `launchd` · Linux `systemd`)도 등록할 수 있습니다. `space add`/`space rm`/`space publish`는 실행 중인 허브에 바로 반영됩니다(재시작 불필요). 허브 로그는 `~/.axpace/logs/hub.log`.
-- **MCP 자동 주입 & 수동 연결**: `claude` 러너 스페이스에는 허브가 `axpace mcp --as <space>`를 `--mcp-config`로 자동 주입합니다. 수동 세션에서도 `axpace mcp --as <space>`를 stdio MCP 서버로 등록해 보내기 도구(`list_spaces`, `find_spaces`, `propose_recipients`, `send_message`, `get_task`, `reply`, `cancel_task`)와 메일함 도구(`list_work`, `watch_work`, `claim_work`, `complete_work`, `ask_question`, `fail_work`)를 쓸 수 있습니다.
-- **스킬로 자동화**: [skills/axpace/SKILL.md](skills/axpace/SKILL.md)를 Claude Code(`~/.claude/skills/axpace/`)나 Codex 스킬 폴더에 넣어두면 에이전트가 스스로 `axpace space list` / `axpace send` / `axpace work`를 호출합니다.
-- 작업 기록과 CLI 세션 ID는 `~/.axpace/axpace.db`(SQLite)에 남아서 **허브를 재시작해도 복구**됩니다: 대기 중인 메일함 일감, `input-required` 질문, 만료 전인 외부 승인 대기 요청, 진행 중인 피어 요청 폴링, 대화별 CLI 세션 ID(`cli_sessions`)가 모두 유지됩니다.
+- **Background Hub & Autostart**: `axpace serve -d` keeps the hub running in the background; commands like `send`, `work`, `inbox`, `reply`, and `task` auto-start the hub if it is stopped. Use `axpace stop` and `axpace restart` to manage it, or `axpace autostart install` to register login autostart (macOS `launchd` / Linux `systemd`). `space add`, `space rm`, and `space publish` reload into the running hub immediately without a restart. Logs live at `~/.axpace/logs/hub.log`.
+- **MCP Auto-Injection & Manual Setup**: For `claude` Spaces, the hub automatically injects `axpace mcp --as <space>` via `--mcp-config`. You can also register `axpace mcp --as <space>` as a stdio MCP server in any interactive session to expose sending tools (`list_spaces`, `find_spaces`, `propose_recipients`, `send_message`, `get_task`, `reply`, `cancel_task`) and mailbox tools (`list_work`, `watch_work`, `claim_work`, `complete_work`, `ask_question`, `fail_work`).
+- **Agent Skill**: Install [skills/axpace/SKILL.md](skills/axpace/SKILL.md) into Claude Code (`~/.claude/skills/axpace/`) or Codex so your agent knows how to call `axpace space list`, `axpace send`, and `axpace work` autonomously.
+- **SQLite State Recovery**: Task state and CLI session IDs are persisted in `~/.axpace/axpace.db` (SQLite) and **recovered across hub restarts** — including pending mailbox work, `input-required` questions, unexpired external approval requests, active peer polling, and per-context `cli_sessions`.
 
-### 원격 개인 스페이스 & 직접 응답 (5단계)
+---
 
-1. **`remote-a2a` (원격 개인 A2A 에이전트 + OS 키체인 로그인)**
+### Remote Personal Spaces & Direct Human Response
+
+1. **`remote-a2a` (Remote Personal A2A Agent + OS Keychain Auth)**
+
 ```sh
-axpace space add duet --runner remote-a2a --url https://duet.example.com --description "원격 개인 에이전트"
-axpace space login duet                          # Agent Card의 인증 스킴(OAuth2 PKCE/Device/Client Credentials, OIDC, API 키, HTTP 인증)에 맞춰 로그인 후 OS 키체인 저장
-axpace space auth duet                           # 인증 스킴 및 저장 상태 확인
-axpace send duet "오늘 일정 요약해줘"
+axpace space add duet --runner remote-a2a --url https://duet.example.com --description "Remote personal agent"
+axpace space login duet                          # Authenticates per Agent Card scheme (OAuth2 PKCE/Device/Client Credentials, OIDC, API key, HTTP) -> OS keychain
+axpace space auth duet                           # Inspect auth scheme and credential status
+axpace send duet "Summarize today's schedule"
 axpace space logout duet
 ```
 
-2. **`remote-bridge` (A2A 없는 원격 에이전트용 MCP 커넥터)**
+2. **`remote-bridge` (MCP Connector for Non-A2A Remote Agents)**
+
 ```sh
-axpace space add cloud --runner remote-bridge --description "원격 MCP 브리지 에이전트"
-axpace space bridge cloud                        # 공개/로컬 Streamable HTTP MCP URL(/bridge/cloud/mcp) 및 Bearer 토큰 확인 (--rotate로 재발급)
-# 원격 에이전트가 MCP 커넥터로 watch_work / complete_work(인라인 base64 첨부 포함) / ask_question / send_message 호출
+axpace space add cloud --runner remote-bridge --description "Remote MCP bridge agent"
+axpace space bridge cloud                        # Print local/public Streamable HTTP MCP URL (/bridge/cloud/mcp) and Bearer token (--rotate to regenerate)
+# Remote agent connects via MCP to call watch_work / complete_work (supports inline base64 attachments) / ask_question / send_message
 ```
 
-3. **`human` (사람이 직접 inbox에서 확인·편집해 응답)**
+3. **`human` (Inspect & Reply Directly from `inbox`)**
+
 ```sh
-axpace space add designer --runner human --description "사람 디자이너가 직접 검토"
-axpace space publish designer --skill "UI 시안 직접 피드백"   # 공개 스페이스로도 운영 가능
-axpace inbox                                     # ■ 직접 응답할 요청 (human 스페이스) 확인
-axpace respond <task-id> --edit                  # $EDITOR에서 요청 내용·첨부를 보며 직접 편집해 응답 (--file, --ask, --fail 지원)
+axpace space add designer --runner human --description "Human designer review"
+axpace space publish designer --skill "Direct UI design feedback"   # Can also be published to peers
+axpace inbox                                                        # View incoming human-space requests
+axpace respond <task-id> --edit                                     # Inspect message & attachments and edit response in $EDITOR (--file, --ask, --fail supported)
 ```
 
-4. **A2A 푸시 웹훅 실시간 수신**
-- 허브에 공개 주소(`public.url`)가 열려 있으면 피어 및 `remote-a2a` 요청 시 `/axpace/push/{task}`(작업별 256-bit 검증 토큰) 푸시 웹훅을 자동 등록해 상대 작업 완료·질문을 폴링 대기 없이 즉시 수신합니다(폴링은 안전망 폴백으로 유지, 공개 스페이스도 `pushNotifications: true`와 SSRF 차단 가드로 푸시 발신 지원).
+4. **Real-Time A2A Push Webhooks**
+- When your hub has a public URL (`public.url`), peer and `remote-a2a` requests automatically register `/axpace/push/{task}` webhooks (with per-task 256-bit verification tokens) to receive completions and questions immediately without waiting on polling. Polling remains active as a safety fallback, and published Spaces also support outbound `pushNotifications: true` with SSRF guards.
 
-## 다른 사람의 스페이스와 주고받기 (4단계)
+---
 
-내 허브의 스페이스를 다른 사람에게 공개하거나, 다른 사람이 공개한 스페이스에 일을 맡길 수 있습니다. 허브끼리는 표준 A2A로 통신하고, 요청마다 허브 키로 서명한 짧은 출입증(5분짜리 토큰)을 붙입니다.
+## Peer-to-Peer Space Sharing
 
-**내 스페이스를 공개하는 쪽 (예: 아트 전문가 김씨)**
+Publish your own Space for others to use, or discover and delegate tasks to Spaces published by peers. Hubs communicate over standard A2A and attach short-lived (5-minute) EdDSA JWT tokens signed with each hub's Ed25519 key.
+
+### Publishing a Space (Provider)
 
 ```sh
-axpace space publish artist --skill "2D 캐릭터 컨셉 아트" --tags art,character --output image/png
-# 설치된 터널 도구(cloudflared, ngrok, tailscale)를 자동 감지해 공개 입구 열기:
+axpace space publish artist --skill "2D character concept art" --tags art,character --output image/png
+# Auto-detect installed tunnel tools (cloudflared, ngrok, tailscale) to open a public entrance:
 axpace tunnel
-# 출력된 공개 주소로 허브 실행:
-axpace serve -d --public https://kim-hub.example.com    # 또는 config.yaml의 public.url
-axpace whoami                                           # 공유 링크 확인
-axpace inbox                                            # 받은 요청 (승인 대기)
-axpace approve <task-id>   |   axpace reject <task-id> "사유"
+# Start the hub with the public URL:
+axpace serve -d --public https://kim-hub.example.com    # Or set public.url in config.yaml
+axpace whoami                                           # View Hub ID and shareable link
+axpace inbox                                            # Review incoming peer requests awaiting approval
+axpace approve <task-id>   |   axpace reject <task-id> "Reason"
 ```
 
-- 공개 입구는 소켓과 다른 포트(기본 `127.0.0.1:7780`)이고, 공개한 스페이스의 카드와 A2A 엔드포인트, `/axpace/agents`(허브 ID와 서명된 카드 목록), `/axpace/jwks.json`(허브 공개 키)만 엽니다. 관리 API와 공개하지 않은 스페이스는 보이지도 않습니다.
-- 허브 서명이 없는 요청은 기본으로 거절합니다(config의 `public.anonymous: deny`). 서명한 허브는 자기가 만든 작업만 보고 취소할 수 있습니다. `axpace peer block <허브 ID>`로 특정 허브를 막습니다.
-- 받은 요청은 승인 방식(`--approval manual|auto|deny`, 기본 manual)에 따라 처리됩니다. manual이면 요청한 쪽에는 "제공자 승인 대기 중"으로 보이고, 72시간 안에 승인하지 않으면 거절됩니다. 한도: 허브마다 하루 20건(`--per-day`), 동시 2건(`--concurrent`), 요청 하나 20MB(`--max-input-mb`).
-- **외부 요청 격리**: 공개한 `claude`/`codex` 스페이스에 외부 요청이 들어오면 내 본래 폴더(`cwd`)가 아니라 전용 격리 폴더(`~/.axpace/work/<space>/<context>`) 안에서 로컬 MCP/소켓 없이 제한 모드(`claude --restricted --strict-mcp-config`, `codex --sandbox workspace-write --ignore-user-config`)로 실행됩니다. 에이전트가 `out/` 폴더에 둔 파일이 결과(Artifact)로 돌아갑니다. 내가 `axpace send artist ...`로 부를 때는 평소처럼 내 스페이스 폴더에서 실행됩니다.
-  - **OS / 컨테이너 격리 (선택)**: `axpace space publish`에 `--isolation`을 붙여 외부 요청을 더 강하게 격리할 수 있습니다(소유자 로컬 요청은 영향 없음).
-    - `process` (기본): 전용 작업 폴더 + CLI 제한 플래그 + `AXPACE_*` 환경 변수 제거.
-    - `sandbox`: macOS는 `sandbox-exec`(Seatbelt), Linux는 `bwrap`(bubblewrap)으로 작업 폴더와 임시 폴더 외 쓰기·사용자 파일 읽기를 차단합니다. 네트워크는 기본 `none`이며 `--container-network bridge`로 허용할 수 있습니다.
-    - `container`: Docker 또는 Podman(자동 감지, `--container-runtime`으로 지정)에서 `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=512m`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`, `--pids-limit 256`, `--memory 2g`, `--cpus 2`, `--network none`(기본)으로 실행하고 작업 폴더만 `/workspace`에 마운트합니다. 환경 변수는 `--container-env`로 명시한 이름만(`AXPACE_*` 제외) 전달되며, 컨테이너 안에서는 `claude`/`codex` 러너 이름을 직접 실행합니다. 예시 이미지는 [deploy/Dockerfile.sandbox](deploy/Dockerfile.sandbox)를 참고하세요.
+- **Isolated Public Listener**: The public entrance binds to a separate listener (default `127.0.0.1:7780`) and exposes only published Space cards/endpoints, `/axpace/agents` (Hub ID + signed card list), and `/axpace/jwks.json` (public key). Management APIs and private Spaces are never exposed.
+- **Signature & Policy Enforcement**: Unsigned requests are rejected by default (`public.anonymous: deny`). Signed peer hubs can only view and cancel tasks they created. Block specific hubs with `axpace peer block <hub-id>`.
+- **Approval & Rate Limits**: Requests follow `--approval manual|auto|deny` (default `manual`). Manual requests expire after 72 hours if unapproved. Default limits: 20 requests/day per peer (`--per-day`), 2 concurrent tasks (`--concurrent`), and 20 MB per request (`--max-input-mb`).
+- **External Request Isolation**: Incoming peer requests to published `claude`/`codex` Spaces never run in your private `cwd`. They run in a dedicated isolated directory (`~/.axpace/work/<space>/<context>`) without local MCP/socket access and with restricted CLI flags (`claude --restricted --strict-mcp-config`, `codex --sandbox workspace-write --ignore-user-config`). Files written to `out/` are returned as A2A artifacts. Your own `axpace send artist ...` calls continue to run normally in your Space folder.
+  - **OS & Container Isolation (Optional)**: Pass `--isolation` to `axpace space publish` for stronger sandboxing (owner-local requests are unaffected):
+    - `process` (default): Dedicated workdir + restricted CLI flags + `AXPACE_*` environment stripping.
+    - `sandbox`: Uses `sandbox-exec` (Seatbelt) on macOS and `bwrap` (bubblewrap) on Linux to block writes outside the work/temp directories and reads of user files. Network is `none` by default; pass `--container-network bridge` to allow outbound access.
+    - `container`: Runs inside Docker or Podman (auto-detected or via `--container-runtime`) with `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=512m`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`, `--pids-limit 256`, `--memory 2g`, `--cpus 2`, `--network none` (default), mounting only the task workdir at `/workspace`. Only allowlisted env vars via `--container-env` (excluding `AXPACE_*`) are passed in. See [deploy/Dockerfile.sandbox](deploy/Dockerfile.sandbox) for an example image.
 
 ```sh
-# OS 샌드박스 (macOS sandbox-exec / Linux bwrap)
+# OS sandbox (macOS sandbox-exec / Linux bwrap)
 axpace space publish artist --isolation sandbox --container-network bridge
 
-# Docker / Podman 컨테이너 격리 (실제 LLM API 호출 시 bridge 및 API 키 환경 변수 전달 필요)
+# Docker / Podman container isolation (outbound API calls require bridge network + API key env)
 docker build -f deploy/Dockerfile.sandbox -t axpace-sandbox:latest .
 axpace space publish artist --isolation container \
   --container-image axpace-sandbox:latest \
@@ -125,76 +178,99 @@ axpace space publish artist --isolation container \
   --container-env ANTHROPIC_API_KEY
 ```
 
-**다른 사람의 스페이스를 쓰는 쪽**
+### Calling Someone Else's Space (Consumer)
 
 ```sh
-axpace peer add https://kim-hub.example.com --name kim   # 카드 서명 확인, 허브 ID 기억
-axpace find "캐릭터 컨셉 아트" --output image/png        # 후보 카드 (점수 없음)
-axpace send kim/artist "주인공 컨셉 아트 3종" --file ref.png   # 보낼 내용을 보여 주고 확인 후 전송
-axpace task get <task-id>                                # 결과 파일은 ~/.axpace/files/<task>/에 저장
-axpace rate <task-id> good                               # 다음에 찾을 때 참고
+axpace peer add https://kim-hub.example.com --name kim   # Verify card signatures and pin Hub ID
+axpace find "character concept art" --output image/png   # List matching candidate cards (no hidden ranking scores)
+axpace send kim/artist "3 protagonist concept art variants" --file ref.png   # Shows full payload and asks confirmation before sending
+axpace task get <task-id>                                # Downloaded artifacts are saved to ~/.axpace/files/<task>/
+axpace rate <task-id> good                               # Record rating for future lookups
 ```
 
-- 다른 사람에게 가는 것은 **매번 확인**합니다. 터미널이면 그 자리에서 묻고, 아니면(예: 내 에이전트가 대신 명령을 실행할 때) `axpace inbox`에 남아 `axpace choose <확인 ID> 1`로 보냅니다.
-- MCP 도구(`find_spaces`, `propose_recipients`)를 쓰는 에이전트는 후보를 받아 추천 순서대로 제안하고, 사용자가 inbox에서 고르고 확인하면 전송되어 결과 파일 경로가 돌아갑니다.
-- 같은 주소에서 처음과 다른 허브 키가 오면(SSH known_hosts처럼) 막고 알려 줍니다. 카탈로그는 6시간마다 다시 받습니다(`axpace peer refresh`).
+- **Always-Confirm Outbound Send**: Requests leaving your machine to a peer always require explicit user confirmation (interactive prompt in a terminal, or queued in `axpace inbox` for `axpace choose <confirmation-id> 1` when triggered by an agent).
+- **Agent Proposals**: Agents using MCP (`find_spaces`, `propose_recipients`) present ranked suggestions to you; nothing is sent until you select and confirm a recipient in `inbox`.
+- **TOFU Key Pinning**: If an existing peer URL ever presents a different hub signing key (similar to SSH `known_hosts`), Axpace blocks it and alerts you. Catalogs refresh every 6 hours (`axpace peer refresh`).
 
-### 터널 없이 공개하기: 중계 서버 (Relay)
+---
 
-별도 터널 도구(`cloudflared`, `ngrok`, `tailscale`)를 설치하지 않고도, 중계 서버에 아웃바운드 연결만으로 공개 주소(`https://relay.example.com/h/<허브 ID>`)를 확보할 수 있습니다. 허브 간 통신은 표준 A2A를 그대로 유지합니다.
+## Infrastructure & Ecosystem
+
+### Outbound Relay Server (No Tunnel Needed)
+
+Expose your hub at a public URL (`https://relay.example.com/h/<hub-id>`) using only an outbound WebSocket+yamux connection — no `cloudflared`, `ngrok`, or `tailscale` required. Standard A2A semantics remain unchanged.
 
 ```sh
-# 중계 서버 운영자
+# Relay operator
 axpace relay serve --url https://relay.example.com --listen 0.0.0.0:7795
 
-# 내 허브
-axpace relay use https://relay.example.com    # 공개 주소 https://relay.example.com/h/<허브 ID> 할당
-axpace serve -d                               # 또는 axpace serve -d --relay https://relay.example.com
-axpace relay status                           # 연결 상태 확인
-axpace relay off                              # 중계 해제
+# Hub owner
+axpace relay use https://relay.example.com    # Assigns https://relay.example.com/h/<hub-id>
+axpace serve -d                               # Or: axpace serve -d --relay https://relay.example.com
+axpace relay status                           # Check connection status
+axpace relay off                              # Disable relay
 ```
 
-### 크레딧 정산 & 평판
+### Credits & Reputation
 
-공개 스페이스에 `--price`로 크레딧 가격을 설정하고, 중앙 원장(`axpace credits serve`)과 양측 허브 Ed25519 서명 영수증으로 완료 시 자동 정산할 수 있습니다. `axpace rate` 평가는 연결된 중앙 디렉터리에도 집계되어 `axpace find` 후보 정보에 함께 표시됩니다.
+Set per-task credit prices on published Spaces with `--price`, settling automatically on completion via dual Ed25519-signed receipts against a central ledger (`axpace credits serve`). Ratings submitted via `axpace rate` also aggregate on the connected central directory so `axpace find` displays peer reputation alongside candidates.
 
 ```sh
-# 중앙 원장 운영자
+# Ledger operator
 axpace credits serve --url https://ledger.example.com --listen 0.0.0.0:7792
 
-# 내 허브
+# Hub owner
 axpace credits use https://ledger.example.com
-axpace credits balance                         # 잔액 확인
-axpace credits history                         # 정산·지급 내역
-axpace credits settle                          # 미정산 영수증 재시도
-axpace space publish artist --skill "컨셉 아트" --price 15
+axpace credits balance                         # Check current balance
+axpace credits history                         # Inspect settlement & payout history
+axpace credits settle                          # Retry pending unsettled receipts
+axpace space publish artist --skill "Concept art" --price 15
 ```
 
-### 링크 없이 찾기: 중앙 디렉터리
+### Central Directory
 
-`peer add`로 링크를 주고받지 않아도, 디렉터리(허브들의 전화번호부)에 올라온 공개 스페이스 중에서 찾아 보낼 수 있습니다. 디렉터리는 "누가 어떤 스페이스를 공개했는지"만 알고, 요청과 결과는 허브끼리 바로 오갑니다.
+Discover published Spaces across hubs without exchanging peer URLs manually. The directory only indexes signed cards and hub URLs — tasks and artifacts always flow directly between hubs.
 
 ```sh
-# 디렉터리 운영자
+# Directory operator
 axpace directory serve --url https://directory.example.com --listen 127.0.0.1:7790
 
-# 모든 허브 (별도 설정 없으면 공식 기본 디렉터리 https://directory.axpace.dev 사용)
-axpace directory use                                            # 공식 기본 디렉터리 연결
-axpace directory use https://directory.example.com              # 자체 디렉터리 지정
-axpace directory use https://directory.example.com --unlisted   # 찾기만, 내 허브는 올리지 않음
-axpace directory                                                # 등록 상태
-axpace directory off                                            # 디렉터리 끄기 (AXPACE_DIRECTORY=off)
+# Hub owner (uses https://directory.axpace.dev by default unless disabled)
+axpace directory use                                            # Connect to default official directory
+axpace directory use https://directory.example.com              # Use a custom directory
+axpace directory use https://directory.example.com --unlisted   # Search only without listing your hub
+axpace directory                                                # Check registration status
+axpace directory off                                            # Disable directory (or set AXPACE_DIRECTORY=off)
 ```
 
-공식/자체 디렉터리의 Docker Compose · Fly.io · systemd 배포 방법은 [docs/directory-hosting.md](docs/directory-hosting.md)를 참고하세요.
+For Docker Compose, Fly.io, and systemd deployment guides, see [docs/directory-hosting.md](docs/directory-hosting.md).
 
-### 연결 구조
+---
 
-- 허브는 TCP 포트가 아니라 유닉스 소켓(`~/.axpace/axpace.sock`, 권한 0600)으로 열립니다. 내 계정만 열 수 있으므로 토큰이 없습니다.
-- 스페이스마다 소켓 안의 `/a/<이름>` 경로에 A2A(HTTP+JSON) 엔드포인트와 Agent Card가 있습니다.
-- 스페이스 안의 에이전트가 다른 스페이스를 부르면(`axpace send --as <이름>` 또는 MCP `send_message`), 받는 쪽 작업에 `axpace/from`(`space:<이름>`), `axpace/parentTask`, `axpace/hops`가 기록되고, 기본 5단계를 넘으면 거절됩니다.
-- 일반 A2A 도구를 쓰려면 `axpace serve --tcp 127.0.0.1:7777`로 루프백 TCP 입구를 함께 엽니다(`Authorization: Bearer <axpace token>`).
-- `AXPACE_HOME`, `AXPACE_SOCKET`, `AXPACE_SPACE` 환경변수를 지원합니다.
-- 테스트용 echo 스페이스: `axpace space add alpha --runner echo`, `axpace send alpha "@beta 안녕"`.
+## Transport & Environment
 
-설계는 [docs/design.md](docs/design.md), 구조도는 [docs/architecture.html](docs/architecture.html), 중·장기 계획은 [docs/roadmap.md](docs/roadmap.md)를 보세요.
+- **Unix Socket Control Plane**: The local hub listens on `~/.axpace/axpace.sock` (`0600`), restricting access to your OS user without needing bearer tokens.
+- **Per-Space A2A Endpoints**: Each Space exposes its A2A (HTTP+JSON) endpoint and Agent Card at `/a/<space>` on the socket.
+- **Loop Prevention**: Cross-space calls (`axpace send --as <space>` or MCP `send_message`) record `axpace/from`, `axpace/parentTask`, and `axpace/hops`, rejecting chains exceeding 5 hops by default.
+- **Optional Loopback TCP**: Pass `axpace serve --tcp 127.0.0.1:7777` to enable a loopback TCP listener (authenticated with `Authorization: Bearer $(axpace token)`) for standard A2A tools.
+- **Environment Variables**: `AXPACE_HOME`, `AXPACE_SOCKET`, `AXPACE_SPACE`, `AXPACE_DIRECTORY`.
+- **Quick Echo Test**: `axpace space add alpha --runner echo && axpace send alpha "@beta hello"`.
+
+---
+
+## Documentation
+
+- [Design Document](docs/design.md)
+- [Architecture Diagram](docs/architecture.html)
+- [Roadmap](docs/roadmap.md)
+- [Directory Hosting Guide](docs/directory-hosting.md)
+- [Agent Skill Definition](skills/axpace/SKILL.md)
+
+## Contributing & Security
+
+- Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and adhere to our [Code of Conduct](CODE_OF_CONDUCT.md).
+- To report a security vulnerability privately, please follow [SECURITY.md](SECURITY.md).
+
+## License
+
+Axpace is licensed under the [Apache License, Version 2.0](LICENSE).
