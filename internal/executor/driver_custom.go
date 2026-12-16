@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"errors"
 	"strings"
 
 	"github.com/axpace/axpace/internal/config"
@@ -75,43 +74,8 @@ func (d *CustomDriver) BuildInvocation(req InvokeRequest) (Invocation, error) {
 }
 
 func (d *CustomDriver) ParseOutput(stdout, stderr string, _ []byte, runErr error, prevSession string) (InvokeResult, error) {
-	format := d.spec.OutputFormat
-	if format == "" {
-		format = "text"
+	if d.spec.OutputFormat == "json" || d.spec.OutputFormat == "jsonl" {
+		return parseJSONOutput(d.spec.Name, d.spec.ResultField, d.spec.SessionField, stdout, stderr, runErr, prevSession)
 	}
-	if format == "json" || format == "jsonl" {
-		text, sid, isErr, errMsg, ok := parseFlexibleJSON(stdout, d.spec.ResultField, d.spec.SessionField)
-		if sid == "" {
-			sid = prevSession
-		}
-		if ok {
-			if isErr {
-				msg := errMsg
-				if msg == "" {
-					msg = text
-				}
-				if msg == "" {
-					msg = strings.TrimSpace(stderr)
-				}
-				if msg == "" {
-					msg = d.spec.Name + " 실행 오류"
-				}
-				return InvokeResult{SessionID: sid}, errors.New(msg)
-			}
-			if runErr == nil && text != "" {
-				return InvokeResult{Text: text, SessionID: sid}, nil
-			}
-		}
-		if runErr != nil {
-			return InvokeResult{SessionID: sid}, cliError(d.spec.Name, runErr, stdout, stderr)
-		}
-		if text != "" {
-			return InvokeResult{Text: text, SessionID: sid}, nil
-		}
-		return InvokeResult{Text: strings.TrimSpace(stdout), SessionID: sid}, nil
-	}
-	if runErr != nil {
-		return InvokeResult{SessionID: prevSession}, cliError(d.spec.Name, runErr, stdout, stderr)
-	}
-	return InvokeResult{Text: strings.TrimSpace(stdout), SessionID: prevSession}, nil
+	return parseTextOutput(d.spec.Name, stdout, stderr, runErr, prevSession)
 }
