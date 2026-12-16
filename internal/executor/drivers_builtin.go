@@ -31,6 +31,57 @@ func templateVars(req InvokeRequest) map[string]string {
 	}
 }
 
+// withSpaceArgs appends the Space's extra (template-expanded) args.
+func withSpaceArgs(args []string, req InvokeRequest) []string {
+	extra, _ := expandArgsTemplate(req.Space.Args, templateVars(req))
+	return append(args, extra...)
+}
+
+// withModel appends "<flag> <model>" when the Space sets a model.
+func withModel(args []string, req InvokeRequest, flag string) []string {
+	if req.Space.Model != "" {
+		args = append(args, flag, req.Space.Model)
+	}
+	return args
+}
+
+// runErrorMessage picks the first non-empty error message, falling back to "<runner> 실행 오류".
+func runErrorMessage(runner string, candidates ...string) error {
+	for _, c := range candidates {
+		if c = strings.TrimSpace(c); c != "" {
+			return errors.New(c)
+		}
+	}
+	return errors.New(runner + " 실행 오류")
+}
+
+// parseJSONOutput handles CLIs that print a single JSON object or a JSONL stream
+// (see parseFlexibleJSON), keeping prevSession when the output carries no session ID.
+func parseJSONOutput(runner, resultField, sessionField, stdout, stderr string, runErr error, prevSession string) (InvokeResult, error) {
+	text, sid, isErr, errMsg, ok := parseFlexibleJSON(stdout, resultField, sessionField)
+	if sid == "" {
+		sid = prevSession
+	}
+	if ok && isErr {
+		return InvokeResult{SessionID: sid}, runErrorMessage(runner, errMsg, text, stderr)
+	}
+	if runErr != nil {
+		return InvokeResult{SessionID: sid}, cliError(runner, runErr, stdout, stderr)
+	}
+	if text == "" {
+		text = strings.TrimSpace(stdout)
+	}
+	return InvokeResult{Text: text, SessionID: sid}, nil
+}
+
+// parseTextOutput returns trimmed stdout as the response.
+func parseTextOutput(runner, stdout, stderr string, runErr error, session string) (InvokeResult, error) {
+	if runErr != nil {
+		return InvokeResult{SessionID: session}, cliError(runner, runErr, stdout, stderr)
+	}
+	return InvokeResult{Text: strings.TrimSpace(stdout), SessionID: session}, nil
+}
+
 // --- claude ---
 
 type claudeDriver struct{}
@@ -53,9 +104,7 @@ func (d *claudeDriver) BuildInvocation(req InvokeRequest) (Invocation, error) {
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
 	}
-	if req.Space.Model != "" {
-		args = append(args, "--model", req.Space.Model)
-	}
+	args = withModel(args, req, "--model")
 	if req.Remote {
 		// Isolate external peer requests: no shell/network tools, no MCP servers, confined to workDir.
 		args = append(args, "--restricted", "--strict-mcp-config", "--permission-mode", "acceptEdits", "--permission-prompts", "none")
@@ -65,34 +114,18 @@ func (d *claudeDriver) BuildInvocation(req InvokeRequest) (Invocation, error) {
 			args = append(args, "--mcp-config", cfgJSON, "--allowedTools", "mcp__axpace__*")
 		}
 	}
-	if len(req.Space.Args) > 0 {
-		extra, _ := expandArgsTemplate(req.Space.Args, templateVars(req))
-		args = append(args, extra...)
-	}
-	return Invocation{Args: args, Stdin: req.Prompt}, nil
+	return Invocation{Args: withSpaceArgs(args, req), Stdin: req.Prompt}, nil
 }
 
 func (d *claudeDriver) ParseOutput(stdout, stderr string, _ []byte, runErr error, _ string) (InvokeResult, error) {
 	parsed, ok := parseClaudeJSON(stdout)
-	if ok {
-		if parsed.IsError {
-			msg := parsed.Result
-			if msg == "" {
-				msg = strings.TrimSpace(stderr)
-			}
-			if msg == "" {
-				msg = "claude 실행 오류"
-			}
-			return InvokeResult{SessionID: parsed.SessionID}, errors.New(msg)
-		}
-		if runErr == nil {
-			return InvokeResult{Text: parsed.Result, SessionID: parsed.SessionID}, nil
-		}
+	if ok && parsed.IsError {
+		return InvokeResult{SessionID: parsed.SessionID}, runErrorMessage("claude", parsed.Result, stderr)
 	}
-	if runErr != nil {
-		return InvokeResult{SessionID: parsed.SessionID}, cliError("claude", runErr, stdout, stderr)
+	if ok && runErr == nil {
+		return InvokeResult{Text: parsed.Result, SessionID: parsed.SessionID}, nil
 	}
-	return InvokeResult{Text: strings.TrimSpace(stdout), SessionID: parsed.SessionID}, nil
+	return parseTextOutput("claude", stdout, stderr, runErr, parsed.SessionID)
 }
 
 // --- codex ---
@@ -112,65 +145,46 @@ func (d *codexDriver) Info() DriverInfo {
 }
 
 func (d *codexDriver) BuildInvocation(req InvokeRequest) (Invocation, error) {
-	var (
-		hostOutFile string
-		execOutFile string
-	)
-	if req.Remote && req.IsolationMode != config.IsolationProcess {
-		// Keep codex's -o output inside workDir so sandbox/container mounts can write to it
-		// without exposing host temp directories (and outside out/ so it is not sent as an artifact).
-		tmp, err := os.CreateTemp(req.WorkDir, ".axpace-codex-out-*.txt")
-		if err != nil {
-			return Invocation{}, err
-		}
-		hostOutFile = tmp.Name()
-		tmp.Close()
+	outerIsolation := req.Remote && req.IsolationMode != config.IsolationProcess
+	// With an outer sandbox/container, keep codex's -o output inside workDir so the mount can
+	// write to it without exposing host temp directories (and outside out/ so it is not sent
+	// as an artifact).
+	dir, pattern := "", "axpace-codex-*.txt"
+	if outerIsolation {
+		dir, pattern = req.WorkDir, ".axpace-codex-out-*.txt"
+	}
+	tmp, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return Invocation{}, err
+	}
+	hostOutFile := tmp.Name()
+	tmp.Close()
+	execOutFile := hostOutFile
+	if outerIsolation {
 		execOutFile = displayPathFor(req.Remote, req.IsolationMode, req.WorkDir, hostOutFile)
-	} else {
-		tmp, err := os.CreateTemp("", "axpace-codex-*.txt")
-		if err != nil {
-			return Invocation{}, err
-		}
-		hostOutFile = tmp.Name()
-		tmp.Close()
-		execOutFile = hostOutFile
 	}
 	cleanup := func() { _ = os.Remove(hostOutFile) }
 
-	sandboxMode := "workspace-write"
-	if req.Remote && req.IsolationMode != config.IsolationProcess {
-		// Outer container/OS sandbox confines filesystem & network; nested codex Seatbelt/bwrap fails inside it.
-		sandboxMode = "danger-full-access"
-	}
-
 	var args []string
 	if req.SessionID == "" {
+		sandboxMode := "workspace-write"
+		if outerIsolation {
+			// Outer container/OS sandbox confines filesystem & network; nested codex Seatbelt/bwrap fails inside it.
+			sandboxMode = "danger-full-access"
+		}
 		args = []string{"exec", "--json", "--skip-git-repo-check", "--cd", req.ExecWorkDir, "-o", execOutFile, "--sandbox", sandboxMode}
-		if req.Space.Model != "" {
-			args = append(args, "--model", req.Space.Model)
-		}
-		if req.Remote {
-			args = append(args, "--ignore-user-config")
-		}
-		if len(req.Space.Args) > 0 {
-			extra, _ := expandArgsTemplate(req.Space.Args, templateVars(req))
-			args = append(args, extra...)
-		}
-		args = append(args, "-")
 	} else {
 		args = []string{"exec", "resume", "--json", "--skip-git-repo-check", "-o", execOutFile}
-		if req.Space.Model != "" {
-			args = append(args, "--model", req.Space.Model)
-		}
-		if req.Remote {
-			args = append(args, "--ignore-user-config")
-		}
-		if len(req.Space.Args) > 0 {
-			extra, _ := expandArgsTemplate(req.Space.Args, templateVars(req))
-			args = append(args, extra...)
-		}
-		args = append(args, req.SessionID, "-")
 	}
+	args = withModel(args, req, "--model")
+	if req.Remote {
+		args = append(args, "--ignore-user-config")
+	}
+	args = withSpaceArgs(args, req)
+	if req.SessionID != "" {
+		args = append(args, req.SessionID)
+	}
+	args = append(args, "-")
 	return Invocation{Args: args, Stdin: req.Prompt, OutFile: hostOutFile, Cleanup: cleanup}, nil
 }
 
@@ -215,9 +229,7 @@ func (d *agyDriver) BuildInvocation(req InvokeRequest) (Invocation, error) {
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
 	}
-	if req.Space.Model != "" {
-		args = append(args, "--model", req.Space.Model)
-	}
+	args = withModel(args, req, "--model")
 	if req.Remote {
 		args = append(args, "--disable-slash-commands", "--mode", "accept-edits")
 		if req.IsolationMode == config.IsolationProcess {
@@ -225,44 +237,11 @@ func (d *agyDriver) BuildInvocation(req InvokeRequest) (Invocation, error) {
 			args = append(args, "--sandbox")
 		}
 	}
-	if len(req.Space.Args) > 0 {
-		extra, _ := expandArgsTemplate(req.Space.Args, templateVars(req))
-		args = append(args, extra...)
-	}
-	args = append(args, "-p", req.Prompt)
-	return Invocation{Args: args}, nil
+	return Invocation{Args: append(withSpaceArgs(args, req), "-p", req.Prompt)}, nil
 }
 
 func (d *agyDriver) ParseOutput(stdout, stderr string, _ []byte, runErr error, prevSession string) (InvokeResult, error) {
-	text, sid, isErr, errMsg, ok := parseFlexibleJSON(stdout, "", "")
-	if sid == "" {
-		sid = prevSession
-	}
-	if ok {
-		if isErr {
-			msg := errMsg
-			if msg == "" {
-				msg = text
-			}
-			if msg == "" {
-				msg = strings.TrimSpace(stderr)
-			}
-			if msg == "" {
-				msg = "agy 실행 오류"
-			}
-			return InvokeResult{SessionID: sid}, errors.New(msg)
-		}
-		if runErr == nil && text != "" {
-			return InvokeResult{Text: text, SessionID: sid}, nil
-		}
-	}
-	if runErr != nil {
-		return InvokeResult{SessionID: sid}, cliError("agy", runErr, stdout, stderr)
-	}
-	if text != "" {
-		return InvokeResult{Text: text, SessionID: sid}, nil
-	}
-	return InvokeResult{Text: strings.TrimSpace(stdout), SessionID: sid}, nil
+	return parseJSONOutput("agy", "", "", stdout, stderr, runErr, prevSession)
 }
 
 // --- gemini ---
@@ -274,9 +253,7 @@ func (d *geminiDriver) Info() DriverInfo {
 		Name:        config.RunnerGemini,
 		DefaultBin:  "gemini",
 		Description: "Google Gemini CLI (--output-format json, --resume 지원)",
-		Caps: DriverCaps{
-			Sessions: true,
-		},
+		Caps:        DriverCaps{Sessions: true},
 	}
 }
 
@@ -285,47 +262,12 @@ func (d *geminiDriver) BuildInvocation(req InvokeRequest) (Invocation, error) {
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
 	}
-	if req.Space.Model != "" {
-		args = append(args, "--model", req.Space.Model)
-	}
-	if len(req.Space.Args) > 0 {
-		extra, _ := expandArgsTemplate(req.Space.Args, templateVars(req))
-		args = append(args, extra...)
-	}
-	args = append(args, "-p", req.Prompt)
-	return Invocation{Args: args}, nil
+	args = withModel(args, req, "--model")
+	return Invocation{Args: append(withSpaceArgs(args, req), "-p", req.Prompt)}, nil
 }
 
 func (d *geminiDriver) ParseOutput(stdout, stderr string, _ []byte, runErr error, prevSession string) (InvokeResult, error) {
-	text, sid, isErr, errMsg, ok := parseFlexibleJSON(stdout, "response", "")
-	if sid == "" {
-		sid = prevSession
-	}
-	if ok {
-		if isErr {
-			msg := errMsg
-			if msg == "" {
-				msg = text
-			}
-			if msg == "" {
-				msg = strings.TrimSpace(stderr)
-			}
-			if msg == "" {
-				msg = "gemini 실행 오류"
-			}
-			return InvokeResult{SessionID: sid}, errors.New(msg)
-		}
-		if runErr == nil && text != "" {
-			return InvokeResult{Text: text, SessionID: sid}, nil
-		}
-	}
-	if runErr != nil {
-		return InvokeResult{SessionID: sid}, cliError("gemini", runErr, stdout, stderr)
-	}
-	if text != "" {
-		return InvokeResult{Text: text, SessionID: sid}, nil
-	}
-	return InvokeResult{Text: strings.TrimSpace(stdout), SessionID: sid}, nil
+	return parseJSONOutput("gemini", "response", "", stdout, stderr, runErr, prevSession)
 }
 
 // --- opencode ---
@@ -337,9 +279,7 @@ func (d *opencodeDriver) Info() DriverInfo {
 		Name:        config.RunnerOpenCode,
 		DefaultBin:  "opencode",
 		Description: "OpenCode CLI (run --format json, --session 지원)",
-		Caps: DriverCaps{
-			Sessions: true,
-		},
+		Caps:        DriverCaps{Sessions: true},
 	}
 }
 
@@ -348,15 +288,8 @@ func (d *opencodeDriver) BuildInvocation(req InvokeRequest) (Invocation, error) 
 	if req.SessionID != "" {
 		args = append(args, "--session", req.SessionID)
 	}
-	if req.Space.Model != "" {
-		args = append(args, "--model", req.Space.Model)
-	}
-	if len(req.Space.Args) > 0 {
-		extra, _ := expandArgsTemplate(req.Space.Args, templateVars(req))
-		args = append(args, extra...)
-	}
-	args = append(args, req.Prompt)
-	return Invocation{Args: args}, nil
+	args = withModel(args, req, "--model")
+	return Invocation{Args: append(withSpaceArgs(args, req), req.Prompt)}, nil
 }
 
 func (d *opencodeDriver) ParseOutput(stdout, stderr string, _ []byte, runErr error, prevSession string) (InvokeResult, error) {
@@ -370,22 +303,12 @@ func (d *opencodeDriver) ParseOutput(stdout, stderr string, _ []byte, runErr err
 			sid = fs
 		}
 		if ok && isErr {
-			msg := errMsg
-			if msg == "" {
-				msg = strings.TrimSpace(stderr)
-			}
-			if msg == "" {
-				msg = "opencode 실행 오류"
-			}
-			return InvokeResult{SessionID: sid}, errors.New(msg)
+			return InvokeResult{SessionID: sid}, runErrorMessage("opencode", errMsg, stderr)
 		}
 		text = t
 	}
-	if runErr != nil {
-		return InvokeResult{SessionID: sid}, cliError("opencode", runErr, stdout, stderr)
-	}
-	if text == "" {
-		text = strings.TrimSpace(stdout)
+	if runErr != nil || text == "" {
+		return parseTextOutput("opencode", stdout, stderr, runErr, sid)
 	}
 	return InvokeResult{Text: text, SessionID: sid}, nil
 }
@@ -437,9 +360,7 @@ func (d *cursorDriver) Info() DriverInfo {
 		Name:        config.RunnerCursor,
 		DefaultBin:  "agent",
 		Description: "Cursor Agent CLI (`agent -p --output-format json`, --resume 지원)",
-		Caps: DriverCaps{
-			Sessions: true,
-		},
+		Caps:        DriverCaps{Sessions: true},
 	}
 }
 
@@ -448,47 +369,12 @@ func (d *cursorDriver) BuildInvocation(req InvokeRequest) (Invocation, error) {
 	if req.SessionID != "" {
 		args = append(args, "--resume", req.SessionID)
 	}
-	if req.Space.Model != "" {
-		args = append(args, "--model", req.Space.Model)
-	}
-	if len(req.Space.Args) > 0 {
-		extra, _ := expandArgsTemplate(req.Space.Args, templateVars(req))
-		args = append(args, extra...)
-	}
-	args = append(args, req.Prompt)
-	return Invocation{Args: args}, nil
+	args = withModel(args, req, "--model")
+	return Invocation{Args: append(withSpaceArgs(args, req), req.Prompt)}, nil
 }
 
 func (d *cursorDriver) ParseOutput(stdout, stderr string, _ []byte, runErr error, prevSession string) (InvokeResult, error) {
-	text, sid, isErr, errMsg, ok := parseFlexibleJSON(stdout, "", "")
-	if sid == "" {
-		sid = prevSession
-	}
-	if ok {
-		if isErr {
-			msg := errMsg
-			if msg == "" {
-				msg = text
-			}
-			if msg == "" {
-				msg = strings.TrimSpace(stderr)
-			}
-			if msg == "" {
-				msg = "cursor 실행 오류"
-			}
-			return InvokeResult{SessionID: sid}, errors.New(msg)
-		}
-		if runErr == nil && text != "" {
-			return InvokeResult{Text: text, SessionID: sid}, nil
-		}
-	}
-	if runErr != nil {
-		return InvokeResult{SessionID: sid}, cliError("cursor", runErr, stdout, stderr)
-	}
-	if text != "" {
-		return InvokeResult{Text: text, SessionID: sid}, nil
-	}
-	return InvokeResult{Text: strings.TrimSpace(stdout), SessionID: sid}, nil
+	return parseJSONOutput("cursor", "", "", stdout, stderr, runErr, prevSession)
 }
 
 // --- goose ---
@@ -500,9 +386,7 @@ func (d *gooseDriver) Info() DriverInfo {
 		Name:        config.RunnerGoose,
 		DefaultBin:  "goose",
 		Description: "Block Goose CLI (`goose run --output-format json`, --name/--resume 지원)",
-		Caps: DriverCaps{
-			Sessions: true,
-		},
+		Caps:        DriverCaps{Sessions: true},
 	}
 }
 
@@ -515,11 +399,7 @@ func (d *gooseDriver) BuildInvocation(req InvokeRequest) (Invocation, error) {
 		sessName = "axpace-" + SafeName(req.ContextID)
 		args = append(args, "--name", sessName)
 	}
-	if len(req.Space.Args) > 0 {
-		extra, _ := expandArgsTemplate(req.Space.Args, templateVars(req))
-		args = append(args, extra...)
-	}
-	args = append(args, "--text", req.Prompt)
+	args = append(withSpaceArgs(args, req), "--text", req.Prompt)
 	var env map[string]string
 	if req.Space.Model != "" && !req.Remote {
 		env = map[string]string{"GOOSE_MODEL": req.Space.Model}
@@ -536,55 +416,41 @@ func (d *gooseDriver) ParseOutput(stdout, stderr string, _ []byte, runErr error,
 			sid = fs
 		}
 		if ok && isErr {
-			msg := errMsg
-			if msg == "" {
-				msg = strings.TrimSpace(stderr)
-			}
-			if msg == "" {
-				msg = "goose 실행 오류"
-			}
-			return InvokeResult{SessionID: sid}, errors.New(msg)
+			return InvokeResult{SessionID: sid}, runErrorMessage("goose", errMsg, stderr)
 		}
 		text = t
 	}
-	if runErr != nil {
-		return InvokeResult{SessionID: sid}, cliError("goose", runErr, stdout, stderr)
-	}
-	if text == "" {
-		text = strings.TrimSpace(stdout)
+	if runErr != nil || text == "" {
+		return parseTextOutput("goose", stdout, stderr, runErr, sid)
 	}
 	return InvokeResult{Text: text, SessionID: sid}, nil
 }
 
 func parseGooseOutput(stdout string) string {
-	s := strings.TrimSpace(stdout)
-	if s == "" {
-		return ""
-	}
 	var payload struct {
 		Messages []struct {
 			Role    string `json:"role"`
 			Content []struct {
-				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"content"`
 		} `json:"messages"`
 	}
-	if json.Unmarshal([]byte(s), &payload) == nil && len(payload.Messages) > 0 {
-		for i := len(payload.Messages) - 1; i >= 0; i-- {
-			m := payload.Messages[i]
-			if m.Role != "assistant" && m.Role != "" {
-				continue
+	if json.Unmarshal([]byte(strings.TrimSpace(stdout)), &payload) != nil {
+		return ""
+	}
+	for i := len(payload.Messages) - 1; i >= 0; i-- {
+		m := payload.Messages[i]
+		if m.Role != "assistant" && m.Role != "" {
+			continue
+		}
+		var texts []string
+		for _, c := range m.Content {
+			if c.Text != "" {
+				texts = append(texts, c.Text)
 			}
-			var texts []string
-			for _, c := range m.Content {
-				if c.Text != "" {
-					texts = append(texts, c.Text)
-				}
-			}
-			if len(texts) > 0 {
-				return strings.TrimSpace(strings.Join(texts, "\n"))
-			}
+		}
+		if len(texts) > 0 {
+			return strings.TrimSpace(strings.Join(texts, "\n"))
 		}
 	}
 	return ""
@@ -603,23 +469,12 @@ func (d *aiderDriver) Info() DriverInfo {
 }
 
 func (d *aiderDriver) BuildInvocation(req InvokeRequest) (Invocation, error) {
-	args := []string{"--yes-always", "--no-stream"}
-	if req.Space.Model != "" {
-		args = append(args, "--model", req.Space.Model)
-	}
-	if len(req.Space.Args) > 0 {
-		extra, _ := expandArgsTemplate(req.Space.Args, templateVars(req))
-		args = append(args, extra...)
-	}
-	args = append(args, "--message", req.Prompt)
-	return Invocation{Args: args}, nil
+	args := withModel([]string{"--yes-always", "--no-stream"}, req, "--model")
+	return Invocation{Args: append(withSpaceArgs(args, req), "--message", req.Prompt)}, nil
 }
 
 func (d *aiderDriver) ParseOutput(stdout, stderr string, _ []byte, runErr error, _ string) (InvokeResult, error) {
-	if runErr != nil {
-		return InvokeResult{}, cliError("aider", runErr, stdout, stderr)
-	}
-	return InvokeResult{Text: strings.TrimSpace(stdout)}, nil
+	return parseTextOutput("aider", stdout, stderr, runErr, "")
 }
 
 // --- exec (generic executable/script) ---
@@ -644,8 +499,5 @@ func (d *execDriver) BuildInvocation(req InvokeRequest) (Invocation, error) {
 }
 
 func (d *execDriver) ParseOutput(stdout, stderr string, _ []byte, runErr error, _ string) (InvokeResult, error) {
-	if runErr != nil {
-		return InvokeResult{}, cliError("exec", runErr, stdout, stderr)
-	}
-	return InvokeResult{Text: strings.TrimSpace(stdout)}, nil
+	return parseTextOutput("exec", stdout, stderr, runErr, "")
 }

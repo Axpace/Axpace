@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -86,23 +87,19 @@ func DefaultStore(home string) Store {
 	if strings.EqualFold(os.Getenv("AXPACE_CREDENTIAL_STORE"), "file") {
 		return NewFileStore(filePath)
 	}
+	var cmds keyringCmds
 	switch runtime.GOOS {
 	case "darwin":
-		if _, err := exec.LookPath("security"); err == nil {
-			return &keychainStore{
-				service:  keychainService(home),
-				fallback: NewFileStore(filePath),
-			}
-		}
+		cmds = macKeychain
 	case "linux":
-		if _, err := exec.LookPath("secret-tool"); err == nil {
-			return &secretToolStore{
-				service:  keychainService(home),
-				fallback: NewFileStore(filePath),
-			}
-		}
+		cmds = linuxSecretTool
+	default:
+		return NewFileStore(filePath)
 	}
-	return NewFileStore(filePath)
+	if _, err := exec.LookPath(cmds.bin); err != nil {
+		return NewFileStore(filePath)
+	}
+	return &keyringStore{cmds: cmds, service: keychainService(home), fallback: NewFileStore(filePath)}
 }
 
 func keychainService(home string) string {
@@ -247,23 +244,72 @@ func (f *FileStore) List(space string) ([]Credential, error) {
 	return out, nil
 }
 
-// --- macOS Keychain backend (`security`) ---
+// --- OS keyring backends (macOS `security`, Linux `secret-tool`) ---
 
-type keychainStore struct {
+// keyringCmds builds the backend-specific commands for one account key.
+type keyringCmds struct {
+	name   string
+	bin    string
+	lookup func(ctx context.Context, service, acc string) *exec.Cmd // prints the stored secret
+	store  func(ctx context.Context, service, acc, secret string) *exec.Cmd
+	clear  func(ctx context.Context, service, acc string) *exec.Cmd
+}
+
+var macKeychain = keyringCmds{
+	name: "macOS Keychain",
+	bin:  "security",
+	lookup: func(ctx context.Context, service, acc string) *exec.Cmd {
+		return exec.CommandContext(ctx, "security", "find-generic-password", "-s", service, "-a", acc, "-w")
+	},
+	store: func(ctx context.Context, service, acc, secret string) *exec.Cmd {
+		// -U updates an existing item if present.
+		return exec.CommandContext(ctx, "security", "add-generic-password", "-U", "-s", service, "-a", acc, "-w", secret)
+	},
+	clear: func(ctx context.Context, service, acc string) *exec.Cmd {
+		return exec.CommandContext(ctx, "security", "delete-generic-password", "-s", service, "-a", acc)
+	},
+}
+
+var linuxSecretTool = keyringCmds{
+	name: "Linux Secret Service (secret-tool)",
+	bin:  "secret-tool",
+	lookup: func(ctx context.Context, service, acc string) *exec.Cmd {
+		return exec.CommandContext(ctx, "secret-tool", "lookup", "service", service, "account", acc)
+	},
+	store: func(ctx context.Context, service, acc, secret string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, "secret-tool", "store", "--label", "Axpace "+acc, "service", service, "account", acc)
+		cmd.Stdin = strings.NewReader(secret)
+		return cmd
+	},
+	clear: func(ctx context.Context, service, acc string) *exec.Cmd {
+		return exec.CommandContext(ctx, "secret-tool", "clear", "service", service, "account", acc)
+	},
+}
+
+// keyringStore keeps secrets in the OS keyring and falls back to the 0600 file store when the
+// keyring is locked or unavailable.
+type keyringStore struct {
+	cmds     keyringCmds
 	service  string
 	fallback *FileStore
 	mu       sync.Mutex
 }
 
-func (k *keychainStore) Backend() string { return "macOS Keychain" }
+func (k *keyringStore) Backend() string { return k.cmds.name }
+
+func (k *keyringStore) run(build func(ctx context.Context) *exec.Cmd) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return build(ctx).Output()
+}
 
 // indexPath records non-secret metadata (which scheme names exist per space) so List works cleanly
-// without enumerating the entire login keychain.
-func (k *keychainStore) indexPath() string {
+// without enumerating the entire keyring.
+func (k *keyringStore) indexPath() string {
 	return filepath.Join(filepath.Dir(k.fallback.path), "credentials.index.json")
 }
 
-func (k *keychainStore) readIndexLocked() map[string][]string {
+func (k *keyringStore) readIndexLocked() map[string][]string {
 	b, err := os.ReadFile(k.indexPath())
 	if err != nil {
 		return map[string][]string{}
@@ -275,22 +321,29 @@ func (k *keychainStore) readIndexLocked() map[string][]string {
 	return idx
 }
 
-func (k *keychainStore) writeIndexLocked(idx map[string][]string) {
+func (k *keyringStore) writeIndexLocked(idx map[string][]string) {
 	_ = os.MkdirAll(filepath.Dir(k.indexPath()), 0o700)
 	if b, err := json.MarshalIndent(idx, "", "  "); err == nil {
 		_ = os.WriteFile(k.indexPath(), b, 0o600)
 	}
 }
 
-func (k *keychainStore) Get(space, scheme string) (Credential, error) {
+// setIndexLocked replaces the scheme list of a space, dropping the entry when empty.
+func setIndexLocked(idx map[string][]string, space string, schemes []string) {
+	if len(schemes) == 0 {
+		delete(idx, space)
+	} else {
+		idx[space] = schemes
+	}
+}
+
+func (k *keyringStore) Get(space, scheme string) (Credential, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	acc := accountKey(space, scheme)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "security", "find-generic-password", "-s", k.service, "-a", acc, "-w").Output()
+	out, err := k.run(func(ctx context.Context) *exec.Cmd { return k.cmds.lookup(ctx, k.service, acc) })
 	if err != nil {
-		// Fall back to file store if keychain is locked/unavailable or item was stored there.
+		// Fall back to file store if keyring is locked/unavailable or item was stored there.
 		if c, ferr := k.fallback.Get(space, scheme); ferr == nil {
 			return c, nil
 		}
@@ -303,7 +356,7 @@ func (k *keychainStore) Get(space, scheme string) (Credential, error) {
 	return c, nil
 }
 
-func (k *keychainStore) Set(space string, cred Credential) error {
+func (k *keyringStore) Set(space string, cred Credential) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if cred.Scheme == "" {
@@ -315,25 +368,13 @@ func (k *keychainStore) Set(space string, cred Credential) error {
 		return err
 	}
 	acc := accountKey(space, cred.Scheme)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	// -U updates an existing item if present.
-	cmd := exec.CommandContext(ctx, "security", "add-generic-password", "-U", "-s", k.service, "-a", acc, "-w", string(b))
-	if err := cmd.Run(); err != nil {
-		// Keychain unavailable (e.g., headless SSH session with locked keychain) -> fall back to 0600 file.
+	if _, err := k.run(func(ctx context.Context) *exec.Cmd { return k.cmds.store(ctx, k.service, acc, string(b)) }); err != nil {
+		// Keyring unavailable (e.g., headless SSH session with locked keychain) -> fall back to 0600 file.
 		return k.fallback.Set(space, cred)
 	}
 	idx := k.readIndexLocked()
-	schemes := idx[space]
-	found := false
-	for _, s := range schemes {
-		if s == cred.Scheme {
-			found = true
-			break
-		}
-	}
-	if !found {
-		idx[space] = append(schemes, cred.Scheme)
+	if !slices.Contains(idx[space], cred.Scheme) {
+		idx[space] = append(idx[space], cred.Scheme)
 		sort.Strings(idx[space])
 		k.writeIndexLocked(idx)
 	}
@@ -342,63 +383,42 @@ func (k *keychainStore) Set(space string, cred Credential) error {
 	return nil
 }
 
-func (k *keychainStore) Delete(space, scheme string) error {
+func (k *keyringStore) clear(space, scheme string) error {
+	_, err := k.run(func(ctx context.Context) *exec.Cmd { return k.cmds.clear(ctx, k.service, accountKey(space, scheme)) })
+	return err
+}
+
+// Delete removes one scheme, or every scheme except the bridge token when scheme is "".
+func (k *keyringStore) Delete(space, scheme string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if scheme == "" {
-		idx := k.readIndexLocked()
-		var deleted bool
-		var keep []string
-		for _, s := range idx[space] {
-			if s == BridgeScheme {
-				keep = append(keep, s)
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			err := exec.CommandContext(ctx, "security", "delete-generic-password", "-s", k.service, "-a", accountKey(space, s)).Run()
-			cancel()
-			if err == nil {
+	idx := k.readIndexLocked()
+	var keep []string
+	deleted := false
+	for _, s := range idx[space] {
+		if (scheme == "" && s != BridgeScheme) || s == scheme {
+			if scheme == "" && k.clear(space, s) == nil {
 				deleted = true
 			}
+			continue
 		}
-		if len(keep) == 0 {
-			delete(idx, space)
-		} else {
-			idx[space] = keep
-		}
-		k.writeIndexLocked(idx)
-		if err := k.fallback.Delete(space, ""); err == nil {
-			deleted = true
-		}
-		if !deleted {
-			return ErrNotFound
-		}
-		return nil
+		keep = append(keep, s)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	kerr := exec.CommandContext(ctx, "security", "delete-generic-password", "-s", k.service, "-a", accountKey(space, scheme)).Run()
-	idx := k.readIndexLocked()
-	var filtered []string
-	for _, s := range idx[space] {
-		if s != scheme {
-			filtered = append(filtered, s)
-		}
+	if scheme != "" && k.clear(space, scheme) == nil {
+		deleted = true
 	}
-	if len(filtered) == 0 {
-		delete(idx, space)
-	} else {
-		idx[space] = filtered
-	}
+	setIndexLocked(idx, space, keep)
 	k.writeIndexLocked(idx)
-	ferr := k.fallback.Delete(space, scheme)
-	if kerr != nil && ferr != nil {
+	if k.fallback.Delete(space, scheme) == nil {
+		deleted = true
+	}
+	if !deleted {
 		return ErrNotFound
 	}
 	return nil
 }
 
-func (k *keychainStore) List(space string) ([]Credential, error) {
+func (k *keyringStore) List(space string) ([]Credential, error) {
 	k.mu.Lock()
 	idx := k.readIndexLocked()
 	schemes := append([]string(nil), idx[space]...)
@@ -418,250 +438,6 @@ func (k *keychainStore) List(space string) ([]Credential, error) {
 	out := make([]Credential, 0, len(byScheme))
 	for _, c := range byScheme {
 		out = append(out, c)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Scheme < out[j].Scheme })
-	return out, nil
-}
-
-// --- Linux libsecret backend (`secret-tool`) ---
-
-type secretToolStore struct {
-	service  string
-	fallback *FileStore
-	mu       sync.Mutex
-}
-
-func (s *secretToolStore) Backend() string { return "Linux Secret Service (secret-tool)" }
-
-func (s *secretToolStore) indexPath() string {
-	return filepath.Join(filepath.Dir(s.fallback.path), "credentials.index.json")
-}
-
-func (s *secretToolStore) readIndexLocked() map[string][]string {
-	b, err := os.ReadFile(s.indexPath())
-	if err != nil {
-		return map[string][]string{}
-	}
-	var idx map[string][]string
-	if json.Unmarshal(b, &idx) != nil || idx == nil {
-		return map[string][]string{}
-	}
-	return idx
-}
-
-func (s *secretToolStore) writeIndexLocked(idx map[string][]string) {
-	_ = os.MkdirAll(filepath.Dir(s.indexPath()), 0o700)
-	if b, err := json.MarshalIndent(idx, "", "  "); err == nil {
-		_ = os.WriteFile(s.indexPath(), b, 0o600)
-	}
-}
-
-func (s *secretToolStore) Get(space, scheme string) (Credential, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "secret-tool", "lookup", "service", s.service, "account", accountKey(space, scheme)).Output()
-	if err != nil {
-		if c, ferr := s.fallback.Get(space, scheme); ferr == nil {
-			return c, nil
-		}
-		return Credential{}, ErrNotFound
-	}
-	var c Credential
-	if err := json.Unmarshal([]byte(strings.TrimSpace(string(out))), &c); err != nil {
-		return Credential{}, err
-	}
-	return c, nil
-}
-
-func (s *secretToolStore) Set(space string, cred Credential) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cred.Scheme == "" {
-		cred.Scheme = DefaultScheme
-	}
-	cred.UpdatedAt = time.Now().UTC()
-	b, err := json.Marshal(cred)
-	if err != nil {
-		return err
-	}
-	acc := accountKey(space, cred.Scheme)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "secret-tool", "store", "--label", "Axpace "+acc, "service", s.service, "account", acc)
-	cmd.Stdin = strings.NewReader(string(b))
-	if err := cmd.Run(); err != nil {
-		return s.fallback.Set(space, cred)
-	}
-	idx := s.readIndexLocked()
-	found := false
-	for _, sc := range idx[space] {
-		if sc == cred.Scheme {
-			found = true
-			break
-		}
-	}
-	if !found {
-		idx[space] = append(idx[space], cred.Scheme)
-		sort.Strings(idx[space])
-		s.writeIndexLocked(idx)
-	}
-	_ = s.fallback.Delete(space, cred.Scheme)
-	return nil
-}
-
-func (s *secretToolStore) Delete(space, scheme string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if scheme == "" {
-		idx := s.readIndexLocked()
-		var deleted bool
-		var keep []string
-		for _, sc := range idx[space] {
-			if sc == BridgeScheme {
-				keep = append(keep, sc)
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			err := exec.CommandContext(ctx, "secret-tool", "clear", "service", s.service, "account", accountKey(space, sc)).Run()
-			cancel()
-			if err == nil {
-				deleted = true
-			}
-		}
-		if len(keep) == 0 {
-			delete(idx, space)
-		} else {
-			idx[space] = keep
-		}
-		s.writeIndexLocked(idx)
-		if err := s.fallback.Delete(space, ""); err == nil {
-			deleted = true
-		}
-		if !deleted {
-			return ErrNotFound
-		}
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	kerr := exec.CommandContext(ctx, "secret-tool", "clear", "service", s.service, "account", accountKey(space, scheme)).Run()
-	idx := s.readIndexLocked()
-	var filtered []string
-	for _, sc := range idx[space] {
-		if sc != scheme {
-			filtered = append(filtered, sc)
-		}
-	}
-	if len(filtered) == 0 {
-		delete(idx, space)
-	} else {
-		idx[space] = filtered
-	}
-	s.writeIndexLocked(idx)
-	ferr := s.fallback.Delete(space, scheme)
-	if kerr != nil && ferr != nil {
-		return ErrNotFound
-	}
-	return nil
-}
-
-func (s *secretToolStore) List(space string) ([]Credential, error) {
-	s.mu.Lock()
-	idx := s.readIndexLocked()
-	schemes := append([]string(nil), idx[space]...)
-	s.mu.Unlock()
-
-	byScheme := map[string]Credential{}
-	if fallbackCreds, err := s.fallback.List(space); err == nil {
-		for _, c := range fallbackCreds {
-			byScheme[c.Scheme] = c
-		}
-	}
-	for _, sc := range schemes {
-		if c, err := s.Get(space, sc); err == nil {
-			byScheme[c.Scheme] = c
-		}
-	}
-	out := make([]Credential, 0, len(byScheme))
-	for _, c := range byScheme {
-		out = append(out, c)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Scheme < out[j].Scheme })
-	return out, nil
-}
-
-// --- In-memory store for tests ---
-
-// MemoryStore is an in-memory Store for unit tests.
-type MemoryStore struct {
-	mu    sync.Mutex
-	items map[string]Credential
-}
-
-// NewMemoryStore creates an empty MemoryStore.
-func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{items: map[string]Credential{}}
-}
-
-func (m *MemoryStore) Backend() string { return "memory" }
-
-func (m *MemoryStore) Get(space, scheme string) (Credential, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	c, ok := m.items[accountKey(space, scheme)]
-	if !ok {
-		return Credential{}, ErrNotFound
-	}
-	return c, nil
-}
-
-func (m *MemoryStore) Set(space string, cred Credential) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if cred.Scheme == "" {
-		cred.Scheme = DefaultScheme
-	}
-	cred.UpdatedAt = time.Now().UTC()
-	m.items[accountKey(space, cred.Scheme)] = cred
-	return nil
-}
-
-func (m *MemoryStore) Delete(space, scheme string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if scheme == "" {
-		prefix := space + "/"
-		deleted := false
-		for k := range m.items {
-			if strings.HasPrefix(k, prefix) && !strings.HasSuffix(k, "/"+BridgeScheme) {
-				delete(m.items, k)
-				deleted = true
-			}
-		}
-		if !deleted {
-			return ErrNotFound
-		}
-		return nil
-	}
-	k := accountKey(space, scheme)
-	if _, ok := m.items[k]; !ok {
-		return ErrNotFound
-	}
-	delete(m.items, k)
-	return nil
-}
-
-func (m *MemoryStore) List(space string) ([]Credential, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	prefix := space + "/"
-	var out []Credential
-	for k, c := range m.items {
-		if strings.HasPrefix(k, prefix) {
-			out = append(out, c)
-		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Scheme < out[j].Scheme })
 	return out, nil
