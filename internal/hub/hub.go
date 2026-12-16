@@ -265,10 +265,10 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 		Turn:          h.turnTracker(sc.Name),
 		CustomRunners: customRunners,
 		FilesDir:      h.opts.FilesDir,
-		Links:     h.opts.DB,
-		Push:      h.push,
-		PollMin:   h.opts.PollMin,
-		PollMax:   h.opts.PollMax,
+		Links:         h.opts.DB,
+		Push:          h.push,
+		PollMin:       h.opts.PollMin,
+		PollMax:       h.opts.PollMax,
 		Persist: func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error {
 			var meta map[string]any
 			if state == a2a.TaskStateCompleted && sc.Publish != nil && h.opts.Key != nil {
