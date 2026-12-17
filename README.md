@@ -1,11 +1,19 @@
-# Axpace
+<p align="center">
+  <img src="assets/icon.svg" alt="Axpace icon" width="96" height="96">
+</p>
 
-English | [한국어](README.ko.md)
+<h1 align="center">Axpace</h1>
 
-[![CI](https://github.com/Axpace/Axpace/actions/workflows/ci.yml/badge.svg)](https://github.com/Axpace/Axpace/actions/workflows/ci.yml)
-![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![A2A Protocol](https://img.shields.io/badge/Protocol-A2A_v1.0-purple)](https://a2a-protocol.org)
+<p align="center">
+  English | <a href="README.ko.md">한국어</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Axpace/Axpace/actions/workflows/ci.yml"><img src="https://github.com/Axpace/Axpace/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white" alt="Go 1.26+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="Apache 2.0 License"></a>
+  <a href="https://a2a-protocol.org"><img src="https://img.shields.io/badge/Protocol-A2A_v1.0-purple" alt="A2A Protocol"></a>
+</p>
 
 **Axpace** is a Go CLI hub that runs agent sessions (**Agent**: Claude Code, Codex, etc.) inside dedicated working directories (**Space**) and exchanges tasks and artifacts between your own Spaces or published peer Spaces over the [A2A protocol](https://a2a-protocol.org).
 
@@ -22,8 +30,16 @@ Built on the official [A2A Go SDK](https://github.com/a2aproject/a2a-go).
 
 | Runner | Use Case | Execution Model |
 |---|---|---|
-| `claude` | Local Claude Code workspace | Invokes native `claude` CLI in `cwd` with automatic MCP injection (`axpace mcp --as <space>`) and `--resume` session continuity |
-| `codex` | Local Codex CLI workspace | Invokes native `codex exec` in `cwd` with `exec resume` session continuity |
+| `claude` | Local Claude Code workspace | Invokes native `claude` CLI in `cwd` with automatic MCP injection (`axpace mcp --as <space>`), `--resume`, and `--restricted` |
+| `codex` | Local Codex CLI workspace | Invokes native `codex exec` in `cwd` with `exec resume` and `--sandbox workspace-write` |
+| `agy` | Google Antigravity CLI workspace | Invokes native `agy` CLI in `cwd` with `--output-format json`, `--resume`, and `--sandbox` |
+| `gemini` | Google Gemini CLI workspace | Invokes native `gemini` CLI in `cwd` with `--output-format json` and `--resume` |
+| `opencode` | OpenCode CLI workspace | Invokes `opencode run --format json` in `cwd` with `--session` continuity |
+| `cursor` | Cursor Agent CLI workspace | Invokes `agent -p --output-format json` in `cwd` with `--resume` |
+| `goose` | Block Goose CLI workspace | Invokes `goose run --output-format json` in `cwd` with `--name`/`--resume` |
+| `aider` | Aider CLI workspace | Invokes `aider --yes-always --no-stream --message` in `cwd` |
+| `exec` | Any local script or binary | Runs `--bin <path>` with `--arg` templates (`{{prompt}}`, `{{cwd}}`, `{{model}}`, `{{session_id}}`) or stdin |
+| Custom YAML | User-defined local CLI agents | Declarative profiles in `~/.axpace/runners/*.yaml` (`axpace runner init`) |
 | `mailbox` | Interactive agent session | Queues tasks in a Space mailbox; a running session claims and completes work via `axpace work` or MCP tools |
 | `remote-a2a` | Remote personal A2A agent | Calls an external A2A endpoint with OS keychain credentials (`axpace space login`) and push webhook support |
 | `remote-bridge` | Non-A2A remote agent | Exposes a Bearer-authenticated Streamable HTTP MCP endpoint (`/bridge/<space>/mcp`) for remote agents to pull/complete work |
@@ -102,6 +118,22 @@ axpace work ask <task-id> "Which branch should I target?"
 - **MCP Auto-Injection & Manual Setup**: For `claude` Spaces, the hub automatically injects `axpace mcp --as <space>` via `--mcp-config`. You can also register `axpace mcp --as <space>` as a stdio MCP server in any interactive session to expose sending tools (`list_spaces`, `find_spaces`, `propose_recipients`, `send_message`, `get_task`, `reply`, `cancel_task`) and mailbox tools (`list_work`, `watch_work`, `claim_work`, `complete_work`, `ask_question`, `fail_work`).
 - **Agent Skill**: Install [skills/axpace/SKILL.md](skills/axpace/SKILL.md) into Claude Code (`~/.claude/skills/axpace/`) or Codex so your agent knows how to call `axpace space list`, `axpace send`, and `axpace work` autonomously.
 - **SQLite State Recovery**: Task state and CLI session IDs are persisted in `~/.axpace/axpace.db` (SQLite) and **recovered across hub restarts** — including pending mailbox work, `input-required` questions, unexpired external approval requests, active peer polling, and per-context `cli_sessions`.
+
+### Local Runners & Custom Agents
+
+Use `axpace runner list` to inspect all built-in CLI runners (`claude`, `codex`, `agy`, `gemini`, `opencode`, `cursor`, `goose`, `aider`, `exec`), check whether each binary is installed on `PATH`, and register your own declarative YAML runners in `~/.axpace/runners/*.yaml`:
+
+```sh
+axpace runner list                                  # Show available runners, PATH status, and isolation rules
+axpace space add builder --runner agy --cwd ~/app   # Use Google Antigravity CLI
+axpace space add bot --runner exec --bin ./agent.sh --arg --dir --arg '{{cwd}}' --cwd ~/app
+
+# Register a declarative custom YAML runner (~/.axpace/runners/qwen.yaml)
+axpace runner init qwen --bin qwen --prompt-via arg --arg -p --output-format json --model-flag --model
+axpace space add qwen-dev --runner qwen --cwd ~/app
+```
+
+> **Note on publishing non-restricted runners:** `claude`, `codex`, and `agy` include native restriction/sandbox flags, while other CLI runners (`gemini`, `opencode`, `cursor`, `goose`, `aider`, `exec`, and custom runners by default) require `--isolation sandbox` or `--isolation container` when published via `axpace space publish`.
 
 ---
 
@@ -235,7 +267,7 @@ Discover published Spaces across hubs without exchanging peer URLs manually. The
 # Directory operator
 axpace directory serve --url https://directory.example.com --listen 127.0.0.1:7790
 
-# Hub owner (uses https://directory.axpace.dev by default unless disabled)
+# Hub owner (uses https://directory.axpace.app by default unless disabled)
 axpace directory use                                            # Connect to default official directory
 axpace directory use https://directory.example.com              # Use a custom directory
 axpace directory use https://directory.example.com --unlisted   # Search only without listing your hub
