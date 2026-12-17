@@ -516,56 +516,46 @@ func (m *Mailbox) Claim(ctx context.Context, taskID a2a.TaskID) (WorkItem, error
 	return res.item, err
 }
 
-// Complete finishes a task with text and optional file paths.
-func (m *Mailbox) Complete(ctx context.Context, taskID a2a.TaskID, text string, files []string) error {
+// act applies a terminal or input-required action to a waiting task, using recovered for tasks
+// restored after a hub restart (which have no live executor goroutine).
+func (m *Mailbox) act(ctx context.Context, taskID a2a.TaskID, action mailAction, recovered func(*mailEntry) error) error {
 	e := m.entry(taskID)
 	if e == nil {
 		return ErrWorkNotFound
 	}
 	if e.recovered {
-		return m.completeRecovered(ctx, e, text, files, nil)
+		return recovered(e)
 	}
-	_, err := m.sendAction(ctx, e, mailAction{kind: actionDone, text: text, files: files})
+	_, err := m.sendAction(ctx, e, action)
 	return err
+}
+
+// Complete finishes a task with text and optional file paths.
+func (m *Mailbox) Complete(ctx context.Context, taskID a2a.TaskID, text string, files []string) error {
+	return m.act(ctx, taskID, mailAction{kind: actionDone, text: text, files: files}, func(e *mailEntry) error {
+		return m.completeRecovered(ctx, e, text, files, nil)
+	})
 }
 
 // CompleteInline finishes a task with text and inline binary attachments (used by remote-bridge MCP connectors).
 func (m *Mailbox) CompleteInline(ctx context.Context, taskID a2a.TaskID, text string, attachments []InlineAttachment) error {
-	e := m.entry(taskID)
-	if e == nil {
-		return ErrWorkNotFound
-	}
-	if e.recovered {
+	return m.act(ctx, taskID, mailAction{kind: actionDone, text: text, attachments: attachments}, func(e *mailEntry) error {
 		return m.completeRecovered(ctx, e, text, nil, attachments)
-	}
-	_, err := m.sendAction(ctx, e, mailAction{kind: actionDone, text: text, attachments: attachments})
-	return err
+	})
 }
 
 // Ask transitions a task to input-required with a question for the caller.
 func (m *Mailbox) Ask(ctx context.Context, taskID a2a.TaskID, question string) error {
-	e := m.entry(taskID)
-	if e == nil {
-		return ErrWorkNotFound
-	}
-	if e.recovered {
+	return m.act(ctx, taskID, mailAction{kind: actionAsk, text: question}, func(e *mailEntry) error {
 		return m.askRecovered(ctx, e, question)
-	}
-	_, err := m.sendAction(ctx, e, mailAction{kind: actionAsk, text: question})
-	return err
+	})
 }
 
 // Fail terminates a task in failed state with a reason.
 func (m *Mailbox) Fail(ctx context.Context, taskID a2a.TaskID, reason string) error {
-	e := m.entry(taskID)
-	if e == nil {
-		return ErrWorkNotFound
-	}
-	if e.recovered {
+	return m.act(ctx, taskID, mailAction{kind: actionFail, text: reason}, func(e *mailEntry) error {
 		return m.failRecovered(ctx, e, reason)
-	}
-	_, err := m.sendAction(ctx, e, mailAction{kind: actionFail, text: reason})
-	return err
+	})
 }
 
 func (m *Mailbox) claimRecovered(ctx context.Context, e *mailEntry) (WorkItem, error) {
