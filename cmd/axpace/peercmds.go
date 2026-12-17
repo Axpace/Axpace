@@ -730,6 +730,13 @@ func newSpacePublishCmd() *cobra.Command {
 				}
 				p.Price = price
 			}
+			if e.cfg.IsCLIRunner(s.Runner) {
+				if drv, derr := executor.ResolveDriver(s.Runner, e.cfg.CustomRunners); derr == nil {
+					if !drv.Info().Caps.HasNativeRestrict && p.Isolation.EffectiveMode() == config.IsolationProcess {
+						return fmt.Errorf("러너 %s는 자체 제한 모드가 없으므로 외부 공개 시 --isolation sandbox 또는 --isolation container를 지정해야 합니다", s.Runner)
+					}
+				}
+			}
 			s.Publish = &p
 			if err := config.Save(e.home, e.cfg); err != nil {
 				return err
@@ -752,8 +759,8 @@ func newSpacePublishCmd() *cobra.Command {
 				} else {
 					fmt.Fprintf(out, "외부 요청 격리: %s (네트워크: %s)\n", mode, iso.Network)
 				}
-				if s.Runner != config.RunnerClaude && s.Runner != config.RunnerCodex {
-					fmt.Fprintln(out, "참고: OS/컨테이너 격리는 claude·codex 러너의 외부 요청에만 적용됩니다.")
+				if !e.cfg.IsCLIRunner(s.Runner) {
+					fmt.Fprintln(out, "참고: OS/컨테이너 격리는 로컬 CLI 러너의 외부 요청에만 적용됩니다.")
 				}
 			}
 			if pub := effectivePublicURL(e); pub == "" {

@@ -176,7 +176,7 @@ func TestPeerRequestWithApproval(t *testing.T) {
 
 	// B: the request waits in the inbox.
 	var pending []hub.PendingRequest
-	for i := 0; i < 200 && len(pending) == 0; i++ {
+	for i := 0; i < 200 && (len(pending) == 0 || pending[0].Text == ""); i++ {
 		pending = pendingApprovals(t, b.sock)
 		time.Sleep(10 * time.Millisecond)
 	}

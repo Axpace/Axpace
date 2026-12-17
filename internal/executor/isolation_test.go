@@ -97,7 +97,7 @@ func TestBuildContainerArgsAndHostEnv(t *testing.T) {
 		Image:   "axpace-sandbox:latest",
 		PassEnv: []string{"ANTHROPIC_API_KEY", "UNSET_VAR", "AXPACE_SOCKET", "ANTHROPIC_API_KEY"},
 	}
-	args := BuildContainerArgs("axpace-task-1", "/host/work/ctx", iso, lookup, "claude", []string{"-p", "--restricted"})
+	args := BuildContainerArgsForRuntime("docker", "axpace-task-1", "/host/work/ctx", iso, lookup, "claude", []string{"-p", "--restricted"})
 	joined := strings.Join(args, " ")
 
 	for _, want := range []string{
@@ -158,7 +158,7 @@ func TestBuildContainerArgsAndHostEnv(t *testing.T) {
 		PIDsLimit: 64,
 		ReadOnly:  &ro,
 	}
-	args2 := BuildContainerArgs("axpace-t2", "/w", iso2, lookup, "codex", []string{"exec"})
+	args2 := BuildContainerArgsForRuntime("docker", "axpace-t2", "/w", iso2, lookup, "codex", []string{"exec"})
 	if slices.Contains(args2, "--read-only") {
 		t.Errorf("expected --read-only to be omitted when ReadOnly=false: %v", args2)
 	}
