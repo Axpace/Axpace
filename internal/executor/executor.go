@@ -58,6 +58,8 @@ type Deps struct {
 	WorkSpace *WorkSpace
 	// Isolation configures OS or container isolation for external requests (published CLI spaces only).
 	Isolation *config.Isolation
+	// CustomRunners holds declarative custom CLI runner definitions loaded from <home>/runners/*.yaml.
+	CustomRunners map[string]config.CustomRunner
 	// FilesDir stores files attached to incoming local requests.
 	FilesDir string
 	// Persist updates a task recovered after a hub restart directly in SQLite.
@@ -129,8 +131,6 @@ func New(space config.Space, d Deps) (a2asrv.AgentExecutor, error) {
 		return &Echo{Name: space.Name, Caller: d.Caller}, nil
 	case config.RunnerMailbox, config.RunnerRemoteBridge, config.RunnerHuman:
 		return NewMailbox(space, d), nil
-	case config.RunnerClaude, config.RunnerCodex:
-		return NewCLI(space, d)
 	case config.RunnerRemoteA2A:
 		if d.RemoteDial == nil || d.Links == nil {
 			return nil, fmt.Errorf("remote-a2a 스페이스 %s의 원격 연결 설정이 없습니다", space.Name)
@@ -148,6 +148,14 @@ func New(space config.Space, d Deps) (a2asrv.AgentExecutor, error) {
 			Logger:        d.Logger,
 		}, nil
 	default:
+		if config.IsBuiltinCLIRunner(space.Runner) {
+			return NewCLI(space, d)
+		}
+		if d.CustomRunners != nil {
+			if _, ok := d.CustomRunners[space.Runner]; ok {
+				return NewCLI(space, d)
+			}
+		}
 		return nil, config.ValidateRunner(space.Runner)
 	}
 }
