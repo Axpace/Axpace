@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
     -ldflags="-s -w -X github.com/axpace/axpace/internal/directory.DefaultURL=${DIRECTORY_DEFAULT_URL}" \
     -o /out/axpace ./cmd/axpace
 
-FROM alpine:3.21
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates su-exec tzdata \
     && adduser -D -u 10001 axpace \
     && mkdir -p /data \
