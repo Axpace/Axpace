@@ -160,8 +160,8 @@ func TestRelayTwoHubA2AAndDirectoryE2E(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("provider hub did not connect to relay in time")
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for rs.ConnectedHubs() != 1 && time.Now().Before(deadline) {
+	connectDeadline := time.Now().Add(2 * time.Second)
+	for rs.ConnectedHubs() != 1 && time.Now().Before(connectDeadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if rs.ConnectedHubs() != 1 {
