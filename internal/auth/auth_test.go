@@ -249,7 +249,7 @@ func TestClientInterceptorAutoRefreshAndAPIKey(t *testing.T) {
 	}))
 	defer idp.Close()
 
-	st := auth.NewMemoryStore()
+	st := auth.NewFileStore(filepath.Join(t.TempDir(), "credentials.json"))
 	_ = st.Set("duet", auth.Credential{
 		Scheme:       "oauth",
 		Type:         "oauth2",
