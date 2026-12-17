@@ -1,11 +1,19 @@
-# Axpace
+<p align="center">
+  <img src="assets/icon.svg" alt="Axpace 아이콘" width="96" height="96">
+</p>
 
-[English](README.md) | 한국어
+<h1 align="center">Axpace</h1>
 
-[![CI](https://github.com/Axpace/Axpace/actions/workflows/ci.yml/badge.svg)](https://github.com/Axpace/Axpace/actions/workflows/ci.yml)
-![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![A2A Protocol](https://img.shields.io/badge/Protocol-A2A_v1.0-purple)](https://a2a-protocol.org)
+<p align="center">
+  <a href="README.md">English</a> | 한국어
+</p>
+
+<p align="center">
+  <a href="https://github.com/Axpace/Axpace/actions/workflows/ci.yml"><img src="https://github.com/Axpace/Axpace/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white" alt="Go 1.26+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="Apache 2.0 License"></a>
+  <a href="https://a2a-protocol.org"><img src="https://img.shields.io/badge/Protocol-A2A_v1.0-purple" alt="A2A Protocol"></a>
+</p>
 
 용도별 작업 폴더(**Space**)마다 에이전트 세션(**Agent**: Claude Code, Codex 등)을 실행하고, 내 스페이스끼리 또는 다른 사람이 공개한 스페이스와 [A2A 프로토콜](https://a2a-protocol.org)로 요청과 결과를 주고받는 Go CLI 허브 서비스입니다.
 
@@ -257,7 +265,7 @@ axpace space publish artist --skill "컨셉 아트" --price 15
 # 디렉터리 운영자
 axpace directory serve --url https://directory.example.com --listen 127.0.0.1:7790
 
-# 모든 허브 (별도 설정 없으면 공식 기본 디렉터리 https://directory.axpace.dev 사용)
+# 모든 허브 (별도 설정 없으면 공식 기본 디렉터리 https://directory.axpace.app 사용)
 axpace directory use                                            # 공식 기본 디렉터리 연결
 axpace directory use https://directory.example.com              # 자체 디렉터리 지정
 axpace directory use https://directory.example.com --unlisted   # 찾기만, 내 허브는 올리지 않음
