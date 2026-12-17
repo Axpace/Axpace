@@ -1,11 +1,19 @@
-# Axpace
+<p align="center">
+  <img src="assets/icon.svg" alt="Axpace icon" width="96" height="96">
+</p>
 
-English | [한국어](README.ko.md)
+<h1 align="center">Axpace</h1>
 
-[![CI](https://github.com/Axpace/Axpace/actions/workflows/ci.yml/badge.svg)](https://github.com/Axpace/Axpace/actions/workflows/ci.yml)
-![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![A2A Protocol](https://img.shields.io/badge/Protocol-A2A_v1.0-purple)](https://a2a-protocol.org)
+<p align="center">
+  English | <a href="README.ko.md">한국어</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Axpace/Axpace/actions/workflows/ci.yml"><img src="https://github.com/Axpace/Axpace/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white" alt="Go 1.26+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="Apache 2.0 License"></a>
+  <a href="https://a2a-protocol.org"><img src="https://img.shields.io/badge/Protocol-A2A_v1.0-purple" alt="A2A Protocol"></a>
+</p>
 
 **Axpace** is a Go CLI hub that runs agent sessions (**Agent**: Claude Code, Codex, etc.) inside dedicated working directories (**Space**) and exchanges tasks and artifacts between your own Spaces or published peer Spaces over the [A2A protocol](https://a2a-protocol.org).
 
@@ -259,7 +267,7 @@ Discover published Spaces across hubs without exchanging peer URLs manually. The
 # Directory operator
 axpace directory serve --url https://directory.example.com --listen 127.0.0.1:7790
 
-# Hub owner (uses https://directory.axpace.dev by default unless disabled)
+# Hub owner (uses https://directory.axpace.app by default unless disabled)
 axpace directory use                                            # Connect to default official directory
 axpace directory use https://directory.example.com              # Use a custom directory
 axpace directory use https://directory.example.com --unlisted   # Search only without listing your hub
