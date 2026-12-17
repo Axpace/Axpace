@@ -253,40 +253,30 @@ func newWorkDoneCmd() *cobra.Command {
 }
 
 func newWorkAskCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "ask <task-id> <질문>",
-		Short: "일감을 보낸 쪽에 질문하기 (input-required 상태로 전환)",
-		Args:  cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			e, err := loadEnvWithHub(cmd)
-			if err != nil {
-				return err
-			}
-			body := map[string]string{"question": args[1]}
-			if err := e.adminDo(cmd.Context(), http.MethodPost, "/axpace/api/work/"+url.PathEscape(args[0])+"/ask", body, nil); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "질문을 보냈습니다: task %s (답변이 오면 다시 메일함으로 들어옵니다)\n", args[0])
-			return nil
-		},
-	}
+	return newWorkMessageCmd("ask <task-id> <질문>", "일감을 보낸 쪽에 질문하기 (input-required 상태로 전환)",
+		"ask", "question", "질문을 보냈습니다: task %s (답변이 오면 다시 메일함으로 들어옵니다)\n")
 }
 
 func newWorkFailCmd() *cobra.Command {
+	return newWorkMessageCmd("fail <task-id> <사유>", "일감 처리 실패 보고", "fail", "error", "실패 보고했습니다: task %s\n")
+}
+
+// newWorkMessageCmd builds a `work <action> <task-id> <text>` command that posts {field: text}.
+func newWorkMessageCmd(use, short, action, field, doneFmt string) *cobra.Command {
 	return &cobra.Command{
-		Use:   "fail <task-id> <사유>",
-		Short: "일감 처리 실패 보고",
+		Use:   use,
+		Short: short,
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnvWithHub(cmd)
 			if err != nil {
 				return err
 			}
-			body := map[string]string{"error": args[1]}
-			if err := e.adminDo(cmd.Context(), http.MethodPost, "/axpace/api/work/"+url.PathEscape(args[0])+"/fail", body, nil); err != nil {
+			body := map[string]string{field: args[1]}
+			if err := e.adminDo(cmd.Context(), http.MethodPost, "/axpace/api/work/"+url.PathEscape(args[0])+"/"+action, body, nil); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "실패 보고했습니다: task %s\n", args[0])
+			fmt.Fprintf(cmd.OutOrStdout(), doneFmt, args[0])
 			return nil
 		},
 	}

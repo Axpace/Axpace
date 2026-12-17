@@ -308,69 +308,56 @@ func (h *Hub) newBridgeMCPServer(spaceName string) *mcp.Server {
 		return nil, item, nil
 	})
 
-	mcp.AddTool(srv, &mcp.Tool{
-		Name:        "complete_work",
-		Description: "Finish a task in this bridge space's mailbox with text and optional base64-encoded attachments.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in bridgeCompleteWorkIn) (*mcp.CallToolResult, bridgeWorkStatusOut, error) {
+	// act runs a mailbox action on a task of this bridge space and waits for the new state.
+	act := func(ctx context.Context, taskID string, state a2a.TaskState, stateName string, apply func(*executor.Mailbox, a2a.TaskID) error) (*mcp.CallToolResult, bridgeWorkStatusOut, error) {
 		mb, err := getMailbox()
 		if err != nil {
 			return nil, bridgeWorkStatusOut{}, err
 		}
-		tid := a2a.TaskID(in.TaskID)
+		tid := a2a.TaskID(taskID)
 		if !mb.Has(tid) {
 			return nil, bridgeWorkStatusOut{}, executor.ErrWorkNotFound
 		}
-		var atts []executor.InlineAttachment
-		for _, a := range in.Attachments {
-			raw, err := base64.StdEncoding.DecodeString(a.DataBase64)
-			if err != nil {
-				return nil, bridgeWorkStatusOut{}, fmt.Errorf("첨부 %q base64 디코딩 실패: %w", a.Name, err)
-			}
-			atts = append(atts, executor.InlineAttachment{Name: a.Name, MediaType: a.MediaType, Data: raw})
-		}
-		if err := mb.CompleteInline(ctx, tid, in.Text, atts); err != nil {
+		if err := apply(mb, tid); err != nil {
 			return nil, bridgeWorkStatusOut{}, err
 		}
-		h.waitTaskState(ctx, tid, a2a.TaskStateCompleted)
-		return nil, bridgeWorkStatusOut{TaskID: in.TaskID, State: "completed"}, nil
+		h.waitTaskState(ctx, tid, state)
+		return nil, bridgeWorkStatusOut{TaskID: taskID, State: stateName}, nil
+	}
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "complete_work",
+		Description: "Finish a task in this bridge space's mailbox with text and optional base64-encoded attachments.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in bridgeCompleteWorkIn) (*mcp.CallToolResult, bridgeWorkStatusOut, error) {
+		return act(ctx, in.TaskID, a2a.TaskStateCompleted, "completed", func(mb *executor.Mailbox, tid a2a.TaskID) error {
+			var atts []executor.InlineAttachment
+			for _, a := range in.Attachments {
+				raw, err := base64.StdEncoding.DecodeString(a.DataBase64)
+				if err != nil {
+					return fmt.Errorf("첨부 %q base64 디코딩 실패: %w", a.Name, err)
+				}
+				atts = append(atts, executor.InlineAttachment{Name: a.Name, MediaType: a.MediaType, Data: raw})
+			}
+			return mb.CompleteInline(ctx, tid, in.Text, atts)
+		})
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "ask_question",
 		Description: "Ask the requester a clarifying question (transitions task to input-required).",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in bridgeAskQuestionIn) (*mcp.CallToolResult, bridgeWorkStatusOut, error) {
-		mb, err := getMailbox()
-		if err != nil {
-			return nil, bridgeWorkStatusOut{}, err
-		}
-		tid := a2a.TaskID(in.TaskID)
-		if !mb.Has(tid) {
-			return nil, bridgeWorkStatusOut{}, executor.ErrWorkNotFound
-		}
-		if err := mb.Ask(ctx, tid, in.Question); err != nil {
-			return nil, bridgeWorkStatusOut{}, err
-		}
-		h.waitTaskState(ctx, tid, a2a.TaskStateInputRequired)
-		return nil, bridgeWorkStatusOut{TaskID: in.TaskID, State: "input-required"}, nil
+		return act(ctx, in.TaskID, a2a.TaskStateInputRequired, "input-required", func(mb *executor.Mailbox, tid a2a.TaskID) error {
+			return mb.Ask(ctx, tid, in.Question)
+		})
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "fail_work",
 		Description: "Report that a task in this bridge space's mailbox failed.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in bridgeFailWorkIn) (*mcp.CallToolResult, bridgeWorkStatusOut, error) {
-		mb, err := getMailbox()
-		if err != nil {
-			return nil, bridgeWorkStatusOut{}, err
-		}
-		tid := a2a.TaskID(in.TaskID)
-		if !mb.Has(tid) {
-			return nil, bridgeWorkStatusOut{}, executor.ErrWorkNotFound
-		}
-		if err := mb.Fail(ctx, tid, in.Reason); err != nil {
-			return nil, bridgeWorkStatusOut{}, err
-		}
-		h.waitTaskState(ctx, tid, a2a.TaskStateFailed)
-		return nil, bridgeWorkStatusOut{TaskID: in.TaskID, State: "failed"}, nil
+		return act(ctx, in.TaskID, a2a.TaskStateFailed, "failed", func(mb *executor.Mailbox, tid a2a.TaskID) error {
+			return mb.Fail(ctx, tid, in.Reason)
+		})
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{

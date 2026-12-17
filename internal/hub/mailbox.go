@@ -148,9 +148,11 @@ type WorkDoneRequest struct {
 	Files []string `json:"files,omitempty"`
 }
 
-func (h *Hub) handleWorkDone(w http.ResponseWriter, r *http.Request) {
+// workAction decodes the request body into req, applies the mailbox action, waits for the new
+// task state to be persisted and replies with it.
+func workAction[T any](h *Hub, w http.ResponseWriter, r *http.Request, state a2a.TaskState, stateName string, apply func(context.Context, *executor.Mailbox, a2a.TaskID, T) error) {
 	taskID := a2a.TaskID(r.PathValue("task"))
-	var req WorkDoneRequest
+	var req T
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -160,7 +162,7 @@ func (h *Hub) handleWorkDone(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
-	if err := mb.Complete(r.Context(), taskID, req.Text, req.Files); err != nil {
+	if err := apply(r.Context(), mb, taskID, req); err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, executor.ErrWorkNotFound) {
 			status = http.StatusNotFound
@@ -168,60 +170,30 @@ func (h *Hub) handleWorkDone(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, status, err)
 		return
 	}
-	h.waitTaskState(r.Context(), taskID, a2a.TaskStateCompleted)
-	writeJSON(w, http.StatusOK, map[string]string{"task": string(taskID), "state": "completed"})
+	h.waitTaskState(r.Context(), taskID, state)
+	writeJSON(w, http.StatusOK, map[string]string{"task": string(taskID), "state": stateName})
+}
+
+func (h *Hub) handleWorkDone(w http.ResponseWriter, r *http.Request) {
+	workAction(h, w, r, a2a.TaskStateCompleted, "completed", func(ctx context.Context, mb *executor.Mailbox, id a2a.TaskID, req WorkDoneRequest) error {
+		return mb.Complete(ctx, id, req.Text, req.Files)
+	})
 }
 
 func (h *Hub) handleWorkAsk(w http.ResponseWriter, r *http.Request) {
-	taskID := a2a.TaskID(r.PathValue("task"))
-	var req struct {
+	workAction(h, w, r, a2a.TaskStateInputRequired, "input-required", func(ctx context.Context, mb *executor.Mailbox, id a2a.TaskID, req struct {
 		Question string `json:"question"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	mb, err := h.mailboxForTask(taskID)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	if err := mb.Ask(r.Context(), taskID, req.Question); err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, executor.ErrWorkNotFound) {
-			status = http.StatusNotFound
-		}
-		writeErr(w, status, err)
-		return
-	}
-	h.waitTaskState(r.Context(), taskID, a2a.TaskStateInputRequired)
-	writeJSON(w, http.StatusOK, map[string]string{"task": string(taskID), "state": "input-required"})
+	}) error {
+		return mb.Ask(ctx, id, req.Question)
+	})
 }
 
 func (h *Hub) handleWorkFail(w http.ResponseWriter, r *http.Request) {
-	taskID := a2a.TaskID(r.PathValue("task"))
-	var req struct {
+	workAction(h, w, r, a2a.TaskStateFailed, "failed", func(ctx context.Context, mb *executor.Mailbox, id a2a.TaskID, req struct {
 		Error string `json:"error"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	mb, err := h.mailboxForTask(taskID)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, err)
-		return
-	}
-	if err := mb.Fail(r.Context(), taskID, req.Error); err != nil {
-		status := http.StatusBadRequest
-		if errors.Is(err, executor.ErrWorkNotFound) {
-			status = http.StatusNotFound
-		}
-		writeErr(w, status, err)
-		return
-	}
-	h.waitTaskState(r.Context(), taskID, a2a.TaskStateFailed)
-	writeJSON(w, http.StatusOK, map[string]string{"task": string(taskID), "state": "failed"})
+	}) error {
+		return mb.Fail(ctx, id, req.Error)
+	})
 }
 
 // waitTaskState waits briefly for a2asrv's event consumer to persist the new state in SQLite,
