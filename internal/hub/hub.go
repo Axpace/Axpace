@@ -62,7 +62,10 @@ type Options struct {
 	AxpaceBin string
 	HubID     string
 	MaxHops   int
-	Spaces    []config.Space
+	// Spaces are the user's registered spaces.
+	Spaces []config.Space
+	// CustomRunners holds declarative YAML CLI runners loaded from <home>/runners/*.yaml.
+	CustomRunners map[string]config.CustomRunner
 	// DB stores tasks, CLI sessions, and catalog data. Required.
 	DB *store.DB
 	// OnShutdown is called when `axpace stop` asks the hub to stop. Nil disables the request.
@@ -134,6 +137,9 @@ type Hub struct {
 
 	relayMu     sync.RWMutex
 	relayStatus relay.Status
+
+	runnersMu     sync.RWMutex
+	customRunners map[string]config.CustomRunner
 
 	recMu          sync.Mutex
 	recoveredPeers []recoveredPeer
@@ -250,17 +256,19 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 		}
 	}
 	ts := h.opts.DB.Tasks(sc.Name)
+	customRunners := h.customRunnersSnapshot()
 	deps := executor.Deps{
-		Caller:    h,
-		Socket:    h.opts.Socket,
-		AxpaceBin: h.opts.AxpaceBin,
-		Sessions:  h.opts.DB.Sessions(sc.Name),
-		Turn:      h.turnTracker(sc.Name),
-		FilesDir:  h.opts.FilesDir,
-		Links:     h.opts.DB,
-		Push:      h.push,
-		PollMin:   h.opts.PollMin,
-		PollMax:   h.opts.PollMax,
+		Caller:        h,
+		Socket:        h.opts.Socket,
+		AxpaceBin:     h.opts.AxpaceBin,
+		Sessions:      h.opts.DB.Sessions(sc.Name),
+		Turn:          h.turnTracker(sc.Name),
+		CustomRunners: customRunners,
+		FilesDir:      h.opts.FilesDir,
+		Links:         h.opts.DB,
+		Push:          h.push,
+		PollMin:       h.opts.PollMin,
+		PollMax:       h.opts.PollMax,
 		Persist: func(ctx context.Context, taskID a2a.TaskID, state a2a.TaskState, text string, artifacts []*a2a.Artifact) error {
 			var meta map[string]any
 			if state == a2a.TaskStateCompleted && sc.Publish != nil && h.opts.Key != nil {
@@ -318,14 +326,15 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 		inner := exec
 		if mb == nil && sc.Runner != config.RunnerRemoteA2A {
 			pd := executor.Deps{
-				Caller:    nil,
-				Socket:    "",
-				AxpaceBin: "",
-				Sessions:  h.opts.DB.Sessions(sc.Name + "#public"),
-				WorkSpace: ws,
-				Isolation: sc.Publish.Isolation.Clone(),
-				FilesDir:  h.opts.FilesDir,
-				Logger:    h.log.With("space", sc.Name, "for", "public"),
+				Caller:        nil,
+				Socket:        "",
+				AxpaceBin:     "",
+				Sessions:      h.opts.DB.Sessions(sc.Name + "#public"),
+				WorkSpace:     ws,
+				Isolation:     sc.Publish.Isolation.Clone(),
+				CustomRunners: customRunners,
+				FilesDir:      h.opts.FilesDir,
+				Logger:        h.log.With("space", sc.Name, "for", "public"),
 			}
 			if inner, err = executor.New(sc, pd); err != nil {
 				shutdownExec(context.Background(), exec)
@@ -1056,10 +1065,43 @@ func (h *Hub) handleReload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	h.SetCustomRunners(c.CustomRunners)
 	ch := h.SetSpaces(c.Spaces)
 	h.SetDirectory(c.Directory)
 	h.SetLedger(c.Ledger)
 	writeJSON(w, http.StatusOK, ch)
+}
+
+// SetCustomRunners updates the hub's declarative custom CLI runner registry.
+func (h *Hub) SetCustomRunners(m map[string]config.CustomRunner) {
+	h.runnersMu.Lock()
+	defer h.runnersMu.Unlock()
+	if m == nil {
+		h.customRunners = nil
+		return
+	}
+	cp := make(map[string]config.CustomRunner, len(m))
+	for k, v := range m {
+		cp[k] = v
+	}
+	h.customRunners = cp
+}
+
+func (h *Hub) customRunnersSnapshot() map[string]config.CustomRunner {
+	h.runnersMu.RLock()
+	defer h.runnersMu.RUnlock()
+	src := h.customRunners
+	if src == nil {
+		src = h.opts.CustomRunners
+	}
+	if len(src) == 0 {
+		return nil
+	}
+	cp := make(map[string]config.CustomRunner, len(src))
+	for k, v := range src {
+		cp[k] = v
+	}
+	return cp
 }
 
 func (h *Hub) handleTasks(w http.ResponseWriter, r *http.Request) {

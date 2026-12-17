@@ -104,7 +104,7 @@ func startMockProtectedA2AServer(t *testing.T, wantAPIKey string) *httptest.Serv
 
 func TestRemoteA2ARunnerWithAPIKeyAuth(t *testing.T) {
 	remote := startMockProtectedA2AServer(t, "secret-key-99")
-	creds := auth.NewMemoryStore()
+	creds := auth.NewFileStore(filepath.Join(t.TempDir(), "credentials.json"))
 
 	sock := tempSock(t)
 	db := newDB(t)
@@ -186,7 +186,7 @@ func (b bearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestRemoteBridgeMCPConnectorE2E(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
-	creds := auth.NewMemoryStore()
+	creds := auth.NewFileStore(filepath.Join(t.TempDir(), "credentials.json"))
 	sock := tempSock(t)
 	db := newDB(t)
 

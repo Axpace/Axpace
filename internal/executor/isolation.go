@@ -80,11 +80,6 @@ func ResolveContainerRuntime(preferred string) (string, error) {
 	return "", errors.New("컨테이너 런타임(docker 또는 podman)을 PATH에서 찾을 수 없습니다")
 }
 
-// BuildContainerArgs constructs hardened `docker run` / `podman run` arguments for an external request.
-func BuildContainerArgs(containerName, hostWorkDir string, iso config.Isolation, envLookup func(string) (string, bool), innerBin string, innerArgs []string) []string {
-	return BuildContainerArgsForRuntime("docker", containerName, hostWorkDir, iso, envLookup, innerBin, innerArgs)
-}
-
 // BuildContainerArgsForRuntime builds hardened `run` arguments tailored to runtimeBin (docker or podman).
 // Whitelisted PassEnv variables are passed as `-e KEY` (without values) so secrets do not appear in
 // host process argument lists; their values must be supplied via ContainerHostEnv.
