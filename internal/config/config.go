@@ -18,6 +18,13 @@ import (
 const (
 	RunnerClaude       = "claude"
 	RunnerCodex        = "codex"
+	RunnerAgy          = "agy"
+	RunnerGemini       = "gemini"
+	RunnerOpenCode     = "opencode"
+	RunnerCursor       = "cursor"
+	RunnerGoose        = "goose"
+	RunnerAider        = "aider"
+	RunnerExec         = "exec"
 	RunnerMailbox      = "mailbox"
 	RunnerEcho         = "echo"
 	RunnerRemoteA2A    = "remote-a2a"
@@ -25,10 +32,30 @@ const (
 	RunnerHuman        = "human"
 )
 
-// SupportedRunners lists all runners the hub can execute.
+// BuiltinCLIRunners lists all built-in local CLI agent runners executed by the hub.
+var BuiltinCLIRunners = []string{
+	RunnerClaude,
+	RunnerCodex,
+	RunnerAgy,
+	RunnerGemini,
+	RunnerOpenCode,
+	RunnerCursor,
+	RunnerGoose,
+	RunnerAider,
+	RunnerExec,
+}
+
+// SupportedRunners lists all built-in runners the hub can execute.
 var SupportedRunners = []string{
 	RunnerClaude,
 	RunnerCodex,
+	RunnerAgy,
+	RunnerGemini,
+	RunnerOpenCode,
+	RunnerCursor,
+	RunnerGoose,
+	RunnerAider,
+	RunnerExec,
 	RunnerMailbox,
 	RunnerEcho,
 	RunnerRemoteA2A,
@@ -38,6 +65,16 @@ var SupportedRunners = []string{
 
 // PlannedRunners lists runners reserved for future phases (currently empty; all step 5 runners are supported).
 var PlannedRunners = map[string]string{}
+
+// IsBuiltinCLIRunner reports whether runner is a built-in native CLI runner.
+func IsBuiltinCLIRunner(runner string) bool {
+	for _, r := range BuiltinCLIRunners {
+		if r == runner {
+			return true
+		}
+	}
+	return false
+}
 
 // UsesMailbox reports whether a runner receives incoming tasks via a Mailbox queue.
 func UsesMailbox(runner string) bool {
@@ -61,6 +98,8 @@ const (
 	WorkDir = "work"
 	// FilesDir holds files received from peers or attached to incoming requests.
 	FilesDir = "files"
+	// RunnersDir holds user-defined YAML CLI runner definitions (<home>/runners/*.yaml).
+	RunnersDir = "runners"
 )
 
 // Space is one dedicated workspace registered on this hub.
@@ -71,10 +110,12 @@ type Space struct {
 	Description string `yaml:"description,omitempty"`
 	// Cwd is the working folder of this Space. Agent sessions run here (owner calls).
 	Cwd string `yaml:"cwd,omitempty"`
-	// Model optionally overrides the model passed to claude or codex.
+	// Model optionally overrides the model passed to the CLI runner.
 	Model string `yaml:"model,omitempty"`
-	// Bin optionally overrides the executable path for claude or codex (default: "claude" / "codex").
+	// Bin optionally overrides the executable path for a CLI runner.
 	Bin string `yaml:"bin,omitempty"`
+	// Args optionally passes extra CLI arguments to the runner (supports templates in exec/custom runners).
+	Args []string `yaml:"args,omitempty"`
 	// URL of a remote-a2a space (step 5).
 	URL string `yaml:"url,omitempty"`
 	// Publish makes the space available to other people through the public entrance. Nil: private.
@@ -363,6 +404,8 @@ type Config struct {
 	// Ledger is the central credit ledger used to settle dual-signed task receipts (step 6).
 	Ledger Ledger  `yaml:"ledger,omitempty"`
 	Spaces []Space `yaml:"spaces"`
+	// CustomRunners holds declarative CLI runners loaded from <home>/runners/*.yaml.
+	CustomRunners map[string]CustomRunner `yaml:"-"`
 }
 
 // Ledger configures a central credit ledger server.
@@ -473,6 +516,11 @@ func Load(home string) (*Config, error) {
 	if c.MaxHops <= 0 {
 		c.MaxHops = DefaultMaxHops
 	}
+	custom, err := LoadCustomRunners(home)
+	if err != nil {
+		return nil, err
+	}
+	c.CustomRunners = custom
 	return &c, nil
 }
 
@@ -528,6 +576,31 @@ func ValidateName(name string) error {
 		return fmt.Errorf("스페이스 이름 %q는 예약되어 있습니다", name)
 	}
 	return nil
+}
+
+// IsCLIRunner reports whether runner is a built-in CLI runner or a configured custom YAML runner.
+func (c *Config) IsCLIRunner(runner string) bool {
+	if IsBuiltinCLIRunner(runner) {
+		return true
+	}
+	if c != nil && c.CustomRunners != nil {
+		_, ok := c.CustomRunners[runner]
+		return ok
+	}
+	return false
+}
+
+// ValidateRunner checks that runner is known (built-in or configured custom runner).
+func (c *Config) ValidateRunner(runner string) error {
+	if ValidateRunner(runner) == nil {
+		return nil
+	}
+	if c != nil && c.CustomRunners != nil {
+		if _, ok := c.CustomRunners[runner]; ok {
+			return nil
+		}
+	}
+	return ValidateRunner(runner)
 }
 
 // ValidateRunner checks that runner is known and implemented.

@@ -20,7 +20,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1008,11 +1007,6 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 // AsPeer turns a search result into a catalog entry candidate (not saved).
 func (r Result) AsPeer() store.Peer {
 	return store.Peer{URL: r.HubURL, HubID: r.HubID, HubName: r.HubName}
-}
-
-// SortByName orders results for stable output (tests).
-func SortByName(rs []Result) {
-	sort.Slice(rs, func(i, j int) bool { return rs[i].HubURL+rs[i].Agent < rs[j].HubURL+rs[j].Agent })
 }
 
 func relayHubIDFromPath(u *url.URL) (string, bool) {
