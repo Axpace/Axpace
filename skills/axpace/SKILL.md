@@ -8,7 +8,7 @@ description: Delegate work to other Spaces (dedicated working folders with Claud
 Axpace connects **Spaces** (dedicated working folders for specific purposes, like `review`, `tester`, or `artist`).
 When a request arrives at a Space, Axpace launches an **Agent** session inside that Space's folder:
 
-- `claude` / `codex` runners: Axpace runs native `claude -p` / `codex exec` automatically in the Space folder and persists session IDs so follow-up turns (`--context <id>`) resume the same Agent session cleanly.
+- `claude` / `codex` / `agy` / `gemini` / `opencode` / `cursor` / `goose` / `aider` / `exec` / custom YAML runners: Axpace runs local agent CLIs directly in the Space folder and persists session IDs (when supported) so follow-up turns (`--context <id>`) resume cleanly. Run `axpace runner list` to inspect available runners.
 - `mailbox` runner: an interactive session already running inside the Space pulls tasks with `axpace work watch --claim` and returns results with `axpace work done`.
 - `remote-a2a` runner: connects to the user's personal remote A2A agent (authenticated via `axpace space login <space>`, stored in OS keychain, with A2A push webhooks when public URL is set).
 - `remote-bridge` runner: exposes a Bearer-protected Streamable HTTP MCP endpoint (`/bridge/<space>/mcp`) so a non-A2A remote agent can connect and process mailbox tasks.
@@ -18,7 +18,7 @@ The hub starts by itself when a command needs it.
 
 ## Sending work to other Spaces
 
-1. **Pick the Space.** `axpace space list` shows each Space's name, runner (`claude`, `codex`, `mailbox`, `remote-a2a`, `remote-bridge`, `human`, `echo`), folder/URL, and description.
+1. **Pick the Space.** `axpace space list` shows each Space's name, runner (`claude`, `codex`, `agy`, `gemini`, `opencode`, `cursor`, `goose`, `aider`, `exec`, custom YAML, `mailbox`, `remote-a2a`, `remote-bridge`, `human`, `echo`), folder/URL, and description.
    If the user didn't name one and more than one fits, ask which.
 2. **Write a complete request.** The Agent running in the target Space doesn't see this conversation. Include the goal, files or folder context, constraints, and what to return.
 3. **Send it without blocking (or wait for quick tasks).**
@@ -70,6 +70,7 @@ If the user publishes their own Space (`axpace space publish`), requests from ot
 
 ```
 axpace space list                 # registered Spaces (runner, folder/URL, status)
+axpace runner list                # built-in & custom YAML runners and local PATH status
 axpace space login <space>        # authenticate a remote-a2a space (OAuth/API key -> OS keychain)
 axpace space bridge <space>       # show/rotate MCP connector URL & token for a remote-bridge space
 axpace inbox                      # everything waiting for the user: approvals, confirmations, questions, human/mailbox work

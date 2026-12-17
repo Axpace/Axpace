@@ -201,7 +201,7 @@ func newServeCmd() *cobra.Command {
 				Directory: dirCfg,
 				Ledger:    e.cfg.Ledger,
 				Socket:    e.socket, AxpaceBin: exe, HubID: hubID,
-				MaxHops: e.cfg.MaxHops, Spaces: e.cfg.Spaces,
+				MaxHops: e.cfg.MaxHops, Spaces: e.cfg.Spaces, CustomRunners: e.cfg.CustomRunners,
 				DB: db, Logger: logger,
 				Key: priv, Public: e.cfg.Public,
 				Credentials: auth.DefaultStore(e.home),
