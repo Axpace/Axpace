@@ -6,7 +6,7 @@ services:
     image: axpace:latest
     restart: unless-stopped
     environment:
-      AXPACE_DIRECTORY_URL: "${AXPACE_DIRECTORY_URL:-https://directory.axpace.dev}"
+      AXPACE_DIRECTORY_URL: "${AXPACE_DIRECTORY_URL:-https://directory.axpace.app}"
       AXPACE_DIRECTORY_LISTEN: "0.0.0.0:7790"
       AXPACE_DIRECTORY_DB: "/data/directory.db"
       AXPACE_DIRECTORY_SEARCH_RPM: "120"

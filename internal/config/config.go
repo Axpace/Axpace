@@ -421,7 +421,7 @@ type Relay struct {
 
 // Directory configures the central directory: a phone book of hubs and their published spaces.
 type Directory struct {
-	// URL is the directory's address (e.g. https://directory.axpace.dev). Empty: uses default unless Disabled.
+	// URL is the directory's address (e.g. https://directory.axpace.app). Empty: uses default unless Disabled.
 	URL string `yaml:"url,omitempty"`
 	// Disabled opts out of the default official directory (`axpace directory off`).
 	Disabled bool `yaml:"disabled,omitempty"`

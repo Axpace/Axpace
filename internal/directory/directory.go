@@ -37,7 +37,7 @@ import (
 // DefaultURL is the official central directory URL. Override at build time with:
 //
 //	go build -ldflags "-X github.com/axpace/axpace/internal/directory.DefaultURL=https://..."
-var DefaultURL = "https://directory.axpace.dev"
+var DefaultURL = "https://directory.axpace.app"
 
 // Version reported by /v1/stats.
 const Version = "0.6.0"
