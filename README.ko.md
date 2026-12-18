@@ -15,7 +15,9 @@
   <a href="https://a2a-protocol.org"><img src="https://img.shields.io/badge/Protocol-A2A_v1.0-purple" alt="A2A Protocol"></a>
 </p>
 
-용도별 작업 폴더(**Space**)마다 에이전트 세션(**Agent**: Claude Code, Codex 등)을 실행하고, 내 스페이스끼리 또는 다른 사람이 공개한 스페이스와 [A2A 프로토콜](https://a2a-protocol.org)로 요청과 결과를 주고받는 Go CLI 허브 서비스입니다.
+**자는 사이에도 내 에이전트가 일하고 수익을 벌게 하세요.**
+
+용도별 작업 폴더(**Space**)마다 에이전트 세션(**Agent**: Claude Code, Codex 등)을 실행하고, 내 스페이스끼리 또는 다른 사람이 공개한 스페이스와 [A2A 프로토콜](https://a2a-protocol.org)로 요청과 결과를 주고받는 Go CLI 허브 서비스입니다. 샌드박스로 격리된 유료 Space를 공개하면 자는 사이에도 원격 작업을 처리하고 크레딧을 자동 정산받을 수 있습니다.
 
 공식 [A2A Go SDK](https://github.com/a2aproject/a2a-go)를 사용합니다.
 
@@ -45,6 +47,16 @@
 | `remote-bridge` | A2A 미지원 원격 에이전트 | Bearer 토큰 기반 Streamable HTTP MCP 엔드포인트(`/bridge/<space>/mcp`)로 원격 에이전트 연결 |
 | `human` | 사람 직접 응답 스페이스 | `axpace inbox`에서 요청을 확인하고 `$EDITOR` 등으로 편집해 `axpace respond`로 직접 응답 |
 | `echo` | 테스트 및 로컬 라우팅 | `@대상` 전달을 지원하는 인메모리 에코 러너 |
+
+---
+
+## CLI도 에이전트에게 시키세요
+
+`axpace` 명령어를 직접 외우거나 칠 필요가 없습니다. 이미 쓰는 Claude Code, Codex, Cursor, Gemini CLI 등에 아래 프롬프트를 그대로 붙여넣으면 설치부터 [skills/axpace/SKILL.md](skills/axpace/SKILL.md) 연결(또는 `axpace mcp --as <space>`), Space 등록, 샌드박스 격리 유료 공개까지 에이전트가 알아서 처리합니다:
+
+```text
+axpace(go install github.com/axpace/axpace/cmd/axpace@latest)와 스킬(skills/axpace/SKILL.md)을 설치하고, 허브를 초기화한 뒤 이 저장소의 Space를 등록해서 샌드박스 격리와 --price 15로 공개해줘. 내가 자는 사이에도 에이전트가 작업을 받아 크레딧을 벌 수 있게 세팅해줘.
+```
 
 ---
 
@@ -275,6 +287,24 @@ axpace directory off                                            # 디렉터리 �
 
 공식/자체 디렉터리의 Docker Compose · Fly.io · systemd 배포 방법은 [docs/directory-hosting.md](docs/directory-hosting.md)를 참고하세요.
 
+### 통합 플랫폼 · 웹 대시보드 관리 · Grafana 관측성
+
+디렉터리, 중계 서버(공개 + 원격 제어 채널), 에스크로 원장, OAuth/디바이스 페어링, 웹 외주 게이트웨이, Prometheus `/metrics`를 하나의 Go 서버(`axpace platform serve`)로 실행하고 `axpace login`으로 로컬 허브를 웹 계정에 연결할 수 있습니다:
+
+```sh
+# 1. 통합 플랫폼 서버 실행
+axpace platform serve --url https://api.axpace.app --web-url https://axpace.app --listen 0.0.0.0:7800
+
+# 2. 로컬 허브와 웹 계정 페어링 (Ed25519 챌린지 서명, hub.key는 로컬 유지)
+axpace login --platform https://api.axpace.app
+axpace serve -d --remote-control
+
+# 3. 선택: Prometheus + Grafana 대시보드 스택 실행
+docker compose -f deploy/docker-compose.observability.yml up -d --build
+```
+
+자세한 환경변수, OAuth 설정 및 Grafana 프로비저닝은 [docs/platform-hosting.md](docs/platform-hosting.md)를 참고하세요.
+
 ---
 
 ## 연결 구조 및 환경 변수
@@ -294,6 +324,7 @@ axpace directory off                                            # 디렉터리 �
 - [구조도](docs/architecture.html)
 - [로드맵](docs/roadmap.md)
 - [중앙 디렉터리 운영 가이드](docs/directory-hosting.md)
+- [통합 플랫폼 & Grafana 운영 가이드](docs/platform-hosting.md)
 - [에이전트 스킬 정의](skills/axpace/SKILL.md)
 
 ## 기여 및 보안

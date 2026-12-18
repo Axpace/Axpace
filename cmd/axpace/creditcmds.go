@@ -249,7 +249,7 @@ func newCreditsGrantCmd() *cobra.Command {
 }
 
 func newCreditsServeCmd() *cobra.Command {
-	var listen, selfURL, dbPath, adminToken string
+	var listen, selfURL, dbPath, adminToken, metricsToken string
 	var initialGrant int64
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -270,6 +270,9 @@ func newCreditsServeCmd() *cobra.Command {
 			if adminToken == "" {
 				adminToken = strings.TrimSpace(os.Getenv("AXPACE_LEDGER_ADMIN_TOKEN"))
 			}
+			if metricsToken == "" {
+				metricsToken = strings.TrimSpace(os.Getenv("AXPACE_METRICS_TOKEN"))
+			}
 			if dbPath == "" {
 				home, err := config.Home()
 				if err != nil {
@@ -287,6 +290,7 @@ func newCreditsServeCmd() *cobra.Command {
 			defer ls.Close()
 			ls.InitialGrant = initialGrant
 			ls.AdminToken = adminToken
+			ls.MetricsToken = metricsToken
 			ls.Log = slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
 			ln, err := net.Listen("tcp", listen)
 			if err != nil {
@@ -318,5 +322,6 @@ func newCreditsServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dbPath, "db", "", "저장 파일 (기본 ~/.axpace/ledger.db)")
 	cmd.Flags().Int64Var(&initialGrant, "initial-grant", 0, "신규 허브 최초 접속 시 초기 지급 크레딧 (기본 0, 개발/테스트용)")
 	cmd.Flags().StringVar(&adminToken, "admin-token", "", "POST /v1/grant 허용용 관리자 토큰 (또는 AXPACE_LEDGER_ADMIN_TOKEN)")
+	cmd.Flags().StringVar(&metricsToken, "metrics-token", "", "/metrics Prometheus 인증 토큰 (또는 AXPACE_METRICS_TOKEN)")
 	return cmd
 }

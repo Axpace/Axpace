@@ -1,0 +1,211 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/axpace/axpace/internal/config"
+	"github.com/axpace/axpace/internal/platform"
+)
+
+const defaultPlatformURL = "https://api.axpace.app"
+
+func newPlatformCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "platform",
+		Short: "Axpace 통합 플랫폼 서버 (Directory + Relay + Ledger + 웹 로그인/외주 게이트웨이)",
+	}
+	cmd.AddCommand(newPlatformServeCmd())
+	return cmd
+}
+
+func newPlatformServeCmd() *cobra.Command {
+	var (
+		listen       string
+		selfURL      string
+		webURL       string
+		dataDir      string
+		corsOrigins  string
+		adminToken   string
+		metricsToken string
+		initialGrant int64
+		allowHTTP    bool
+		allowDevAuth bool
+		trustProxy   bool
+		clientIPHdr  string
+	)
+	cmd := &cobra.Command{
+		Use:   "serve",
+		Short: "통합 플랫폼 서버 실행 (Directory + Relay + Ledger + Auth + Web Orders + /metrics)",
+		Example: `  axpace platform serve --url https://api.axpace.app --web-url https://axpace.app --listen 0.0.0.0:7800
+  axpace platform serve --url http://127.0.0.1:7800 --web-url http://127.0.0.1:5173 --allow-http --allow-dev-auth --initial-grant 100`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if selfURL == "" {
+				selfURL = strings.TrimSpace(os.Getenv("AXPACE_PLATFORM_URL"))
+			}
+			if selfURL == "" {
+				return errors.New("--url(또는 AXPACE_PLATFORM_URL)이 필요합니다")
+			}
+			if err := checkPublicURL(selfURL); err != nil {
+				return err
+			}
+			if webURL == "" {
+				webURL = strings.TrimSpace(os.Getenv("AXPACE_WEB_URL"))
+			}
+			if webURL == "" {
+				webURL = "https://axpace.app"
+			}
+			if !cmd.Flags().Changed("listen") {
+				if v := strings.TrimSpace(os.Getenv("AXPACE_PLATFORM_LISTEN")); v != "" {
+					listen = v
+				} else if port := strings.TrimSpace(os.Getenv("PORT")); port != "" {
+					listen = "0.0.0.0:" + port
+				}
+			}
+			if dataDir == "" {
+				dataDir = strings.TrimSpace(os.Getenv("AXPACE_PLATFORM_DATA"))
+			}
+			if dataDir == "" {
+				home, err := config.Home()
+				if err != nil {
+					return err
+				}
+				dataDir = filepath.Join(home, "platform")
+			}
+			if !cmd.Flags().Changed("initial-grant") {
+				if v := strings.TrimSpace(os.Getenv("AXPACE_LEDGER_INITIAL_GRANT")); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
+						initialGrant = n
+					}
+				}
+			}
+			if adminToken == "" {
+				adminToken = strings.TrimSpace(os.Getenv("AXPACE_LEDGER_ADMIN_TOKEN"))
+			}
+			if metricsToken == "" {
+				metricsToken = strings.TrimSpace(os.Getenv("AXPACE_METRICS_TOKEN"))
+			}
+			if !cmd.Flags().Changed("allow-http") {
+				allowHTTP = envTruthy("AXPACE_ALLOW_HTTP")
+			}
+			if !cmd.Flags().Changed("allow-dev-auth") {
+				allowDevAuth = envTruthy("AXPACE_ALLOW_DEV_AUTH")
+			}
+			if !cmd.Flags().Changed("trust-proxy") {
+				trustProxy = envTruthy("AXPACE_DIRECTORY_TRUST_PROXY")
+			}
+			if !cmd.Flags().Changed("client-ip-header") {
+				clientIPHdr = strings.TrimSpace(os.Getenv("AXPACE_DIRECTORY_CLIENT_IP_HEADER"))
+			}
+			if corsOrigins == "" {
+				corsOrigins = strings.TrimSpace(os.Getenv("AXPACE_CORS_ORIGINS"))
+			}
+			var allowedOrigins []string
+			for _, part := range strings.Split(corsOrigins, ",") {
+				if o := strings.TrimSpace(part); o != "" {
+					allowedOrigins = append(allowedOrigins, o)
+				}
+			}
+
+			ps, err := platform.Open(platform.Config{
+				URL:                selfURL,
+				WebURL:             webURL,
+				DataDir:            dataDir,
+				AllowedOrigins:     allowedOrigins,
+				InitialGrant:       initialGrant,
+				AdminToken:         adminToken,
+				MetricsToken:       metricsToken,
+				AllowHTTP:          allowHTTP,
+				AllowDevAuth:       allowDevAuth,
+				TrustProxy:         trustProxy,
+				ClientIPHeader:     clientIPHdr,
+				GitHubClientID:     strings.TrimSpace(os.Getenv("AXPACE_GITHUB_CLIENT_ID")),
+				GitHubClientSecret: strings.TrimSpace(os.Getenv("AXPACE_GITHUB_CLIENT_SECRET")),
+				GoogleClientID:     strings.TrimSpace(os.Getenv("AXPACE_GOOGLE_CLIENT_ID")),
+				GoogleClientSecret: strings.TrimSpace(os.Getenv("AXPACE_GOOGLE_CLIENT_SECRET")),
+				Log:                slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo})),
+			})
+			if err != nil {
+				return err
+			}
+			defer ps.Close()
+
+			ln, err := net.Listen("tcp", listen)
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			srv := &http.Server{
+				Handler:           ps.Handler(),
+				ReadHeaderTimeout: 10 * time.Second,
+				IdleTimeout:       120 * time.Second,
+				BaseContext:       func(net.Listener) context.Context { return ctx },
+			}
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ps.Directory.PruneLoop(ctx)
+			}()
+			shutdownDone := make(chan struct{})
+			go func() {
+				defer close(shutdownDone)
+				<-ctx.Done()
+				sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = srv.Shutdown(sctx)
+			}()
+
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Axpace 통합 플랫폼 서버 실행 중: %s → %s\n", strings.TrimRight(selfURL, "/"), ln.Addr())
+			fmt.Fprintf(out, "웹 프론트엔드: %s   데이터: %s   초기 크레딧: %d\n", strings.TrimRight(webURL, "/"), dataDir, initialGrant)
+			fmt.Fprintf(out, "허브 연결: axpace login --platform %s\n", strings.TrimRight(selfURL, "/"))
+
+			serveErr := srv.Serve(ln)
+			stop()
+			<-shutdownDone
+			wg.Wait()
+			if !errors.Is(serveErr, http.ErrServerClosed) {
+				return serveErr
+			}
+			return nil
+		},
+	}
+
+	f := cmd.Flags()
+	f.StringVar(&listen, "listen", "127.0.0.1:7800", "듣는 주소")
+	f.StringVar(&selfURL, "url", "", "플랫폼 서버 공개 주소 (필수, 또는 AXPACE_PLATFORM_URL)")
+	f.StringVar(&webURL, "web-url", "", "연결된 Axpace-web 프론트엔드 주소 (기본 https://axpace.app)")
+	f.StringVar(&dataDir, "data-dir", "", "SQLite 데이터 저장 폴더 (기본 ~/.axpace/platform)")
+	f.StringVar(&corsOrigins, "cors-origins", "", "추가 CORS 허용 Origin (쉼표 구분)")
+	f.Int64Var(&initialGrant, "initial-grant", 100, "신규 허브/계정 초기 지급 크레딧")
+	f.StringVar(&adminToken, "admin-token", "", "원장 관리자 토큰 (또는 AXPACE_LEDGER_ADMIN_TOKEN)")
+	f.StringVar(&metricsToken, "metrics-token", "", "/metrics Prometheus 인증 토큰 (또는 AXPACE_METRICS_TOKEN)")
+	f.BoolVar(&allowHTTP, "allow-http", false, "http:// 및 로컬 테스트 허용 (운영 금지)")
+	f.BoolVar(&allowDevAuth, "allow-dev-auth", false, "개발용 간편 로그인 및 테스트 크레딧 충전 허용")
+	f.BoolVar(&trustProxy, "trust-proxy", false, "리버스 프록시 X-Forwarded-For 신뢰")
+	f.StringVar(&clientIPHdr, "client-ip-header", "", "프록시 클라이언트 IP 헤더 이름")
+	return cmd
+}
+
+func envTruthy(name string) bool {
+	v := strings.TrimSpace(os.Getenv(name))
+	return strings.EqualFold(v, "true") || v == "1"
+}

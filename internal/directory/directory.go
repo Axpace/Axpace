@@ -31,6 +31,7 @@ import (
 
 	"github.com/axpace/axpace/internal/catalog"
 	"github.com/axpace/axpace/internal/identity"
+	"github.com/axpace/axpace/internal/metrics"
 	"github.com/axpace/axpace/internal/store"
 )
 
@@ -114,9 +115,14 @@ type Server struct {
 	// SearchRatePerMin and RegisterRatePerMin cap requests per client IP per minute (0 = default, <0 = unlimited).
 	SearchRatePerMin   int
 	RegisterRatePerMin int
+	MetricsToken       string
+	Metrics            *metrics.Registry
 	StartedAt          time.Time
 	Now                func() time.Time
 	Log                *slog.Logger
+
+	mRequests    *metrics.CounterVec
+	mRateLimited *metrics.CounterVec
 
 	seenMu sync.Mutex
 	seen   map[string]time.Time // token IDs, against replay
@@ -164,7 +170,7 @@ func Open(path, selfURL string) (*Server, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Server{
+	s := &Server{
 		URL:        strings.TrimRight(selfURL, "/"),
 		db:         db,
 		HTTPClient: &http.Client{Timeout: 15 * time.Second},
@@ -173,7 +179,53 @@ func Open(path, selfURL string) (*Server, error) {
 		Log:        slog.Default(),
 		seen:       map[string]time.Time{},
 		limiters:   map[string]*ipLimiter{},
-	}, nil
+		Metrics:    metrics.NewRegistry(),
+	}
+	s.initMetrics()
+	return s, nil
+}
+
+func (s *Server) initMetrics() {
+	if s.Metrics == nil {
+		s.Metrics = metrics.NewRegistry()
+	}
+	s.mRequests = s.Metrics.NewCounterVec("axpace_directory_requests_total", "Total HTTP requests served by the directory.", "endpoint", "status")
+	s.mRateLimited = s.Metrics.NewCounterVec("axpace_directory_rate_limited_total", "Total requests rejected by directory rate limiters.", "bucket")
+	s.Metrics.NewFuncGauge("axpace_directory_hubs_active", "Number of active registered hubs.", func() float64 {
+		st, err := s.Stats(context.Background())
+		if err != nil {
+			return 0
+		}
+		return float64(st.Hubs)
+	})
+	s.Metrics.NewFuncGauge("axpace_directory_agents_active", "Number of active registered agents.", func() float64 {
+		st, err := s.Stats(context.Background())
+		if err != nil {
+			return 0
+		}
+		return float64(st.Agents)
+	})
+	metrics.RegisterRuntime(s.Metrics, "directory", s.StartedAt)
+}
+
+func (s *Server) observeRequest(endpoint string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next(rec, r)
+		if s.mRequests != nil {
+			s.mRequests.With(endpoint, strconv.Itoa(rec.status)).Inc()
+		}
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
 }
 
 // Close closes the database.
@@ -182,14 +234,17 @@ func (s *Server) Close() error { return s.db.Close() }
 // Handler is the directory's HTTP API.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+HealthPath, s.handleHealth)
-	mux.HandleFunc("GET "+StatsPath, s.withRateLimit("search", s.searchRPM(), s.handleStats))
-	mux.HandleFunc("POST "+RegisterPath, s.withRateLimit("register", s.registerRPM(), s.handleRegister))
-	mux.HandleFunc("DELETE "+RegisterPath+"/{hub}", s.withRateLimit("register", s.registerRPM(), s.handleUnregister))
-	mux.HandleFunc("GET "+SearchPath, s.withRateLimit("search", s.searchRPM(), s.handleSearch))
-	mux.HandleFunc("GET "+RegisterPath+"/{hub}", s.withRateLimit("search", s.searchRPM(), s.handleGet))
-	mux.HandleFunc("POST "+RatingsPath, s.withRateLimit("register", s.registerRPM(), s.handleSubmitRating))
-	mux.HandleFunc("GET "+ReputationPath, s.withRateLimit("search", s.searchRPM(), s.handleReputation))
+	mux.HandleFunc("GET "+HealthPath, s.observeRequest("health", s.handleHealth))
+	mux.HandleFunc("GET "+StatsPath, s.observeRequest("stats", s.withRateLimit("search", s.searchRPM(), s.handleStats)))
+	mux.HandleFunc("POST "+RegisterPath, s.observeRequest("register", s.withRateLimit("register", s.registerRPM(), s.handleRegister)))
+	mux.HandleFunc("DELETE "+RegisterPath+"/{hub}", s.observeRequest("unregister", s.withRateLimit("register", s.registerRPM(), s.handleUnregister)))
+	mux.HandleFunc("GET "+SearchPath, s.observeRequest("search", s.withRateLimit("search", s.searchRPM(), s.handleSearch)))
+	mux.HandleFunc("GET "+RegisterPath+"/{hub}", s.observeRequest("get_hub", s.withRateLimit("search", s.searchRPM(), s.handleGet)))
+	mux.HandleFunc("POST "+RatingsPath, s.observeRequest("rate", s.withRateLimit("register", s.registerRPM(), s.handleSubmitRating)))
+	mux.HandleFunc("GET "+ReputationPath, s.observeRequest("reputation", s.withRateLimit("search", s.searchRPM(), s.handleReputation)))
+	if s.Metrics != nil {
+		mux.Handle("GET /metrics", metrics.ProtectHandler(s.Metrics.Handler(), s.MetricsToken))
+	}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"service": "axpace-directory",
@@ -252,7 +307,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.AllowHTTP {
-		if err := checkPublicHost(r.Context(), u.Hostname()); err != nil {
+		if err := CheckPublicHost(r.Context(), u.Hostname()); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
@@ -560,6 +615,9 @@ func (s *Server) withRateLimit(bucket string, rpm int, next http.HandlerFunc) ht
 		allowed := entry.lim.AllowN(now, 1)
 		s.limiterMu.Unlock()
 		if !allowed {
+			if s.mRateLimited != nil {
+				s.mRateLimited.With(bucket).Inc()
+			}
 			w.Header().Set("Retry-After", "60")
 			writeErr(w, http.StatusTooManyRequests, errors.New("요청이 너무 많습니다. 잠시 후 다시 시도하세요"))
 			return
@@ -682,7 +740,8 @@ func isPublicAddr(addr netip.Addr) bool {
 	return true
 }
 
-func checkPublicHost(ctx context.Context, host string) error {
+// CheckPublicHost validates that host does not resolve to loopback, private, link-local, or reserved IPs.
+func CheckPublicHost(ctx context.Context, host string) error {
 	low := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
 	if low == "" {
 		return errors.New("호스트 이름이 비어 있습니다")
@@ -713,11 +772,16 @@ func checkPublicHost(ctx context.Context, host string) error {
 }
 
 func (s *Server) safeHTTPClient() *http.Client {
-	base := s.HTTPClient
+	return SafeHTTPClient(s.HTTPClient, s.AllowHTTP)
+}
+
+// SafeHTTPClient returns a cloned HTTP client that blocks redirects and rejects non-public IPs
+// at dial time when allowHTTP is false.
+func SafeHTTPClient(base *http.Client, allowHTTP bool) *http.Client {
 	if base == nil {
 		base = &http.Client{Timeout: 15 * time.Second}
 	}
-	if s.AllowHTTP {
+	if allowHTTP {
 		return base
 	}
 	cp := *base
@@ -744,7 +808,7 @@ func (s *Server) safeHTTPClient() *http.Client {
 		if err != nil {
 			return nil, errors.New("잘못된 대상 주소입니다")
 		}
-		if err := checkPublicHost(ctx, host); err != nil {
+		if err := CheckPublicHost(ctx, host); err != nil {
 			return nil, err
 		}
 		var targetIP netip.Addr
