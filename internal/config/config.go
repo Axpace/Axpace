@@ -105,41 +105,41 @@ const (
 // Space is one dedicated workspace registered on this hub.
 // Each request sent to a Space runs an Agent session inside it (using Runner).
 type Space struct {
-	Name        string `yaml:"name"`
-	Runner      string `yaml:"runner"`
-	Description string `yaml:"description,omitempty"`
+	Name        string `yaml:"name" json:"name"`
+	Runner      string `yaml:"runner" json:"runner"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty"`
 	// Cwd is the working folder of this Space. Agent sessions run here (owner calls).
-	Cwd string `yaml:"cwd,omitempty"`
+	Cwd string `yaml:"cwd,omitempty" json:"cwd,omitempty"`
 	// Model optionally overrides the model passed to the CLI runner.
-	Model string `yaml:"model,omitempty"`
+	Model string `yaml:"model,omitempty" json:"model,omitempty"`
 	// Bin optionally overrides the executable path for a CLI runner.
-	Bin string `yaml:"bin,omitempty"`
+	Bin string `yaml:"bin,omitempty" json:"bin,omitempty"`
 	// Args optionally passes extra CLI arguments to the runner (supports templates in exec/custom runners).
-	Args []string `yaml:"args,omitempty"`
+	Args []string `yaml:"args,omitempty" json:"args,omitempty"`
 	// URL of a remote-a2a space (step 5).
-	URL string `yaml:"url,omitempty"`
+	URL string `yaml:"url,omitempty" json:"url,omitempty"`
 	// Publish makes the space available to other people through the public entrance. Nil: private.
-	Publish *Publish `yaml:"publish,omitempty"`
+	Publish *Publish `yaml:"publish,omitempty" json:"publish,omitempty"`
 }
 
 // Publish describes how a space is offered to other people (design §5.1, §6.3).
 type Publish struct {
 	// Skill is what agents in this space do, in one line; it goes on the public card.
-	Skill string `yaml:"skill,omitempty"`
+	Skill string `yaml:"skill,omitempty" json:"skill,omitempty"`
 	// Tags help other people find it (e.g. art, character).
-	Tags []string `yaml:"tags,omitempty"`
+	Tags []string `yaml:"tags,omitempty" json:"tags,omitempty"`
 	// Output lists the MIME types the space can return (e.g. image/png). Default text/plain.
-	Output []string `yaml:"output,omitempty"`
+	Output []string `yaml:"output,omitempty" json:"output,omitempty"`
 	// Input lists the MIME types it accepts. Default text/plain.
-	Input []string `yaml:"input,omitempty"`
+	Input []string `yaml:"input,omitempty" json:"input,omitempty"`
 	// Examples of requests, shown on the card.
-	Examples []string `yaml:"examples,omitempty"`
+	Examples []string `yaml:"examples,omitempty" json:"examples,omitempty"`
 	// Approval decides what happens to requests from other people.
-	Approval Approval `yaml:"approval"`
-	// Price is the credit price per request. Credits are not charged yet (always 0).
-	Price int `yaml:"price,omitempty"`
+	Approval Approval `yaml:"approval" json:"approval"`
+	// Price is the credit price per request.
+	Price int `yaml:"price,omitempty" json:"price,omitempty"`
 	// Isolation configures OS or container isolation for external requests to published CLI spaces.
-	Isolation *Isolation `yaml:"isolation,omitempty"`
+	Isolation *Isolation `yaml:"isolation,omitempty" json:"isolation,omitempty"`
 }
 
 // Isolation modes for external requests to published CLI spaces (claude/codex).
@@ -161,23 +161,23 @@ const (
 type Isolation struct {
 	// Mode is process (default, CLI/folder restriction), sandbox (macOS sandbox-exec / Linux bwrap),
 	// or container (Docker/Podman).
-	Mode string `yaml:"mode,omitempty"`
+	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 	// Runtime selects the container engine when Mode is container: "" (auto: docker then podman), docker, or podman.
-	Runtime string `yaml:"runtime,omitempty"`
+	Runtime string `yaml:"runtime,omitempty" json:"runtime,omitempty"`
 	// Image is the container image used when Mode is container.
-	Image string `yaml:"image,omitempty"`
+	Image string `yaml:"image,omitempty" json:"image,omitempty"`
 	// Network controls network access in sandbox and container modes: none (default) or bridge.
-	Network string `yaml:"network,omitempty"`
+	Network string `yaml:"network,omitempty" json:"network,omitempty"`
 	// Memory caps container memory (e.g. 2g). Default 2g.
-	Memory string `yaml:"memory,omitempty"`
+	Memory string `yaml:"memory,omitempty" json:"memory,omitempty"`
 	// CPUs caps container CPU quota (e.g. 2). Default 2.
-	CPUs string `yaml:"cpus,omitempty"`
+	CPUs string `yaml:"cpus,omitempty" json:"cpus,omitempty"`
 	// PIDsLimit caps processes inside the container. Default 256.
-	PIDsLimit int `yaml:"pidsLimit,omitempty"`
+	PIDsLimit int `yaml:"pidsLimit,omitempty" json:"pidsLimit,omitempty"`
 	// ReadOnly mounts the container root filesystem read-only (default true).
-	ReadOnly *bool `yaml:"readOnly,omitempty"`
+	ReadOnly *bool `yaml:"readOnly,omitempty" json:"readOnly,omitempty"`
 	// PassEnv lists host environment variable names explicitly forwarded into the container.
-	PassEnv []string `yaml:"passEnv,omitempty"`
+	PassEnv []string `yaml:"passEnv,omitempty" json:"passEnv,omitempty"`
 }
 
 // EffectiveMode returns the active isolation mode, defaulting to process.
@@ -300,28 +300,28 @@ const (
 // Approval is the approval policy of a published space.
 type Approval struct {
 	// Default applies when no rule matches: auto, manual (default) or deny.
-	Default string `yaml:"default,omitempty"`
+	Default string `yaml:"default,omitempty" json:"default,omitempty"`
 	// Rules are checked in order; the first that matches decides.
-	Rules  []ApprovalRule `yaml:"rules,omitempty"`
-	Limits Limits         `yaml:"limits,omitempty"`
+	Rules  []ApprovalRule `yaml:"rules,omitempty" json:"rules,omitempty"`
+	Limits Limits         `yaml:"limits,omitempty" json:"limits,omitempty"`
 }
 
 // ApprovalRule matches requests by sender: a hub ID (hub:7f3a...), "anonymous" or "*".
 type ApprovalRule struct {
-	From   string `yaml:"from"`
-	Action string `yaml:"action"`
+	From   string `yaml:"from" json:"from"`
+	Action string `yaml:"action" json:"action"`
 }
 
 // Limits cap how much work other people can ask for.
 type Limits struct {
 	// PerPeerPerDay is how many requests one hub may send in 24 hours (default 20).
-	PerPeerPerDay int `yaml:"perPeerPerDay,omitempty"`
+	PerPeerPerDay int `yaml:"perPeerPerDay,omitempty" json:"perPeerPerDay,omitempty"`
 	// Concurrent is how many requests run at once (default 2).
-	Concurrent int `yaml:"concurrent,omitempty"`
+	Concurrent int `yaml:"concurrent,omitempty" json:"concurrent,omitempty"`
 	// MaxInputMB caps the size of one request (default 20).
-	MaxInputMB int `yaml:"maxInputMB,omitempty"`
+	MaxInputMB int `yaml:"maxInputMB,omitempty" json:"maxInputMB,omitempty"`
 	// PendingHours is how long a request waits for manual approval before it is rejected (default 72).
-	PendingHours int `yaml:"pendingHours,omitempty"`
+	PendingHours int `yaml:"pendingHours,omitempty" json:"pendingHours,omitempty"`
 }
 
 // Default limits.
@@ -399,6 +399,8 @@ type Config struct {
 	Public Public `yaml:"public,omitempty"`
 	// Relay configures an outbound-tunnel relay server (step 6).
 	Relay Relay `yaml:"relay,omitempty"`
+	// Platform configures the Axpace web platform pairing URL.
+	Platform Platform `yaml:"platform,omitempty"`
 	// Directory is the central directory of hubs (design §7.5).
 	Directory Directory `yaml:"directory,omitempty"`
 	// Ledger is the central credit ledger used to settle dual-signed task receipts (step 6).
@@ -408,15 +410,21 @@ type Config struct {
 	CustomRunners map[string]CustomRunner `yaml:"-"`
 }
 
+// Platform configures the Axpace web platform endpoint used for `axpace login`.
+type Platform struct {
+	URL string `yaml:"url,omitempty" json:"url,omitempty"`
+}
+
 // Ledger configures a central credit ledger server.
 type Ledger struct {
-	URL string `yaml:"url,omitempty"`
+	URL string `yaml:"url,omitempty" json:"url,omitempty"`
 }
 
 // Relay configures an Axpace relay server so the hub gets a public URL (https://relay/h/<hub-id>)
 // using only an outbound WebSocket connection, without running a separate tunnel tool.
 type Relay struct {
-	URL string `yaml:"url,omitempty"`
+	URL     string `yaml:"url,omitempty" json:"url,omitempty"`
+	Control bool   `yaml:"control,omitempty" json:"control,omitempty"`
 }
 
 // Directory configures the central directory: a phone book of hubs and their published spaces.

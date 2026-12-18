@@ -36,6 +36,8 @@ type Client struct {
 	HTTPClient *http.Client
 	Now        func() time.Time
 	Log        *slog.Logger
+	// Control connects to the separate owner control tunnel (/v1/control/connect) instead of the public tunnel.
+	Control bool
 	// MinBackoff / MaxBackoff bound reconnect delays (default 1s to 30s).
 	MinBackoff time.Duration
 	MaxBackoff time.Duration
@@ -142,9 +144,15 @@ func (c *Client) connectOnce(ctx context.Context) (time.Time, error) {
 	default:
 		return time.Time{}, fmt.Errorf("중계 서버 주소는 http(s)여야 합니다: %s", c.RelayURL)
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + ConnectPath
+	connectPath := ConnectPath
+	sub := ""
+	if c.Control {
+		connectPath = ControlConnectPath
+		sub = ChannelControl
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + connectPath
 
-	tok, err := identity.SignToken(c.Key, base, "", c.now())
+	tok, err := identity.SignToken(c.Key, base, sub, c.now())
 	if err != nil {
 		return time.Time{}, err
 	}

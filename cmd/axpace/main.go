@@ -49,6 +49,8 @@ func newRoot() *cobra.Command {
 		newRateCmd(),
 		newCreditsCmd(),
 		newDirectoryCmd(),
+		newPlatformCmd(),
+		newLoginCmd(),
 	)
 	return root
 }

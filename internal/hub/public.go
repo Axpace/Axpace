@@ -66,6 +66,17 @@ func (h *Hub) publicCard(sc config.Space) (*a2a.AgentCard, http.Handler, error) 
 	if skill == "" {
 		skill = desc
 	}
+	creditsParams := map[string]any{
+		"price":      p.Price,
+		"unit":       "request",
+		"approval":   orDefaultStr(p.Approval.Default, config.ApproveManual),
+		"isolation":  p.Isolation.EffectiveMode(),
+		"concurrent": p.Approval.Limits.WithDefaults().Concurrent,
+		"escrow":     h.ledgerURL() != "",
+	}
+	if lu := h.ledgerURL(); lu != "" {
+		creditsParams["ledgerUrl"] = lu
+	}
 	card := &a2a.AgentCard{
 		Name:                sc.Name,
 		Description:         desc,
@@ -79,7 +90,7 @@ func (h *Hub) publicCard(sc config.Space) (*a2a.AgentCard, http.Handler, error) 
 			Extensions: []a2a.AgentExtension{{
 				URI:         CreditsExtension,
 				Description: "Axpace credits",
-				Params:      map[string]any{"price": p.Price, "unit": "request"},
+				Params:      creditsParams,
 			}},
 		},
 		Skills: []a2a.AgentSkill{{
@@ -262,6 +273,13 @@ func (c *replayCache) add(id string, until, now time.Time) bool {
 	}
 	c.seen[id] = until
 	return true
+}
+
+func orDefaultStr(s, d string) string {
+	if s == "" {
+		return d
+	}
+	return s
 }
 
 // bufferedWriter captures a handler's response.

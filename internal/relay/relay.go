@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,13 +31,21 @@ import (
 	"github.com/hashicorp/yamux"
 
 	"github.com/axpace/axpace/internal/identity"
+	"github.com/axpace/axpace/internal/metrics"
 )
 
 // HTTP paths exposed by the relay server.
 const (
-	ConnectPath = "/v1/connect"
-	HubPrefix   = "/h/"
-	HealthPath  = "/healthz"
+	ConnectPath        = "/v1/connect"
+	ControlConnectPath = "/v1/control/connect"
+	HubPrefix          = "/h/"
+	ControlPrefix      = "/c/"
+	HealthPath         = "/healthz"
+)
+
+const (
+	ChannelPublic  = "public"
+	ChannelControl = "control"
 )
 
 const (
@@ -79,12 +88,21 @@ type Server struct {
 	MaxHubs int
 	// MaxStreamsPerHub caps concurrent HTTP/yamux streams per connected hub (default 128).
 	MaxStreamsPerHub int
-	Now              func() time.Time
-	Log              *slog.Logger
+	// ControlAuthorizer authorizes incoming owner control requests to /c/<hubId>/... (fail-closed if nil).
+	ControlAuthorizer func(r *http.Request, hubID string) error
+	MetricsToken      string
+	Metrics           *metrics.Registry
+	Now               func() time.Time
+	Log               *slog.Logger
 
-	mu       sync.RWMutex
-	closed   bool
-	sessions map[string]*hubSession
+	mConnectTotal  *metrics.CounterVec
+	mProxyRequests *metrics.CounterVec
+	mProxyDuration *metrics.HistogramVec
+
+	mu              sync.RWMutex
+	closed          bool
+	sessions        map[string]*hubSession
+	controlSessions map[string]*hubSession
 
 	seenMu        sync.Mutex
 	seen          map[string]time.Time
@@ -93,14 +111,34 @@ type Server struct {
 
 // NewServer creates a relay server serving at public base URL selfURL.
 func NewServer(selfURL string) *Server {
-	return &Server{
+	s := &Server{
 		URL:              strings.TrimRight(strings.TrimSpace(selfURL), "/"),
 		MaxStreamsPerHub: defaultMaxStreamsPerHub,
 		Now:              time.Now,
 		Log:              slog.Default(),
 		sessions:         map[string]*hubSession{},
+		controlSessions:  map[string]*hubSession{},
 		seen:             map[string]time.Time{},
+		Metrics:          metrics.NewRegistry(),
 	}
+	s.initMetrics()
+	return s
+}
+
+func (s *Server) initMetrics() {
+	if s.Metrics == nil {
+		s.Metrics = metrics.NewRegistry()
+	}
+	s.mConnectTotal = s.Metrics.NewCounterVec("axpace_relay_connect_total", "Total relay hub WebSocket tunnel connection attempts.", "channel", "result")
+	s.mProxyRequests = s.Metrics.NewCounterVec("axpace_relay_proxy_requests_total", "Total HTTP requests proxied through the relay.", "channel", "status")
+	s.mProxyDuration = s.Metrics.NewHistogramVec("axpace_relay_proxy_duration_seconds", "Relay proxy request duration in seconds.", []string{"channel"}, metrics.DefaultBuckets...)
+	s.Metrics.NewFuncGauge("axpace_relay_connected_hubs", "Number of hubs currently connected on the public relay tunnel.", func() float64 {
+		return float64(s.ConnectedHubs())
+	})
+	s.Metrics.NewFuncGauge("axpace_relay_control_hubs", "Number of hubs currently connected on the owner control relay tunnel.", func() float64 {
+		return float64(s.ConnectedControlHubs())
+	})
+	metrics.RegisterRuntime(s.Metrics, "relay", s.now())
 }
 
 func (s *Server) now() time.Time {
@@ -117,22 +155,49 @@ func (s *Server) log() *slog.Logger {
 	return slog.Default()
 }
 
-// ConnectedHubs returns the number of currently connected hubs.
+// ConnectedHubs returns the number of currently connected hubs on the public tunnel.
 func (s *Server) ConnectedHubs() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.sessions)
 }
 
+// ConnectedControlHubs returns the number of currently connected hubs on the control tunnel.
+func (s *Server) ConnectedControlHubs() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.controlSessions)
+}
+
+// HasPublicHub reports whether hubID currently has an active public tunnel.
+func (s *Server) HasPublicHub(hubID string) bool {
+	s.mu.RLock()
+	hs := s.sessions[hubID]
+	s.mu.RUnlock()
+	return hs != nil && !hs.session.IsClosed()
+}
+
+// HasControlHub reports whether hubID currently has an active owner control tunnel.
+func (s *Server) HasControlHub(hubID string) bool {
+	s.mu.RLock()
+	hs := s.controlSessions[hubID]
+	s.mu.RUnlock()
+	return hs != nil && !hs.session.IsClosed()
+}
+
 // Close closes the relay server and all active hub tunnel sessions, rejecting new connections.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	s.closed = true
-	list := make([]*hubSession, 0, len(s.sessions))
+	list := make([]*hubSession, 0, len(s.sessions)+len(s.controlSessions))
 	for _, hs := range s.sessions {
 		list = append(list, hs)
 	}
+	for _, hs := range s.controlSessions {
+		list = append(list, hs)
+	}
 	s.sessions = map[string]*hubSession{}
+	s.controlSessions = map[string]*hubSession{}
 	s.mu.Unlock()
 	var errs []error
 	for _, hs := range list {
@@ -144,11 +209,15 @@ func (s *Server) Close() error {
 // DropAll closes all active hub sessions while keeping the server open for reconnects.
 func (s *Server) DropAll() error {
 	s.mu.Lock()
-	list := make([]*hubSession, 0, len(s.sessions))
+	list := make([]*hubSession, 0, len(s.sessions)+len(s.controlSessions))
 	for _, hs := range s.sessions {
 		list = append(list, hs)
 	}
+	for _, hs := range s.controlSessions {
+		list = append(list, hs)
+	}
 	s.sessions = map[string]*hubSession{}
+	s.controlSessions = map[string]*hubSession{}
 	s.mu.Unlock()
 	var errs []error
 	for _, hs := range list {
@@ -165,16 +234,25 @@ func (s *Server) Handler() http.Handler {
 			"status":        "ok",
 			"service":       "axpace-relay",
 			"connectedHubs": s.ConnectedHubs(),
+			"controlHubs":   s.ConnectedControlHubs(),
 		})
 	})
 	mux.HandleFunc("GET "+ConnectPath, s.handleConnect)
+	mux.HandleFunc("GET "+ControlConnectPath, s.handleControlConnect)
 	mux.HandleFunc(HubPrefix, s.handleProxy)
+	mux.HandleFunc(ControlPrefix, s.handleControlProxy)
+	if s.Metrics != nil {
+		mux.Handle("GET /metrics", metrics.ProtectHandler(s.Metrics.Handler(), s.MetricsToken))
+	}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"service":       "axpace-relay",
-			"connect":       ConnectPath,
-			"hubPrefix":     HubPrefix,
-			"connectedHubs": s.ConnectedHubs(),
+			"service":        "axpace-relay",
+			"connect":        ConnectPath,
+			"controlConnect": ControlConnectPath,
+			"hubPrefix":      HubPrefix,
+			"controlPrefix":  ControlPrefix,
+			"connectedHubs":  s.ConnectedHubs(),
+			"controlHubs":    s.ConnectedControlHubs(),
 		})
 	})
 	return mux
@@ -244,10 +322,35 @@ func yamuxConfig() *yamux.Config {
 }
 
 func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
+	s.acceptTunnel(w, r, ChannelPublic)
+}
+
+func (s *Server) handleControlConnect(w http.ResponseWriter, r *http.Request) {
+	s.acceptTunnel(w, r, ChannelControl)
+}
+
+func (s *Server) sessionMapLocked(channel string) map[string]*hubSession {
+	if channel == ChannelControl {
+		return s.controlSessions
+	}
+	return s.sessions
+}
+
+func (s *Server) acceptTunnel(w http.ResponseWriter, r *http.Request, channel string) {
 	claims, err := s.verifyHubToken(r)
 	if err != nil {
+		if s.mConnectTotal != nil {
+			s.mConnectTotal.With(channel, "unauthorized").Inc()
+		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="axpace-relay"`)
 		writeErr(w, http.StatusUnauthorized, err)
+		return
+	}
+	if channel == ChannelControl && claims.Sub != ChannelControl {
+		if s.mConnectTotal != nil {
+			s.mConnectTotal.With(channel, "forbidden").Inc()
+		}
+		writeErr(w, http.StatusForbidden, errors.New("제어 터널 토큰(sub=control)이 필요합니다"))
 		return
 	}
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
@@ -258,8 +361,9 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	hubID := claims.Iss
 	s.mu.RLock()
 	closed := s.closed
-	_, replacing := s.sessions[hubID]
-	count := len(s.sessions)
+	m := s.sessionMapLocked(channel)
+	_, replacing := m[hubID]
+	count := len(m)
 	s.mu.RUnlock()
 	if closed {
 		writeErr(w, http.StatusServiceUnavailable, errors.New("중계 서버가 종료 중입니다"))
@@ -284,7 +388,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		InsecureSkipVerify: true, // Non-browser hub clients; authenticated via EdDSA JWT above.
 	})
 	if err != nil {
-		s.log().Warn("웹소켓 업그레이드 실패", "hub", hubID, "err", err)
+		s.log().Warn("웹소켓 업그레이드 실패", "hub", hubID, "channel", channel, "err", err)
 		return
 	}
 
@@ -295,7 +399,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	session, err := yamux.Client(conn, yamuxConfig())
 	if err != nil {
 		_ = conn.Close()
-		s.log().Warn("yamux 세션 생성 실패", "hub", hubID, "err", err)
+		s.log().Warn("yamux 세션 생성 실패", "hub", hubID, "channel", channel, "err", err)
 		return
 	}
 
@@ -320,6 +424,10 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.URL)), "https://") {
 		relayProto = "https"
 	}
+	fwdPrefix := HubPrefix + hubID
+	if channel == ChannelControl {
+		fwdPrefix = ControlPrefix + hubID
+	}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(targetURL)
@@ -330,7 +438,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			}
 			pr.Out.Header.Set("X-Forwarded-Proto", proto)
 			pr.Out.Header.Set("X-Forwarded-Host", pr.In.Host)
-			pr.Out.Header.Set("X-Forwarded-Prefix", HubPrefix+hubID)
+			pr.Out.Header.Set("X-Forwarded-Prefix", fwdPrefix)
 		},
 		Transport:     tr,
 		FlushInterval: -1, // Flush immediately for A2A SSE streams & Streamable HTTP MCP.
@@ -347,19 +455,23 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		_ = session.Close()
 		return
 	}
-	old, replacing := s.sessions[hubID]
-	if !replacing && s.MaxHubs > 0 && len(s.sessions) >= s.MaxHubs {
+	m = s.sessionMapLocked(channel)
+	old, replacing := m[hubID]
+	if !replacing && s.MaxHubs > 0 && len(m) >= s.MaxHubs {
 		s.mu.Unlock()
 		_ = session.Close()
 		return
 	}
-	s.sessions[hubID] = hs
+	m[hubID] = hs
 	s.mu.Unlock()
+	if s.mConnectTotal != nil {
+		s.mConnectTotal.With(channel, "ok").Inc()
+	}
 	if old != nil {
 		_ = old.session.Close()
 	}
 
-	s.log().Info("허브 중계 연결됨", "hub", hubID, "url", HubURL(s.URL, hubID))
+	s.log().Info("허브 중계 연결됨", "hub", hubID, "channel", channel)
 
 	select {
 	case <-session.CloseChan():
@@ -368,15 +480,68 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	if s.sessions[hubID] == hs {
-		delete(s.sessions, hubID)
+	m = s.sessionMapLocked(channel)
+	if m[hubID] == hs {
+		delete(m, hubID)
 	}
 	s.mu.Unlock()
-	s.log().Info("허브 중계 연결 해제", "hub", hubID)
+	s.log().Info("허브 중계 연결 해제", "hub", hubID, "channel", channel)
 }
 
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, HubPrefix)
+	s.proxyWithPrefix(w, r, ChannelPublic, HubPrefix)
+}
+
+func (s *Server) handleControlProxy(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, ControlPrefix)
+	hubID, _, _ := strings.Cut(rest, "/")
+	if !identity.ValidHubID(hubID) {
+		http.NotFound(w, r)
+		return
+	}
+	if s.ControlAuthorizer == nil {
+		writeErr(w, http.StatusForbidden, errors.New("제어 채널 권한 검증기가 설정되지 않았습니다"))
+		return
+	}
+	if err := s.ControlAuthorizer(r, hubID); err != nil {
+		writeErr(w, http.StatusForbidden, err)
+		return
+	}
+	s.proxyWithPrefix(w, r, ChannelControl, ControlPrefix)
+}
+
+// ProxyControl forwards an already-authorized owner request for hubID to targetPath on its control tunnel.
+func (s *Server) ProxyControl(w http.ResponseWriter, r *http.Request, hubID, targetPath string) {
+	if !identity.ValidHubID(hubID) {
+		http.NotFound(w, r)
+		return
+	}
+	if targetPath == "" || !strings.HasPrefix(targetPath, "/") {
+		targetPath = "/" + targetPath
+	}
+	s.mu.RLock()
+	hs := s.controlSessions[hubID]
+	s.mu.RUnlock()
+	if hs == nil || hs.session.IsClosed() {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("허브(%s) 제어 터널이 연결되어 있지 않습니다", hubID))
+		return
+	}
+	r2 := r.Clone(r.Context())
+	r2.URL.Path = targetPath
+	r2.URL.RawPath = ""
+	start := time.Now()
+	rec := &relayStatusRecorder{ResponseWriter: w, status: http.StatusOK}
+	hs.proxy.ServeHTTP(rec, r2)
+	if s.mProxyRequests != nil {
+		s.mProxyRequests.With(ChannelControl, strconv.Itoa(rec.status)).Inc()
+	}
+	if s.mProxyDuration != nil {
+		s.mProxyDuration.With(ChannelControl).Observe(time.Since(start).Seconds())
+	}
+}
+
+func (s *Server) proxyWithPrefix(w http.ResponseWriter, r *http.Request, channel, prefix string) {
+	rest := strings.TrimPrefix(r.URL.Path, prefix)
 	hubID, tail, hasSlash := strings.Cut(rest, "/")
 	if !identity.ValidHubID(hubID) {
 		http.NotFound(w, r)
@@ -385,7 +550,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	var rawTail string
 	var rawHasSlash bool
 	if r.URL.RawPath != "" {
-		rawRest, ok := strings.CutPrefix(r.URL.RawPath, HubPrefix)
+		rawRest, ok := strings.CutPrefix(r.URL.RawPath, prefix)
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -403,7 +568,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.RLock()
-	hs := s.sessions[hubID]
+	hs := s.sessionMapLocked(channel)[hubID]
 	s.mu.RUnlock()
 	if hs == nil || hs.session.IsClosed() {
 		writeErr(w, http.StatusBadGateway, fmt.Errorf("허브(%s)가 중계 서버에 연결되어 있지 않습니다", hubID))
@@ -425,7 +590,35 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	} else {
 		r2.URL.RawPath = ""
 	}
-	hs.proxy.ServeHTTP(w, r2)
+	start := time.Now()
+	rec := &relayStatusRecorder{ResponseWriter: w, status: http.StatusOK}
+	hs.proxy.ServeHTTP(rec, r2)
+	if s.mProxyRequests != nil {
+		s.mProxyRequests.With(channel, strconv.Itoa(rec.status)).Inc()
+	}
+	if s.mProxyDuration != nil {
+		s.mProxyDuration.With(channel).Observe(time.Since(start).Seconds())
+	}
+}
+
+type relayStatusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *relayStatusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *relayStatusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (r *relayStatusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -26,6 +26,7 @@ type ReceiptPayload struct {
 	Amount       int64  `json:"amount"`
 	CompletedAt  int64  `json:"completedAt"`
 	LedgerURL    string `json:"ledgerUrl,omitempty"`
+	HoldID       string `json:"holdId,omitempty"`
 }
 
 // Signature is a self-verifying Ed25519 signature over canonical ReceiptPayload JSON.
