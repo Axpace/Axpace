@@ -39,7 +39,7 @@ const (
 
 // CreditsExtension is the URI of Axpace's credit extension on public cards (design §8, a placeholder:
 // prices are 0 and nothing is charged).
-const CreditsExtension = "https://axpace.dev/ext/credits/v1"
+const CreditsExtension = "https://axpace.app/ext/credits/v1"
 
 // HubSecurityScheme names the hub-signature scheme on public cards.
 const HubSecurityScheme = "axpaceHub"
