@@ -6,7 +6,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 
-ARG DIRECTORY_DEFAULT_URL=https://directory.axpace.dev
+ARG DIRECTORY_DEFAULT_URL=https://directory.axpace.app
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
     -ldflags="-s -w -X github.com/axpace/axpace/internal/directory.DefaultURL=${DIRECTORY_DEFAULT_URL}" \
     -o /out/axpace ./cmd/axpace

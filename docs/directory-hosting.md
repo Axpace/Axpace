@@ -1,9 +1,9 @@
 # 공식 중앙 디렉터리 운영 가이드
 
-Axpace 클라이언트는 별도 설정이 없으면 기본 공식 디렉터리(`directory.DefaultURL`, 기본값 `https://directory.axpace.dev`)에 연결합니다.
+Axpace 클라이언트는 별도 설정이 없으면 기본 공식 디렉터리(`directory.DefaultURL`, 기본값 `https://directory.axpace.app`)에 연결합니다.
 사용자는 언제든 `axpace directory off`(또는 `AXPACE_DIRECTORY=off`)로 끌 수 있으며, `axpace directory use <주소>`로 자체 디렉터리를 지정할 수 있습니다.
 
-> 참고: 실제 공용 도메인(`directory.axpace.dev`) DNS 및 서버 배포는 운영 계정의 인프라에서 아래 매니페스트로 수행해야 합니다.
+> 참고: 실제 공용 도메인(`directory.axpace.app`) DNS 및 서버 배포는 운영 계정의 인프라에서 아래 매니페스트로 수행해야 합니다.
 
 ---
 
@@ -27,12 +27,12 @@ Axpace 클라이언트는 별도 설정이 없으면 기본 공식 디렉터리(
 ### A. Docker Compose + 리버스 프록시 (Caddy / nginx)
 
 ```sh
-AXPACE_DIRECTORY_URL=https://directory.axpace.dev docker compose up -d --build
+AXPACE_DIRECTORY_URL=https://directory.axpace.app docker compose up -d --build
 ```
 
 Caddyfile 예시:
 ```caddy
-directory.axpace.dev {
+directory.axpace.app {
     reverse_proxy 127.0.0.1:7790
 }
 ```
@@ -43,7 +43,7 @@ directory.axpace.dev {
 fly apps create axpace-directory
 fly volumes create directory_data --app axpace-directory --region nrt --size 1
 fly deploy . --config deploy/fly.toml --ha=false
-fly certs add directory.axpace.dev --app axpace-directory
+fly certs add directory.axpace.app --app axpace-directory
 ```
 
 ### C. Linux systemd

@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 DynamicUser=yes
 StateDirectory=axpace-directory
-Environment=AXPACE_DIRECTORY_URL=https://directory.axpace.dev
+Environment=AXPACE_DIRECTORY_URL=https://directory.axpace.app
 Environment=AXPACE_DIRECTORY_LISTEN=127.0.0.1:7790
 Environment=AXPACE_DIRECTORY_DB=/var/lib/axpace-directory/directory.db
 Environment=AXPACE_DIRECTORY_SEARCH_RPM=120
