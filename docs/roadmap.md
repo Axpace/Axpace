@@ -28,7 +28,7 @@
   - `axpace space publish --price <크레딧>` 가격 선언 및 `maxSpend` 검증, 완료 시 자동 영수증 공동 서명·정산
   - 작업 평가(`axpace rate`)를 중앙 디렉터리(`/v1/ratings`, `/v1/reputation`)에 집계해 `axpace find` 후보 정보(`GlobalGood`/`GlobalBad`, `Price`)에 투명하게 반영
 - [x] **공식 중앙 디렉터리 운영**
-  - 기본 공식 디렉터리 주소(`directory.DefaultURL`, 기본 `https://directory.axpace.dev`, `-ldflags` 오버라이드 가능) 자동 연동, `axpace directory use` 기본 연결, `axpace directory off`(`disabled: true`) 및 `AXPACE_DIRECTORY=off` 비활성화 지원
+  - 기본 공식 디렉터리 주소(`directory.DefaultURL`, 기본 `https://directory.axpace.app`, `-ldflags` 오버라이드 가능) 자동 연동, `axpace directory use` 기본 연결, `axpace directory off`(`disabled: true`) 및 `AXPACE_DIRECTORY=off` 비활성화 지원
   - 운영 기능 추가: `/healthz`, `/v1/stats`, 읽기 전용 CORS, IP별 레이트 리밋(`--search-rpm`/`--register-rpm`), SSRF 차단, 장기 만료 허브 자동 정리(`PruneLoop`), 환경변수 설정
   - 배포 매니페스트 및 가이드: [Dockerfile](../Dockerfile), [docker-compose.yml](../docker-compose.yml), [deploy/fly.toml](../deploy/fly.toml), [deploy/axpace-directory.service](../deploy/axpace-directory.service), [docs/directory-hosting.md](directory-hosting.md)
 - [x] **OS · 컨테이너 수준 격리**

@@ -227,21 +227,21 @@ func TestDirectorySSRFGuard(t *testing.T) {
 
 func TestDirectoryEffectiveURL(t *testing.T) {
 	t.Setenv("AXPACE_DIRECTORY", "")
-	if got := (config.Directory{}).EffectiveURL("https://directory.axpace.dev"); got != "https://directory.axpace.dev" {
+	if got := (config.Directory{}).EffectiveURL("https://directory.axpace.app"); got != "https://directory.axpace.app" {
 		t.Fatalf("default = %q", got)
 	}
-	if got := (config.Directory{Disabled: true}).EffectiveURL("https://directory.axpace.dev"); got != "" {
+	if got := (config.Directory{Disabled: true}).EffectiveURL("https://directory.axpace.app"); got != "" {
 		t.Fatalf("disabled = %q, want empty", got)
 	}
-	if got := (config.Directory{URL: "https://custom.example.com/"}).EffectiveURL("https://directory.axpace.dev"); got != "https://custom.example.com" {
+	if got := (config.Directory{URL: "https://custom.example.com/"}).EffectiveURL("https://directory.axpace.app"); got != "https://custom.example.com" {
 		t.Fatalf("custom = %q", got)
 	}
 	t.Setenv("AXPACE_DIRECTORY", "off")
-	if got := (config.Directory{URL: "https://custom.example.com"}).EffectiveURL("https://directory.axpace.dev"); got != "" {
+	if got := (config.Directory{URL: "https://custom.example.com"}).EffectiveURL("https://directory.axpace.app"); got != "" {
 		t.Fatalf("env off = %q, want empty", got)
 	}
 	t.Setenv("AXPACE_DIRECTORY", "https://override.example.com")
-	if got := (config.Directory{Disabled: true}).EffectiveURL("https://directory.axpace.dev"); got != "https://override.example.com" {
+	if got := (config.Directory{Disabled: true}).EffectiveURL("https://directory.axpace.app"); got != "https://override.example.com" {
 		t.Fatalf("env override = %q", got)
 	}
 }

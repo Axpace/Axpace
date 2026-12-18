@@ -3,7 +3,7 @@
 #   fly apps create axpace-directory
 #   fly volumes create directory_data --app axpace-directory --region nrt --size 1
 #   fly deploy . --config deploy/fly.toml --ha=false
-#   fly certs add directory.axpace.dev --app axpace-directory
+#   fly certs add directory.axpace.app --app axpace-directory
 
 app = "axpace-directory"
 primary_region = "nrt"
@@ -13,7 +13,7 @@ primary_region = "nrt"
 
 [env]
   PORT = "7790"
-  AXPACE_DIRECTORY_URL = "https://directory.axpace.dev"
+  AXPACE_DIRECTORY_URL = "https://directory.axpace.app"
   AXPACE_DIRECTORY_DB = "/data/directory.db"
   AXPACE_DIRECTORY_CLIENT_IP_HEADER = "Fly-Client-IP"
   AXPACE_DIRECTORY_SEARCH_RPM = "120"

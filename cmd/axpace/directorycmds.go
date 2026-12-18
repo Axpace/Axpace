@@ -188,7 +188,7 @@ func newDirectoryServeCmd() *cobra.Command {
 --url은 다른 사람들이 이 서버에 닿는 주소(터널이나 서버 도메인)입니다. 허브의 서명 토큰이 이 주소로 만들어졌는지 확인합니다.
 디렉터리는 허브가 알려 준 공개 주소에 직접 접속해 서명을 확인한 뒤에만 올립니다.
 환경변수 AXPACE_DIRECTORY_URL, AXPACE_DIRECTORY_LISTEN(또는 PORT), AXPACE_DIRECTORY_DB로도 설정할 수 있습니다.`,
-		Example: `  axpace directory serve --url https://directory.axpace.dev --listen 0.0.0.0:7790`,
+		Example: `  axpace directory serve --url https://directory.axpace.app --listen 0.0.0.0:7790`,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if selfURL == "" {
