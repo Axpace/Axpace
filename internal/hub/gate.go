@@ -83,9 +83,29 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 			g.run(ctx, ec, sender, yield)
 			return
 		}
+		holdID := messageHoldID(ec.Message)
+		releaseHold := func(reason string) {
+			if holdID == "" || !isRemote(sender) || sender == Anonymous {
+				return
+			}
+			lc, lerr := g.hub.ledgerClient()
+			if lerr != nil {
+				return
+			}
+			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer rcancel()
+			if _, rerr := lc.ReleaseHold(rctx, holdID, reason); rerr != nil {
+				g.hub.log.Warn("에스크로 홀드 반환 실패", "hold", holdID, "task", ec.TaskID, "err", rerr)
+			}
+		}
+
 		db := g.hub.opts.DB
 		task := a2a.NewSubmittedTask(ec, ec.Message)
 		reject := func(reason string) {
+			if g.hub.mGateRequests != nil {
+				g.hub.mGateRequests.With(g.space, "rejected").Inc()
+			}
+			releaseHold(reason)
 			_ = db.PutApproval(context.WithoutCancel(ctx), store.Approval{TaskID: string(ec.TaskID), Agent: g.space, Sender: sender, Status: store.ApprovalRejected, Reason: reason})
 			if !yield(task, nil) {
 				return
@@ -117,6 +137,27 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 				reject(fmt.Sprintf("크레딧 한도(%d)가 가격(%d)보다 낮습니다", maxSpend, g.price))
 				return
 			}
+			if holdID != "" {
+				lc, lerr := g.hub.ledgerClient()
+				if lerr != nil {
+					reject("중앙 원장이 설정되지 않아 에스크로 홀드를 확인할 수 없습니다")
+					return
+				}
+				hold, herr := lc.GetHold(ctx, holdID)
+				if herr != nil {
+					reject("에스크로 홀드 확인 실패: " + herr.Error())
+					return
+				}
+				if hold.Status != ledger.HoldStatusActive ||
+					hold.RequesterHub != sender ||
+					hold.ProviderHub != g.hub.opts.HubID ||
+					hold.Space != g.space ||
+					hold.Amount < int64(g.price) ||
+					g.hub.opts.Now().After(hold.ExpiresAt) {
+					reject("유효하지 않거나 만료된 에스크로 홀드입니다")
+					return
+				}
+			}
 		}
 		action := g.policy.Decide(sender)
 		if sender == Anonymous {
@@ -124,12 +165,21 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 		}
 		switch action {
 		case config.ApproveDeny:
+			if g.hub.mGateRequests != nil {
+				g.hub.mGateRequests.With(g.space, "denied").Inc()
+			}
 			reject("이 스페이스는 요청을 받지 않습니다")
 			return
 		case config.ApproveAuto:
+			if g.hub.mGateRequests != nil {
+				g.hub.mGateRequests.With(g.space, "auto").Inc()
+			}
 			_ = db.Record(ctx, string(ec.TaskID), store.LedgerIn, sender, g.space, g.price)
 			_ = db.PutApproval(ctx, store.Approval{TaskID: string(ec.TaskID), Agent: g.space, Sender: sender, Status: store.ApprovalAuto})
 		default:
+			if g.hub.mGateRequests != nil {
+				g.hub.mGateRequests.With(g.space, "pending").Inc()
+			}
 			_ = db.Record(ctx, string(ec.TaskID), store.LedgerIn, sender, g.space, g.price)
 			ch := make(chan decision, 1)
 			g.hub.gate.mu.Lock()
@@ -144,6 +194,12 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 				reject("요청을 기록하지 못했습니다: " + err.Error())
 				return
 			}
+			g.hub.emitEvent("approval.created", map[string]any{
+				"taskId": string(ec.TaskID),
+				"agent":  g.space,
+				"sender": sender,
+				"text":   executor.TextOf(ec.Message),
+			})
 			task.Status.Message = a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(PendingNote))
 			if !yield(task, nil) {
 				return
@@ -155,19 +211,27 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 			case <-ctx.Done():
 				return
 			case <-timer.C:
+				releaseHold("승인 시간 초과")
 				_ = db.PutApproval(context.WithoutCancel(ctx), store.Approval{TaskID: string(ec.TaskID), Agent: g.space, Sender: sender, Status: store.ApprovalRejected, Reason: "승인 시간 초과"})
 				msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(fmt.Sprintf("제공자가 %d시간 안에 승인하지 않았습니다", limits.PendingHours)))
 				yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateRejected, msg), nil)
 				return
 			case d := <-ch:
 				if !d.approve {
+					if g.hub.mGateRequests != nil {
+						g.hub.mGateRequests.With(g.space, "rejected").Inc()
+					}
 					reason := d.reason
 					if reason == "" {
 						reason = "제공자가 요청을 거절했습니다"
 					}
+					releaseHold(reason)
 					msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(reason))
 					yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateRejected, msg), nil)
 					return
+				}
+				if g.hub.mGateRequests != nil {
+					g.hub.mGateRequests.With(g.space, "approved").Inc()
 				}
 			}
 			ec2 := *ec
@@ -183,6 +247,9 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 		}
 		g.hub.gate.mu.Unlock()
 		if busy {
+			if g.hub.mGateRequests != nil {
+				g.hub.mGateRequests.With(g.space, "busy").Inc()
+			}
 			if ec.StoredTask == nil {
 				reject(fmt.Sprintf("지금은 바쁩니다 (동시에 %d건까지 처리합니다). 잠시 뒤 다시 보내세요", limits.Concurrent))
 				return
@@ -216,6 +283,13 @@ func (g *gate) promptWorkDir(hostDir string) string {
 // run hands the task to the agent. For a published agent with a WorkSpace, a remote request gets
 // a note on its dedicated folder, and any files left in out/ go back as artifacts when it finishes.
 func (g *gate) run(ctx context.Context, ec *a2asrv.ExecutorContext, sender string, yield func(a2a.Event, error) bool) {
+	startedAt := g.hub.opts.Now()
+	finalState := "unknown"
+	defer func() {
+		if isRemote(sender) && g.hub.mGateDuration != nil {
+			g.hub.mGateDuration.With(g.space, finalState).Observe(max(g.hub.opts.Now().Sub(startedAt).Seconds(), 0))
+		}
+	}()
 	if g.workSpace != nil && isRemote(sender) && ec.Message != nil {
 		dir, _ := g.workSpace.Dir(ec.ContextID)
 		ec2 := *ec
@@ -226,8 +300,19 @@ func (g *gate) run(ctx context.Context, ec *a2asrv.ExecutorContext, sender strin
 		ec2.Message = &m
 		ec = &ec2
 	}
+	holdID := taskHoldID(ec)
 	for ev, err := range g.inner.Execute(ctx, ec) {
 		if err == nil {
+			if st, ok := ev.(*a2a.TaskStatusUpdateEvent); ok {
+				finalState = string(st.Status.State)
+				if isRemote(sender) {
+					g.hub.emitEvent("task.updated", map[string]any{
+						"taskId": string(ec.TaskID),
+						"space":  g.space,
+						"state":  string(st.Status.State),
+					})
+				}
+			}
 			if st, ok := ev.(*a2a.TaskStatusUpdateEvent); ok && st.Status.State == a2a.TaskStateCompleted {
 				if g.workSpace != nil {
 					for _, art := range g.outFiles(ec) {
@@ -246,6 +331,7 @@ func (g *gate) run(ctx context.Context, ec *a2asrv.ExecutorContext, sender strin
 							Amount:       int64(lockedPrice),
 							CompletedAt:  g.hub.opts.Now().Unix(),
 							LedgerURL:    g.hub.ledgerURL(),
+							HoldID:       holdID,
 						},
 					}
 					if serr := rcpt.SignProvider(g.hub.opts.Key); serr == nil {
@@ -259,6 +345,13 @@ func (g *gate) run(ctx context.Context, ec *a2asrv.ExecutorContext, sender strin
 						cp.Status.Message.SetMeta(ledger.MetaReceipt, rcpt)
 						ev = &cp
 					}
+				}
+			} else if st, ok := ev.(*a2a.TaskStatusUpdateEvent); ok && holdID != "" && isRemote(sender) && sender != Anonymous &&
+				(st.Status.State == a2a.TaskStateFailed || st.Status.State == a2a.TaskStateRejected || st.Status.State == a2a.TaskStateCanceled) {
+				if lc, lerr := g.hub.ledgerClient(); lerr == nil {
+					rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+					_, _ = lc.ReleaseHold(rctx, holdID, string(st.Status.State))
+					rcancel()
 				}
 			}
 		}
@@ -352,6 +445,11 @@ func (h *Hub) Decide(ctx context.Context, taskID a2a.TaskID, approve bool, reaso
 		case ch <- decision{approve: approve, reason: reason}:
 		default:
 		}
+		h.emitEvent("approval.decided", map[string]any{
+			"taskId":   string(taskID),
+			"agent":    ap.Agent,
+			"approved": approve,
+		})
 		return nil
 	}
 	// Recovered pending approval (hub restarted while waiting for approval): handle directly.
@@ -359,9 +457,23 @@ func (h *Hub) Decide(ctx context.Context, taskID a2a.TaskID, approve bool, reaso
 		if reason == "" {
 			reason = "제공자가 요청을 거절했습니다"
 		}
+		if at, gerr := h.opts.DB.Get(ctx, taskID); gerr == nil && len(at.Task.History) > 0 {
+			if holdID := messageHoldID(at.Task.History[0]); holdID != "" {
+				if lc, lerr := h.ledgerClient(); lerr == nil {
+					rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+					_, _ = lc.ReleaseHold(rctx, holdID, reason)
+					rcancel()
+				}
+			}
+		}
 		if err := h.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalRejected, Reason: reason}); err != nil {
 			return err
 		}
+		h.emitEvent("approval.decided", map[string]any{
+			"taskId":   string(taskID),
+			"agent":    ap.Agent,
+			"approved": false,
+		})
 		return h.opts.DB.SetTaskStatus(ctx, ap.Agent, taskID, a2a.TaskStateRejected, reason)
 	}
 	s, ok := h.space(ap.Agent)
@@ -381,6 +493,11 @@ func (h *Hub) Decide(ctx context.Context, taskID a2a.TaskID, approve bool, reaso
 	if err := h.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalApproved}); err != nil {
 		return err
 	}
+	h.emitEvent("approval.decided", map[string]any{
+		"taskId":   string(taskID),
+		"agent":    ap.Agent,
+		"approved": true,
+	})
 	price := max(s.cfg.Publish.Price, 0)
 	if dir, _, credits, ok, lerr := h.opts.DB.LedgerEntry(ctx, string(taskID)); lerr == nil && ok && dir == store.LedgerIn && credits > 0 {
 		price = credits
@@ -391,6 +508,28 @@ func (h *Hub) Decide(ctx context.Context, taskID a2a.TaskID, approve bool, reaso
 	}
 	h.runRecoveredApproval(s, at.Task, ap.Sender)
 	return nil
+}
+
+func messageHoldID(m *a2a.Message) string {
+	if m == nil || m.Metadata == nil {
+		return ""
+	}
+	s, _ := m.Metadata[executor.MetaHoldID].(string)
+	return strings.TrimSpace(s)
+}
+
+func taskHoldID(ec *a2asrv.ExecutorContext) string {
+	if h := messageHoldID(ec.Message); h != "" {
+		return h
+	}
+	if ec.StoredTask != nil {
+		for _, m := range ec.StoredTask.History {
+			if h := messageHoldID(m); h != "" {
+				return h
+			}
+		}
+	}
+	return ""
 }
 
 func messageSize(m *a2a.Message) int64 {

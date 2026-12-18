@@ -139,6 +139,7 @@ func (h *Hub) handleWorkClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.waitTaskState(r.Context(), taskID, a2a.TaskStateWorking)
+	h.emitEvent("work.updated", map[string]any{"taskId": string(taskID), "state": "working"})
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -171,6 +172,7 @@ func workAction[T any](h *Hub, w http.ResponseWriter, r *http.Request, state a2a
 		return
 	}
 	h.waitTaskState(r.Context(), taskID, state)
+	h.emitEvent("work.updated", map[string]any{"taskId": string(taskID), "state": stateName})
 	writeJSON(w, http.StatusOK, map[string]string{"task": string(taskID), "state": stateName})
 }
 
