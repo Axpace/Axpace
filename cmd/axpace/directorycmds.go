@@ -178,7 +178,7 @@ func newDirectoryOffCmd() *cobra.Command {
 }
 
 func newDirectoryServeCmd() *cobra.Command {
-	var listen, selfURL, dbPath, clientIPHeader string
+	var listen, selfURL, dbPath, clientIPHeader, metricsToken string
 	var allowHTTP, trustProxy bool
 	var searchRPM, registerRPM int
 	cmd := &cobra.Command{
@@ -241,6 +241,9 @@ func newDirectoryServeCmd() *cobra.Command {
 					registerRPM = n
 				}
 			}
+			if metricsToken == "" {
+				metricsToken = strings.TrimSpace(os.Getenv("AXPACE_METRICS_TOKEN"))
+			}
 			s, err := directory.Open(dbPath, selfURL)
 			if err != nil {
 				return err
@@ -251,6 +254,7 @@ func newDirectoryServeCmd() *cobra.Command {
 			s.ClientIPHeader = clientIPHeader
 			s.SearchRatePerMin = searchRPM
 			s.RegisterRatePerMin = registerRPM
+			s.MetricsToken = metricsToken
 			s.Log = slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
 			ln, err := net.Listen("tcp", listen)
 			if err != nil {
@@ -300,5 +304,6 @@ func newDirectoryServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&clientIPHeader, "client-ip-header", "", "리버스 프록시가 전달하는 클라이언트 IP 헤더 이름 (예: Fly-Client-IP)")
 	cmd.Flags().IntVar(&searchRPM, "search-rpm", 120, "IP당 분당 검색 요청 한도 (-1: 무제한)")
 	cmd.Flags().IntVar(&registerRPM, "register-rpm", 30, "IP당 분당 등록 요청 한도 (-1: 무제한)")
+	cmd.Flags().StringVar(&metricsToken, "metrics-token", "", "/metrics Prometheus 인증 토큰 (또는 AXPACE_METRICS_TOKEN)")
 	return cmd
 }

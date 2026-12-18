@@ -29,6 +29,7 @@ import (
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/identity"
 	"github.com/axpace/axpace/internal/ledger"
+	"github.com/axpace/axpace/internal/metrics"
 	"github.com/axpace/axpace/internal/relay"
 	"github.com/axpace/axpace/internal/store"
 )
@@ -73,7 +74,9 @@ type Options struct {
 	// Reload returns the current config.yaml when the CLI asks the hub to pick up added or removed
 	// spaces (and directory changes). Nil disables the request.
 	Reload func() (*config.Config, error)
-	Logger *slog.Logger
+	// SaveConfig persists updated config.yaml when spaces or publish settings are modified via the Admin API.
+	SaveConfig func(*config.Config) error
+	Logger     *slog.Logger
 
 	// --- peer network (step 4) ---
 
@@ -141,8 +144,15 @@ type Hub struct {
 	runnersMu     sync.RWMutex
 	customRunners map[string]config.CustomRunner
 
+	cfgMu  sync.Mutex
+	events *eventBroker
+
 	recMu          sync.Mutex
 	recoveredPeers []recoveredPeer
+
+	metrics       *metrics.Registry
+	mGateRequests *metrics.CounterVec
+	mGateDuration *metrics.HistogramVec
 }
 
 type space struct {
@@ -205,6 +215,7 @@ func New(opts Options) (*Hub, error) {
 		pushSender: newPushSender(opts.AllowLocalPush),
 		bridges:    map[string]http.Handler{},
 		ledgerCfg:  opts.Ledger,
+		events:     newEventBroker(),
 	}
 	h.push = newPushBroker(h)
 	for _, sc := range opts.Spaces {
@@ -235,7 +246,47 @@ func New(opts Options) (*Hub, error) {
 	h.networkRoutes()
 	h.creditRoutes()
 	h.mailboxRoutes()
+	h.adminCrudRoutes()
+	h.eventRoutes()
+	h.initMetrics()
 	return h, nil
+}
+
+// Metrics returns the hub's Prometheus metric registry.
+func (h *Hub) Metrics() *metrics.Registry {
+	return h.metrics
+}
+
+func (h *Hub) initMetrics() {
+	reg := metrics.NewRegistry()
+	h.metrics = reg
+	h.mGateRequests = reg.NewCounterVec("axpace_hub_gate_requests_total", "Total incoming remote requests evaluated by the approval gate.", "space", "decision")
+	h.mGateDuration = reg.NewHistogramVec("axpace_hub_gate_duration_seconds", "Remote task execution duration in seconds through the approval gate.", []string{"space", "state"}, metrics.DefaultBuckets...)
+	reg.NewFuncGaugeVec("axpace_hub_spaces_total", "Number of spaces configured on this hub.", []string{"published"}, func() []metrics.LabelSample {
+		h.smu.RLock()
+		defer h.smu.RUnlock()
+		var pub, priv float64
+		for _, s := range h.spaces {
+			if s.cfg.Publish != nil {
+				pub++
+			} else {
+				priv++
+			}
+		}
+		return []metrics.LabelSample{
+			{Labels: []string{"true"}, Value: pub},
+			{Labels: []string{"false"}, Value: priv},
+		}
+	})
+	reg.NewFuncGauge("axpace_hub_approvals_pending", "Number of incoming requests currently waiting for manual approval.", func() float64 {
+		list, err := h.opts.DB.PendingApprovals(context.Background())
+		if err != nil {
+			return 0
+		}
+		return float64(len(list))
+	})
+	metrics.RegisterRuntime(reg, "hub", h.opts.Now())
+	h.mux.Handle("GET /axpace/api/metrics", reg.Handler())
 }
 
 // build creates a space's executor, card and handlers.
@@ -497,6 +548,7 @@ func (h *Hub) SetSpaces(list []config.Space) Changes {
 	if len(ch.Added)+len(ch.Removed)+len(ch.Updated) > 0 {
 		h.log.Info("스페이스 목록을 다시 읽었습니다", "added", ch.Added, "removed", ch.Removed, "updated", ch.Updated)
 		h.kickDirectory()
+		h.emitEvent("space.updated", ch)
 	}
 	return ch
 }
@@ -762,8 +814,8 @@ func (c *callerInterceptor) Before(ctx context.Context, callCtx *a2asrv.CallCont
 		m := *send.Message
 		m.Metadata = make(map[string]any, len(send.Message.Metadata)+3)
 		for k, v := range send.Message.Metadata {
-			// Another hub can't speak for this hub: only its hop count and declared maxSpend are kept.
-			if who.remote && strings.HasPrefix(k, "axpace/") && k != executor.MetaHops && k != executor.MetaCredits {
+			// Another hub can't speak for this hub: only its hop count, maxSpend, and escrow holdId are kept.
+			if who.remote && strings.HasPrefix(k, "axpace/") && k != executor.MetaHops && k != executor.MetaCredits && k != executor.MetaHoldID {
 				continue
 			}
 			m.Metadata[k] = v
@@ -958,14 +1010,18 @@ func (h *Hub) remoteA2ADialer(sc config.Space) (func(context.Context, string) (e
 
 // SpaceInfo is returned by GET /axpace/api/spaces.
 type SpaceInfo struct {
-	Name        string `json:"name"`
-	Runner      string `json:"runner"`
-	Cwd         string `json:"cwd,omitempty"`
-	RemoteURL   string `json:"remoteUrl,omitempty"`
-	Description string `json:"description"`
-	URL         string `json:"url"`
+	Name        string   `json:"name"`
+	Runner      string   `json:"runner"`
+	Cwd         string   `json:"cwd,omitempty"`
+	Model       string   `json:"model,omitempty"`
+	Bin         string   `json:"bin,omitempty"`
+	Args        []string `json:"args,omitempty"`
+	RemoteURL   string   `json:"remoteUrl,omitempty"`
+	Description string   `json:"description"`
+	URL         string   `json:"url"`
 	// PublicURL is set for a published space: the address other people use.
-	PublicURL string `json:"publicUrl,omitempty"`
+	PublicURL string          `json:"publicUrl,omitempty"`
+	Publish   *config.Publish `json:"publish,omitempty"`
 }
 
 // TaskInfo is returned by the task endpoints.
@@ -980,9 +1036,13 @@ type HubInfo struct {
 	Socket string   `json:"socket"`
 	Spaces []string `json:"spaces"`
 	// PublicURL is the tunnel address of the public entrance, if open.
-	PublicURL string   `json:"publicUrl,omitempty"`
-	Name      string   `json:"name,omitempty"`
-	Published []string `json:"published,omitempty"`
+	PublicURL        string   `json:"publicUrl,omitempty"`
+	Name             string   `json:"name,omitempty"`
+	Published        []string `json:"published,omitempty"`
+	RelayURL         string   `json:"relayUrl,omitempty"`
+	DirectoryURL     string   `json:"directoryUrl,omitempty"`
+	LedgerURL        string   `json:"ledgerUrl,omitempty"`
+	PendingApprovals int      `json:"pendingApprovals"`
 }
 
 func (h *Hub) names() []string {
@@ -1019,7 +1079,18 @@ func (h *Hub) handleRelayStatus(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *Hub) handleHub(w http.ResponseWriter, r *http.Request) {
-	info := HubInfo{HubID: h.opts.HubID, Socket: h.opts.Socket, Spaces: h.names(), Name: h.opts.Public.Name}
+	info := HubInfo{
+		HubID:        h.opts.HubID,
+		Socket:       h.opts.Socket,
+		Spaces:       h.names(),
+		Name:         h.opts.Public.Name,
+		RelayURL:     h.RelayStatus().RelayURL,
+		DirectoryURL: h.dir.config().URL,
+		LedgerURL:    h.ledgerURL(),
+	}
+	if list, err := h.opts.DB.PendingApprovals(r.Context()); err == nil {
+		info.PendingApprovals = len(list)
+	}
 	if h.PublicEnabled() {
 		info.PublicURL = strings.TrimRight(h.opts.Public.URL, "/")
 		for _, s := range h.publishedSpaces() {
@@ -1029,6 +1100,25 @@ func (h *Hub) handleHub(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, info)
 }
 
+func (h *Hub) spaceInfo(n string, s *space) SpaceInfo {
+	info := SpaceInfo{
+		Name:        n,
+		Runner:      s.cfg.Runner,
+		Cwd:         s.cfg.Cwd,
+		Model:       s.cfg.Model,
+		Bin:         s.cfg.Bin,
+		Args:        s.cfg.Args,
+		RemoteURL:   s.cfg.URL,
+		Description: s.card.Description,
+		URL:         h.SpaceURL(n),
+		Publish:     s.cfg.Publish,
+	}
+	if s.pubCard != nil {
+		info.PublicURL = s.pubCard.SupportedInterfaces[0].URL
+	}
+	return info
+}
+
 func (h *Hub) handleSpaces(w http.ResponseWriter, r *http.Request) {
 	out := []SpaceInfo{}
 	for _, n := range h.names() {
@@ -1036,11 +1126,7 @@ func (h *Hub) handleSpaces(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			continue
 		}
-		info := SpaceInfo{Name: n, Runner: s.cfg.Runner, Cwd: s.cfg.Cwd, RemoteURL: s.cfg.URL, Description: s.card.Description, URL: h.SpaceURL(n)}
-		if s.pubCard != nil {
-			info.PublicURL = s.pubCard.SupportedInterfaces[0].URL
-		}
-		out = append(out, info)
+		out = append(out, h.spaceInfo(n, s))
 	}
 	writeJSON(w, http.StatusOK, out)
 }

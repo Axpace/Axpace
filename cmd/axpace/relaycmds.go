@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -147,7 +148,7 @@ func newRelayOffCmd() *cobra.Command {
 }
 
 func newRelayServeCmd() *cobra.Command {
-	var listen, selfURL string
+	var listen, selfURL, metricsToken string
 	var maxHubs int
 	cmd := &cobra.Command{
 		Use:     "serve",
@@ -164,8 +165,12 @@ func newRelayServeCmd() *cobra.Command {
 			if err := checkPublicURL(selfURL); err != nil {
 				return err
 			}
+			if metricsToken == "" {
+				metricsToken = strings.TrimSpace(os.Getenv("AXPACE_METRICS_TOKEN"))
+			}
 			rs := relay.NewServer(selfURL)
 			rs.MaxHubs = maxHubs
+			rs.MetricsToken = metricsToken
 			rs.Log = slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelInfo}))
 			defer rs.Close()
 
@@ -204,5 +209,6 @@ func newRelayServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:7795", "듣는 주소")
 	cmd.Flags().StringVar(&selfURL, "url", "", "이 중계 서버의 공개 주소 (필수)")
 	cmd.Flags().IntVar(&maxHubs, "max-hubs", 0, "최대 동시 연결 허브 수 (0: 무제한)")
+	cmd.Flags().StringVar(&metricsToken, "metrics-token", "", "/metrics Prometheus 인증 토큰 (또는 AXPACE_METRICS_TOKEN)")
 	return cmd
 }

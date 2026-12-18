@@ -26,6 +26,8 @@ const (
 	MetaProposal = "axpace/proposal"
 	// MetaCredits is the most the requester will pay, in credits (always 0 for now, design §8).
 	MetaCredits = "axpace/credits/maxSpend"
+	// MetaHoldID carries an optional escrow hold ID reserved on the central ledger.
+	MetaHoldID = "axpace/credits/holdId"
 	// MetaFromAgent is the requesting agent on the other hub (informational).
 	MetaFromAgent = "axpace/fromAgent"
 )

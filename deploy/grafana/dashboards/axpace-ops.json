@@ -1,0 +1,217 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "title": "Platform & Directory Overview",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 1 },
+      "id": 1,
+      "targets": [{ "expr": "axpace_directory_hubs_active", "refId": "A" }],
+      "title": "Active Directory Hubs",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 1 },
+      "id": 2,
+      "targets": [{ "expr": "axpace_directory_agents_active", "refId": "A" }],
+      "title": "Registered Agents",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 1 },
+      "id": 3,
+      "targets": [{ "expr": "axpace_relay_connected_hubs", "refId": "A" }],
+      "title": "Relay Public Tunnels",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 1 },
+      "id": 4,
+      "targets": [{ "expr": "axpace_relay_control_hubs", "refId": "A" }],
+      "title": "Relay Control Tunnels",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 1 },
+      "id": 5,
+      "targets": [{ "expr": "axpace_ledger_active_holds", "refId": "A" }],
+      "title": "Active Escrow Holds",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 1 },
+      "id": 6,
+      "targets": [{ "expr": "axpace_platform_users_total", "refId": "A" }],
+      "title": "Platform Users",
+      "type": "stat"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 },
+      "id": 101,
+      "title": "Directory & Relay Traffic",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 6 },
+      "id": 7,
+      "targets": [
+        {
+          "expr": "sum by (endpoint, status) (rate(axpace_directory_requests_total[5m]))",
+          "legendFormat": "{{endpoint}} ({{status}})",
+          "refId": "A"
+        }
+      ],
+      "title": "Directory Requests / sec",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 6 },
+      "id": 8,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, channel) (rate(axpace_relay_proxy_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95 {{channel}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Relay Proxy p95 Latency",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 13 },
+      "id": 9,
+      "targets": [
+        {
+          "expr": "sum by (channel, status) (rate(axpace_relay_proxy_requests_total[5m]))",
+          "legendFormat": "{{channel}} ({{status}})",
+          "refId": "A"
+        }
+      ],
+      "title": "Relay Proxy Requests / sec",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 13 },
+      "id": 10,
+      "targets": [
+        {
+          "expr": "sum by (bucket) (increase(axpace_directory_rate_limited_total[15m]))",
+          "legendFormat": "{{bucket}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Directory Rate Limit Rejections (15m)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 20 },
+      "id": 102,
+      "title": "Credits Ledger, Web Orders & Hub Gate",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 21 },
+      "id": 11,
+      "targets": [
+        {
+          "expr": "sum by (op, result) (increase(axpace_ledger_operations_total[15m]))",
+          "legendFormat": "{{op}} ({{result}})",
+          "refId": "A"
+        }
+      ],
+      "title": "Ledger Operations (15m)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 21 },
+      "id": 12,
+      "targets": [
+        {
+          "expr": "sum by (state) (axpace_platform_orders_total)",
+          "legendFormat": "{{state}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Web Outsourcing Orders by State",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 21 },
+      "id": 13,
+      "targets": [
+        {
+          "expr": "sum by (space, decision) (increase(axpace_hub_gate_requests_total[15m]))",
+          "legendFormat": "{{space}} ({{decision}})",
+          "refId": "A"
+        }
+      ],
+      "title": "Hub Gate Decisions (15m)",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "15s",
+  "schemaVersion": 39,
+  "style": "dark",
+  "tags": ["axpace", "a2a", "observability"],
+  "templating": { "list": [] },
+  "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {},
+  "timezone": "",
+  "title": "Axpace Operations & Hub Telemetry",
+  "uid": "axpace-ops",
+  "version": 1
+}

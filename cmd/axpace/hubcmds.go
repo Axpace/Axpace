@@ -60,7 +60,7 @@ func newInitCmd() *cobra.Command {
 
 func newServeCmd() *cobra.Command {
 	var socket, tcp, publicURL, publicListen, relayURL string
-	var background bool
+	var background, remoteControl bool
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "허브 실행 (-d: 백그라운드로 띄우고 터미널을 닫아도 계속)",
@@ -91,6 +91,9 @@ func newServeCmd() *cobra.Command {
 				if relayURL != "" {
 					extra = append(extra, "--relay", relayURL)
 				}
+				if remoteControl {
+					extra = append(extra, "--remote-control")
+				}
 				if err := e.startDaemon(cmd.Context(), extra...); err != nil {
 					return err
 				}
@@ -112,6 +115,9 @@ func newServeCmd() *cobra.Command {
 			}
 			if relayURL != "" {
 				e.cfg.Relay.URL = relayURL
+			}
+			if cmd.Flags().Changed("remote-control") {
+				e.cfg.Relay.Control = remoteControl
 			}
 			priv, err := identity.LoadKey(filepath.Join(e.home, config.KeyFile))
 			if err != nil {
@@ -198,6 +204,9 @@ func newServeCmd() *cobra.Command {
 					c.Directory.URL = c.Directory.EffectiveURL(directory.DefaultURL)
 					return c, nil
 				},
+				SaveConfig: func(c *config.Config) error {
+					return config.Save(e.home, c)
+				},
 				Directory: dirCfg,
 				Ledger:    e.cfg.Ledger,
 				Socket:    e.socket, AxpaceBin: exe, HubID: hubID,
@@ -272,6 +281,7 @@ func newServeCmd() *cobra.Command {
 				go func() { errc <- h.ServePublic(ctx, pubLn); cancel() }()
 			}
 			var relayDone chan struct{}
+			var controlDone chan struct{}
 			if useRelay {
 				relayDone = make(chan struct{})
 				rc := &relay.Client{
@@ -287,6 +297,22 @@ func newServeCmd() *cobra.Command {
 						logger.Error("중계 클라이언트 종료", "err", err)
 					}
 				}()
+				if e.cfg.Relay.Control {
+					controlDone = make(chan struct{})
+					cc := &relay.Client{
+						RelayURL: e.cfg.Relay.URL,
+						Key:      priv,
+						Handler:  h.Handler(),
+						Control:  true,
+						Log:      logger.With("component", "relay-control"),
+					}
+					go func() {
+						defer close(controlDone)
+						if err := cc.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+							logger.Error("원격 제어 중계 클라이언트 종료", "err", err)
+						}
+					}()
+				}
 			}
 			var errs []error
 			for range n {
@@ -294,6 +320,9 @@ func newServeCmd() *cobra.Command {
 			}
 			if relayDone != nil {
 				<-relayDone
+			}
+			if controlDone != nil {
+				<-controlDone
 			}
 			return errors.Join(errs...)
 		},
@@ -304,6 +333,7 @@ func newServeCmd() *cobra.Command {
 	cmd.Flags().StringVar(&publicURL, "public", "", "내 터널 주소, 예: https://my-hub.example.com (공개 입구를 엶. config의 public.url)")
 	cmd.Flags().StringVar(&publicListen, "public-listen", "", "공개 입구가 듣는 주소 (기본 127.0.0.1:7780, 터널을 여기로 연결)")
 	cmd.Flags().StringVar(&relayURL, "relay", "", "중계 서버 주소, 예: https://relay.example.com (터널 없이 공개 주소 확보)")
+	cmd.Flags().BoolVar(&remoteControl, "remote-control", false, "중계 서버를 통한 웹 대시보드 원격 제어 터널도 함께 열기 (`axpace login` 시 자동 활성)")
 	return cmd
 }
 

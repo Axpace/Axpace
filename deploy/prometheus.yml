@@ -1,0 +1,22 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: axpace-platform
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["platform:7800"]
+    # If AXPACE_METRICS_TOKEN is set on the platform server, uncomment:
+    # authorization:
+    #   type: Bearer
+    #   credentials_file: /etc/prometheus/metrics.token
+
+  # Optional: scrape a local Axpace hub running with --tcp 127.0.0.1:7777
+  # - job_name: axpace-local-hub
+  #   metrics_path: /axpace/api/metrics
+  #   authorization:
+  #     type: Bearer
+  #     credentials: "<paste output of `axpace token`>"
+  #   static_configs:
+  #     - targets: ["host.docker.internal:7777"]

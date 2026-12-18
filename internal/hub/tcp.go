@@ -5,11 +5,50 @@ import (
 	"crypto/subtle"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 )
+
+// DefaultAllowedOrigins lists browser origins allowed to call the loopback TCP listener.
+var DefaultAllowedOrigins = []string{
+	"https://axpace.app",
+	"https://www.axpace.app",
+	"http://localhost:5173",
+	"http://127.0.0.1:5173",
+	"http://localhost:4173",
+	"http://127.0.0.1:4173",
+}
+
+func envAllowedOrigins() []string {
+	out := append([]string(nil), DefaultAllowedOrigins...)
+	raw := strings.TrimSpace(os.Getenv("AXPACE_CORS_ORIGINS"))
+	if raw == "" {
+		return out
+	}
+	for _, part := range strings.Split(raw, ",") {
+		if o := strings.TrimRight(strings.TrimSpace(part), "/"); o != "" {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+func originAllowed(origin string, allowed []string) bool {
+	if origin == "" {
+		return false
+	}
+	norm := strings.TrimRight(strings.TrimSpace(origin), "/")
+	for _, a := range allowed {
+		a = strings.TrimRight(strings.TrimSpace(a), "/")
+		if a == "*" || strings.EqualFold(norm, a) {
+			return true
+		}
+	}
+	return false
+}
 
 // The Unix socket is the default way in. The TCP listener is an opt-in for ordinary A2A tools
 // (A2A Inspector, SDK sample clients) that only speak http://host:port. Because any local process
@@ -18,12 +57,41 @@ import (
 
 type baseURLKey struct{}
 
-// TCPHandler wraps the hub for the TCP listener.
+// TCPHandler wraps the hub for the TCP listener using DefaultAllowedOrigins and AXPACE_CORS_ORIGINS.
 func (h *Hub) TCPHandler(token string) http.Handler {
+	return h.TCPHandlerWithOrigins(token, envAllowedOrigins())
+}
+
+// TCPHandlerWithOrigins wraps the hub for the TCP listener with an explicit CORS origin allowlist.
+func (h *Hub) TCPHandlerWithOrigins(token string, allowedOrigins []string) http.Handler {
 	want := []byte("Bearer " + token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !loopbackHost(r.Host) {
 			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			if !originAllowed(origin, allowedOrigins) {
+				if r.Method == http.MethodOptions {
+					http.Error(w, "forbidden origin", http.StatusForbidden)
+					return
+				}
+			} else {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Add("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept")
+				if strings.EqualFold(r.Header.Get("Access-Control-Request-Private-Network"), "true") {
+					w.Header().Set("Access-Control-Allow-Private-Network", "true")
+				}
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			}
+		} else if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		ctx := context.WithValue(r.Context(), baseURLKey{}, "http://"+r.Host)
