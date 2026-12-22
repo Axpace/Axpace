@@ -123,6 +123,7 @@ func runCLI(t *testing.T, home, sock string, args ...string) string {
 	t.Helper()
 	t.Setenv("AXPACE_HOME", home)
 	t.Setenv("AXPACE_SOCKET", sock)
+	t.Setenv("AXPACE_LANG", "en")
 	cmd := newRoot()
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
@@ -461,7 +462,7 @@ func TestSpaceCLIAndAgentRemoved(t *testing.T) {
 	runCLI(t, home, "", "init")
 
 	addOut := runCLI(t, home, "", "space", "add", "review", "--runner", "claude", "--cwd", workDir, "--description", "리뷰 공간")
-	if !strings.Contains(addOut, "등록했습니다: review (claude)") {
+	if !strings.Contains(addOut, "Added: review (claude)") {
 		t.Fatalf("space add output = %q", addOut)
 	}
 	listOut := runCLI(t, home, "", "space", "list")
@@ -469,7 +470,7 @@ func TestSpaceCLIAndAgentRemoved(t *testing.T) {
 		t.Fatalf("space list output = %q", listOut)
 	}
 	rmOut := runCLI(t, home, "", "space", "rm", "review")
-	if !strings.Contains(rmOut, "삭제했습니다: review") {
+	if !strings.Contains(rmOut, "Removed: review") {
 		t.Fatalf("space rm output = %q", rmOut)
 	}
 

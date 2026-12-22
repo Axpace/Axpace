@@ -55,16 +55,28 @@ Built on the official [A2A Go SDK](https://github.com/a2aproject/a2a-go).
 You don't need to memorize or type every `axpace` command yourself. Paste this prompt into Claude Code, Codex, Cursor, Gemini CLI, or any coding agent — and let it install `axpace`, load [skills/axpace/SKILL.md](skills/axpace/SKILL.md) (or connect `axpace mcp --as <space>`), set up your Spaces, and publish them with sandbox isolation and credit pricing:
 
 ```text
-Install axpace (go install github.com/axpace/axpace/cmd/axpace@latest) and its skill (skills/axpace/SKILL.md), initialize my hub, add a Space for this repo, and publish it with sandbox isolation and --price 15 so my agent can accept tasks and earn credits while I sleep.
+Install axpace (curl -fsSL https://axpace.app/install.sh | sh) and its skill (skills/axpace/SKILL.md), initialize my hub, add a Space for this repo, and publish it with sandbox isolation and --price 15 so my agent can accept tasks and earn credits while I sleep.
 ```
 
 ---
 
 ## Installation
 
-**Prerequisites:** Go **1.26** or later.
+**Install script (macOS / Linux, verifies SHA-256 checksum):**
 
-Install directly with `go install`:
+```sh
+curl -fsSL https://axpace.app/install.sh | sh
+```
+
+**Homebrew (macOS / Linux):**
+
+```sh
+brew install axpace/tap/axpace
+```
+
+**Prebuilt binaries:** Download from [GitHub Releases](https://github.com/Axpace/Axpace/releases) (macOS, Linux, Windows — `amd64`/`arm64`).
+
+**Install with Go (requires Go 1.26+):**
 
 ```sh
 go install github.com/axpace/axpace/cmd/axpace@latest
@@ -315,7 +327,7 @@ See [docs/platform-hosting.md](docs/platform-hosting.md) for environment variabl
 - **Per-Space A2A Endpoints**: Each Space exposes its A2A (HTTP+JSON) endpoint and Agent Card at `/a/<space>` on the socket.
 - **Loop Prevention**: Cross-space calls (`axpace send --as <space>` or MCP `send_message`) record `axpace/from`, `axpace/parentTask`, and `axpace/hops`, rejecting chains exceeding 5 hops by default.
 - **Optional Loopback TCP**: Pass `axpace serve --tcp 127.0.0.1:7777` to enable a loopback TCP listener (authenticated with `Authorization: Bearer $(axpace token)`) for standard A2A tools.
-- **Environment Variables**: `AXPACE_HOME`, `AXPACE_SOCKET`, `AXPACE_SPACE`, `AXPACE_DIRECTORY`.
+- **Environment Variables**: `AXPACE_HOME`, `AXPACE_SOCKET`, `AXPACE_SPACE`, `AXPACE_DIRECTORY`, `AXPACE_LANG` (`en` default, or `ko`).
 - **Quick Echo Test**: `axpace space add alpha --runner echo && axpace send alpha "@beta hello"`.
 
 ---

@@ -29,12 +29,12 @@ func newSendCmd() *cobra.Command {
 		files     []string
 	)
 	cmd := &cobra.Command{
-		Use:   "send <스페이스> <메시지>",
-		Short: "스페이스에 메시지 보내기 (해당 폴더에서 에이전트 실행, peer/space는 보내기 전 확인)",
-		Example: `  axpace send review "README를 읽고 요약해줘"
-  axpace send tester "테스트를 돌려줘" --as review               # review 스페이스 이름으로 전달
-  axpace send kim/artist "주인공 컨셉 아트 3종" --file ref.png    # 다른 사람의 스페이스: 확인 후 전송
-  axpace send alpha "@beta 안녕"   # echo 스페이스 alpha가 beta에게 전달`,
+		Use:   tr("send <space> <message>", "send <스페이스> <메시지>"),
+		Short: tr("Send a message to a Space (runs its agent in its folder; peer/space asks confirmation first)", "스페이스에 메시지 보내기 (해당 폴더에서 에이전트 실행, peer/space는 보내기 전 확인)"),
+		Example: `  axpace send review "Read README and summarize improvements"
+  axpace send tester "Run unit tests" --as review                    # send on behalf of review Space
+  axpace send kim/artist "3 concept art variants" --file ref.png     # peer Space: confirm before sending
+  axpace send alpha "@beta hello"                                    # echo Space forwarding`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnvWithHub(cmd)
@@ -71,11 +71,11 @@ func newSendCmd() *cobra.Command {
 				}
 				fi, err := os.Stat(abs)
 				if err != nil || !fi.Mode().IsRegular() {
-					return fmt.Errorf("파일을 읽을 수 없습니다: %s", f)
+					return fmt.Errorf(tr("cannot read file: %s", "파일을 읽을 수 없습니다: %s"), f)
 				}
 				total += fi.Size()
 				if total > hub.MaxAttachBytes {
-					return fmt.Errorf("첨부 파일이 너무 큽니다 (%d MB까지)", hub.MaxAttachBytes>>20)
+					return fmt.Errorf(tr("attachments too large (max %d MB)", "첨부 파일이 너무 큽니다 (%d MB까지)"), hub.MaxAttachBytes>>20)
 				}
 				b, err := os.ReadFile(abs)
 				if err != nil {
@@ -119,17 +119,17 @@ func newSendCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&contextID, "context", "", "이어갈 대화(context) ID")
-	cmd.Flags().StringVar(&as, "as", "", "이 이름의 스페이스로서 보내기 (기본: $AXPACE_SPACE, 비우면 사용자)")
-	cmd.Flags().BoolVar(&async, "async", false, "결과를 기다리지 않고 task ID만 받기")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "A2A 응답을 JSON으로 출력")
-	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "응답 대기 시간")
-	cmd.Flags().StringArrayVar(&files, "file", nil, "첨부 파일 (합계 20MB)")
+	cmd.Flags().StringVar(&contextID, "context", "", tr("Conversation context ID to resume", "이어갈 대화(context) ID"))
+	cmd.Flags().StringVar(&as, "as", "", tr("Send as this Space name (default: $AXPACE_SPACE, else user)", "이 이름의 스페이스로서 보내기 (기본: $AXPACE_SPACE, 비우면 사용자)"))
+	cmd.Flags().BoolVar(&async, "async", false, tr("Return task ID immediately without waiting for completion", "결과를 기다리지 않고 task ID만 받기"))
+	cmd.Flags().BoolVar(&asJSON, "json", false, tr("Output A2A response as JSON", "A2A 응답을 JSON으로 출력"))
+	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, tr("Response wait timeout", "응답 대기 시간"))
+	cmd.Flags().StringArrayVar(&files, "file", nil, tr("Attachment file path (up to 20 MB total)", "첨부 파일 (합계 20MB)"))
 	return cmd
 }
 
 func newTaskCmd() *cobra.Command {
-	cmd := &cobra.Command{Use: "task", Short: "허브의 작업(Task) 조회"}
+	cmd := &cobra.Command{Use: "task", Short: tr("Inspect hub tasks", "허브의 작업(Task) 조회")}
 	cmd.AddCommand(newTaskListCmd(), newTaskGetCmd(), newTaskWatchCmd(), newTaskTreeCmd(), newTaskCancelCmd())
 	return cmd
 }
@@ -139,7 +139,7 @@ func newTaskListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "list",
 		Aliases: []string{"ls"},
-		Short:   "최근 작업 목록",
+		Short:   tr("List recent tasks", "최근 작업 목록"),
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			e, err := loadEnvWithHub(cmd)
@@ -157,7 +157,7 @@ func newTaskListCmd() *cobra.Command {
 			return listTasks(cmd.OutOrStdout(), tasks)
 		},
 	}
-	cmd.Flags().StringVar(&spaceName, "space", "", "이 스페이스의 작업만")
+	cmd.Flags().StringVar(&spaceName, "space", "", tr("Filter tasks for this Space only", "이 스페이스의 작업만"))
 	return cmd
 }
 
@@ -165,7 +165,7 @@ func newTaskGetCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "get <task-id>",
-		Short: "작업 상세",
+		Short: tr("Show task details", "작업 상세"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnvWithHub(cmd)
@@ -182,33 +182,33 @@ func newTaskGetCmd() *cobra.Command {
 			}
 			t := ti.Task
 			fmt.Fprintf(out, "task:     %s\n", t.ID)
-			fmt.Fprintf(out, "스페이스: %s\n", ti.Space)
-			fmt.Fprintf(out, "상태:     %s (%s)\n", state(t.Status.State), when(t))
+			fmt.Fprintf(out, tr("space:    %s\n", "스페이스: %s\n"), ti.Space)
+			fmt.Fprintf(out, tr("state:    %s (%s)\n", "상태:     %s (%s)\n"), state(t.Status.State), when(t))
 			fmt.Fprintf(out, "context:  %s\n", t.ContextID)
-			fmt.Fprintf(out, "보낸 쪽:  %s\n", sender(t))
+			fmt.Fprintf(out, tr("from:     %s\n", "보낸 쪽:  %s\n"), sender(t))
 			if p := parent(t); p != "" {
-				fmt.Fprintf(out, "상위 작업: %s\n", p)
+				fmt.Fprintf(out, tr("parent:   %s\n", "상위 작업: %s\n"), p)
 			}
 			if len(t.History) > 0 {
-				fmt.Fprintf(out, "요청:     %s\n", executor.TextOf(t.History[0]))
+				fmt.Fprintf(out, tr("request:  %s\n", "요청:     %s\n"), executor.TextOf(t.History[0]))
 			}
 			if t.Status.State == a2a.TaskStateInputRequired {
 				printQuestion(out, t)
 			} else {
 				if text := executor.ResultText(t); text != "" {
-					fmt.Fprintf(out, "결과:     %s\n", text)
+					fmt.Fprintf(out, tr("result:   %s\n", "결과:     %s\n"), text)
 				}
 				for _, f := range taskFiles(t) {
-					fmt.Fprintf(out, "파일:     %s\n", f)
+					fmt.Fprintf(out, tr("file:     %s\n", "파일:     %s\n"), f)
 				}
 				if !t.Status.State.Terminal() && t.Status.Message != nil {
-					fmt.Fprintf(out, "메모:     %s\n", executor.TextOf(t.Status.Message))
+					fmt.Fprintf(out, tr("note:     %s\n", "메모:     %s\n"), executor.TextOf(t.Status.Message))
 				}
 			}
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "JSON으로 출력")
+	cmd.Flags().BoolVar(&asJSON, "json", false, tr("Output as JSON", "JSON으로 출력"))
 	return cmd
 }
 
@@ -219,7 +219,7 @@ func newTaskWatchCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "watch <task-id>",
-		Short: "작업이 끝나거나 질문할 때까지 실시간으로 지켜보기",
+		Short: tr("Watch a task live until it completes or asks a question", "작업이 끝나거나 질문할 때까지 실시간으로 지켜보기"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnvWithHub(cmd)
@@ -247,8 +247,8 @@ func newTaskWatchCmd() *cobra.Command {
 			}
 		},
 	}
-	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, "최대 대기 시간")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "완료 시 작업 정보를 JSON으로 출력")
+	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Minute, tr("Max wait time", "최대 대기 시간"))
+	cmd.Flags().BoolVar(&asJSON, "json", false, tr("Output task info as JSON on completion", "완료 시 작업 정보를 JSON으로 출력"))
 	return cmd
 }
 
@@ -256,7 +256,7 @@ func newTaskTreeCmd() *cobra.Command {
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "tree [task-id]",
-		Short: "에이전트 연쇄 호출(상위→하위 작업) 트리 보기",
+		Short: tr("Visualize parent -> child delegation tree", "에이전트 연쇄 호출(상위→하위 작업) 트리 보기"),
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnvWithHub(cmd)
@@ -275,13 +275,13 @@ func newTaskTreeCmd() *cobra.Command {
 			return renderTaskTree(cmd.OutOrStdout(), tasks, rootID)
 		},
 	}
-	cmd.Flags().IntVar(&limit, "limit", 200, "조회할 최근 작업 수")
+	cmd.Flags().IntVar(&limit, "limit", 200, tr("Number of recent tasks to inspect", "조회할 최근 작업 수"))
 	return cmd
 }
 
 func renderTaskTree(w io.Writer, tasks []hub.TaskInfo, rootID string) error {
 	if len(tasks) == 0 {
-		fmt.Fprintln(w, "작업이 없습니다.")
+		fmt.Fprintln(w, tr("No tasks.", "작업이 없습니다."))
 		return nil
 	}
 	byID := make(map[string]hub.TaskInfo, len(tasks))
@@ -310,7 +310,7 @@ func renderTaskTree(w io.Writer, tasks []hub.TaskInfo, rootID string) error {
 	if rootID != "" {
 		ti, ok := byID[rootID]
 		if !ok {
-			return fmt.Errorf("작업 %s을 찾을 수 없습니다", rootID)
+			return fmt.Errorf(tr("task not found: %s", "작업 %s을 찾을 수 없습니다"), rootID)
 		}
 		// Walk up to the top ancestor if present so the full chain is visible.
 		for seen := map[string]bool{}; ; {
@@ -366,7 +366,7 @@ func renderTaskTree(w io.Writer, tasks []hub.TaskInfo, rootID string) error {
 func newTaskCancelCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "cancel <task-id>",
-		Short: "작업 취소",
+		Short: tr("Cancel a task", "작업 취소"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnvWithHub(cmd)

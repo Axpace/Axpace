@@ -46,7 +46,7 @@ func loadEnvWithHub(cmd *cobra.Command) (*env, error) {
 func (e *env) admin(ctx context.Context, path string, out any) error {
 	if err := hub.Admin(ctx, e.socket, path, out); err != nil {
 		if errors.Is(err, hub.ErrNotFound) {
-			return errors.New("찾을 수 없습니다")
+			return errors.New(tr("not found", "찾을 수 없습니다"))
 		}
 		return hubDown(err)
 	}
@@ -64,7 +64,7 @@ func (e *env) adminDo(ctx context.Context, method, path string, body, out any) e
 // hubDown turns "no socket" / "connection refused" into a hint to start the hub.
 func hubDown(err error) error {
 	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) {
-		return errors.New("허브에 연결할 수 없습니다. `axpace serve`가 실행 중인지 확인하세요")
+		return errors.New(tr("cannot connect to hub. Check that `axpace serve` is running", "허브에 연결할 수 없습니다. `axpace serve`가 실행 중인지 확인하세요"))
 	}
 	return err
 }
