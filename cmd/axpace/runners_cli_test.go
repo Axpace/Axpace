@@ -49,14 +49,14 @@ func TestRunnerCommandsAndSpacePublishPolicy(t *testing.T) {
 		"--result-field", "result",
 		"--session-field", "session_id",
 	)
-	if !strings.Contains(initOut, "커스텀 러너를 등록했습니다: qwen") {
+	if !strings.Contains(initOut, "Registered custom runner: qwen") {
 		t.Fatalf("unexpected runner init output: %s", initOut)
 	}
 	if _, err := os.Stat(filepath.Join(home, config.RunnersDir, "qwen.yaml")); err != nil {
 		t.Fatalf("expected qwen.yaml to exist: %v", err)
 	}
 	listAfter := runCLI(t, home, "", "runner", "list")
-	if !strings.Contains(listAfter, "qwen") || !strings.Contains(listAfter, "커스텀 YAML") {
+	if !strings.Contains(listAfter, "qwen") || !strings.Contains(listAfter, "custom YAML") {
 		t.Fatalf("runner list missing custom qwen runner:\n%s", listAfter)
 	}
 
@@ -71,7 +71,7 @@ func TestRunnerCommandsAndSpacePublishPolicy(t *testing.T) {
 
 	// 4. space publish: agy allows default process isolation; gemini/exec/custom require sandbox or container.
 	pubAgy := runCLI(t, home, "", "space", "publish", "antigravity", "--skill", "AGY coding")
-	if !strings.Contains(pubAgy, "공개했습니다: antigravity") {
+	if !strings.Contains(pubAgy, "Published: antigravity") {
 		t.Fatalf("expected agy publish to succeed: %s", pubAgy)
 	}
 	for _, name := range []string{"gem", "custom-exec", "qwen-space"} {
@@ -79,14 +79,14 @@ func TestRunnerCommandsAndSpacePublishPolicy(t *testing.T) {
 			t.Fatalf("expected space publish %s without sandbox/container to fail", name)
 		}
 		pubOut := runCLI(t, home, "", "space", "publish", name, "--skill", "Test", "--isolation", "sandbox")
-		if !strings.Contains(pubOut, "공개했습니다: "+name) {
+		if !strings.Contains(pubOut, "Published: "+name) {
 			t.Fatalf("expected space publish %s with --isolation sandbox to succeed: %s", name, pubOut)
 		}
 	}
 
 	// 5. runner rm removes the custom YAML runner.
 	rmOut := runCLI(t, home, "", "runner", "rm", "qwen")
-	if !strings.Contains(rmOut, "커스텀 러너를 삭제했습니다: qwen") {
+	if !strings.Contains(rmOut, "Removed custom runner: qwen") {
 		t.Fatalf("unexpected runner rm output: %s", rmOut)
 	}
 }
