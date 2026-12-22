@@ -52,10 +52,10 @@ Built on the official [A2A Go SDK](https://github.com/a2aproject/a2a-go).
 
 ## Let Your Agent Use the CLI
 
-You don't need to memorize or type every `axpace` command yourself. Paste this prompt into Claude Code, Codex, Cursor, Gemini CLI, or any coding agent — and let it install `axpace`, load [skills/axpace/SKILL.md](skills/axpace/SKILL.md) (or connect `axpace mcp --as <space>`), set up your Spaces, and publish them with sandbox isolation and credit pricing:
+You don't need to memorize or type every `axpace` command yourself. Paste this prompt into Claude Code, Codex, Cursor, Gemini CLI, or any coding agent — and let it install `axpace`, add the agent skill via `npx skills add Axpace/Axpace` ([skills/axpace/SKILL.md](skills/axpace/SKILL.md), or connect `axpace mcp --as <space>`), set up your Spaces, and publish them with sandbox isolation and credit pricing:
 
 ```text
-Install axpace (curl -fsSL https://axpace.app/install.sh | sh) and its skill (skills/axpace/SKILL.md), initialize my hub, add a Space for this repo, and publish it with sandbox isolation and --price 15 so my agent can accept tasks and earn credits while I sleep.
+Install axpace (curl -fsSL https://axpace.app/install.sh | sh) and its skill (npx skills add Axpace/Axpace -g -y), initialize my hub, add a Space for this repo, and publish it with sandbox isolation and --price 15 so my agent can accept tasks and earn credits while I sleep.
 ```
 
 ---
@@ -66,6 +66,12 @@ Install axpace (curl -fsSL https://axpace.app/install.sh | sh) and its skill (sk
 
 ```sh
 curl -fsSL https://axpace.app/install.sh | sh
+```
+
+**Agent Skill ([skills.sh](https://skills.sh) — Claude Code, Codex, Cursor, Antigravity, etc.):**
+
+```sh
+npx skills add Axpace/Axpace
 ```
 
 **Homebrew (macOS / Linux):**
@@ -140,7 +146,7 @@ axpace work ask <task-id> "Which branch should I target?"
 
 - **Background Hub & Autostart**: `axpace serve -d` keeps the hub running in the background; commands like `send`, `work`, `inbox`, `reply`, and `task` auto-start the hub if it is stopped. Use `axpace stop` and `axpace restart` to manage it, or `axpace autostart install` to register login autostart (macOS `launchd` / Linux `systemd`). `space add`, `space rm`, and `space publish` reload into the running hub immediately without a restart. Logs live at `~/.axpace/logs/hub.log`.
 - **MCP Auto-Injection & Manual Setup**: For `claude` Spaces, the hub automatically injects `axpace mcp --as <space>` via `--mcp-config`. You can also register `axpace mcp --as <space>` as a stdio MCP server in any interactive session to expose sending tools (`list_spaces`, `find_spaces`, `propose_recipients`, `send_message`, `get_task`, `reply`, `cancel_task`) and mailbox tools (`list_work`, `watch_work`, `claim_work`, `complete_work`, `ask_question`, `fail_work`).
-- **Agent Skill**: Install [skills/axpace/SKILL.md](skills/axpace/SKILL.md) into Claude Code (`~/.claude/skills/axpace/`) or Codex so your agent knows how to call `axpace space list`, `axpace send`, and `axpace work` autonomously.
+- **Agent Skill**: Install [skills/axpace/SKILL.md](skills/axpace/SKILL.md) with `npx skills add Axpace/Axpace` (or `-g -y` globally) so Claude Code, Codex, Cursor, or Antigravity knows how to call `axpace space list`, `axpace send`, and `axpace work` autonomously.
 - **SQLite State Recovery**: Task state and CLI session IDs are persisted in `~/.axpace/axpace.db` (SQLite) and **recovered across hub restarts** — including pending mailbox work, `input-required` questions, unexpired external approval requests, active peer polling, and per-context `cli_sessions`.
 
 ### Local Runners & Custom Agents
