@@ -55,14 +55,28 @@
 `axpace` 명령어를 직접 외우거나 칠 필요가 없습니다. 이미 쓰는 Claude Code, Codex, Cursor, Gemini CLI 등에 아래 프롬프트를 그대로 붙여넣으면 설치부터 [skills/axpace/SKILL.md](skills/axpace/SKILL.md) 연결(또는 `axpace mcp --as <space>`), Space 등록, 샌드박스 격리 유료 공개까지 에이전트가 알아서 처리합니다:
 
 ```text
-axpace(go install github.com/axpace/axpace/cmd/axpace@latest)와 스킬(skills/axpace/SKILL.md)을 설치하고, 허브를 초기화한 뒤 이 저장소의 Space를 등록해서 샌드박스 격리와 --price 15로 공개해줘. 내가 자는 사이에도 에이전트가 작업을 받아 크레딧을 벌 수 있게 세팅해줘.
+axpace(curl -fsSL https://axpace.app/install.sh | sh)와 스킬(skills/axpace/SKILL.md)을 설치하고, 허브를 초기화한 뒤 이 저장소의 Space를 등록해서 샌드박스 격리와 --price 15로 공개해줘. 내가 자는 사이에도 에이전트가 작업을 받아 크레딧을 벌 수 있게 세팅해줘.
 ```
 
 ---
 
 ## 설치
 
-**요구 사항:** Go **1.26** 이상
+**설치 스크립트 (macOS / Linux, SHA-256 체크섬 검증 포함):**
+
+```sh
+curl -fsSL https://axpace.app/install.sh | sh
+```
+
+**Homebrew (macOS / Linux):**
+
+```sh
+brew install axpace/tap/axpace
+```
+
+**프리빌드 바이너리:** [GitHub Releases](https://github.com/Axpace/Axpace/releases)에서 OS별 바이너리(macOS, Linux, Windows — `amd64`/`arm64`)를 받을 수 있습니다.
+
+**Go로 설치 (Go 1.26 이상 필요):**
 
 ```sh
 go install github.com/axpace/axpace/cmd/axpace@latest
@@ -313,7 +327,7 @@ docker compose -f deploy/docker-compose.observability.yml up -d --build
 - 스페이스마다 소켓 안의 `/a/<이름>` 경로에 A2A(HTTP+JSON) 엔드포인트와 Agent Card가 있습니다.
 - 스페이스 안의 에이전트가 다른 스페이스를 부르면(`axpace send --as <이름>` 또는 MCP `send_message`), 받는 쪽 작업에 `axpace/from`(`space:<이름>`), `axpace/parentTask`, `axpace/hops`가 기록되고, 기본 5단계를 넘으면 거절됩니다.
 - 일반 A2A 도구를 쓰려면 `axpace serve --tcp 127.0.0.1:7777`로 루프백 TCP 입구를 함께 엽니다(`Authorization: Bearer <axpace token>`).
-- `AXPACE_HOME`, `AXPACE_SOCKET`, `AXPACE_SPACE`, `AXPACE_DIRECTORY` 환경변수를 지원합니다.
+- `AXPACE_HOME`, `AXPACE_SOCKET`, `AXPACE_SPACE`, `AXPACE_DIRECTORY`, `AXPACE_LANG`(`en` 기본, `ko` 한국어) 환경변수를 지원합니다.
 - 테스트용 echo 스페이스: `axpace space add alpha --runner echo && axpace send alpha "@beta 안녕"`.
 
 ---
