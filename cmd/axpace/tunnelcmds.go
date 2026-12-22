@@ -28,12 +28,14 @@ func newTunnelCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "tunnel",
-		Short: "설치된 터널 도구(cloudflared, ngrok, tailscale)를 감지해 공개 입구 열기",
-		Long: "공개 입구 주소(기본 127.0.0.1:7780)로 연결되는 터널을 띄웁니다.\n" +
-			"PATH에서 cloudflared → ngrok → tailscale 순으로 자동 감지하며, 공개 URL이 출력되면 허브 연결 명령을 안내합니다.",
-		Example: `  axpace tunnel                         # 설치된 도구 자동 감지
-  axpace tunnel --tool cloudflared      # cloudflared 지정
-  axpace tunnel --dry-run               # 실행할 명령만 출력`,
+		Short: tr("Detect installed tunnel tools (cloudflared, ngrok, tailscale) and expose the public entrance", "설치된 터널 도구(cloudflared, ngrok, tailscale)를 감지해 공개 입구 열기"),
+		Long: tr(
+			"Opens a tunnel to the local public listener (default 127.0.0.1:7780).\nAuto-detects cloudflared -> ngrok -> tailscale on PATH and prints the command to connect your hub once a public URL appears.",
+			"공개 입구 주소(기본 127.0.0.1:7780)로 연결되는 터널을 띄웁니다.\nPATH에서 cloudflared → ngrok → tailscale 순으로 자동 감지하며, 공개 URL이 출력되면 허브 연결 명령을 안내합니다.",
+		),
+		Example: `  axpace tunnel                         # auto-detect installed tool
+  axpace tunnel --tool cloudflared      # force cloudflared
+  axpace tunnel --dry-run               # print detected command only`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if listen == "" {
@@ -53,7 +55,7 @@ func newTunnelCmd() *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "터널 도구: %s\n실행 명령: %s\n", picked, strings.Join(argv, " "))
+			fmt.Fprintf(out, tr("Tunnel tool: %s\nCommand: %s\n", "터널 도구: %s\n실행 명령: %s\n"), picked, strings.Join(argv, " "))
 			if dryRun {
 				return nil
 			}
@@ -90,7 +92,7 @@ func newTunnelCmd() *cobra.Command {
 			go func() {
 				select {
 				case u := <-announced:
-					fmt.Fprintf(out, "\n공개 주소 감지: %s\n허브 연결: axpace serve -d --public %s\n\n", u, u)
+					fmt.Fprintf(out, tr("\nPublic URL detected: %s\nConnect hub: axpace serve -d --public %s\n\n", "\n공개 주소 감지: %s\n허브 연결: axpace serve -d --public %s\n\n"), u, u)
 				case <-ctx.Done():
 				}
 			}()
@@ -101,9 +103,9 @@ func newTunnelCmd() *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&tool, "tool", "auto", "터널 도구: auto (기본), cloudflared, ngrok, tailscale")
-	cmd.Flags().StringVar(&listen, "listen", "", "터널이 연결할 로컬 공개 입구 주소 (기본: config의 public.listen 또는 127.0.0.1:7780)")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "터널을 띄우지 않고 감지 결과와 명령어만 출력")
+	cmd.Flags().StringVar(&tool, "tool", "auto", tr("Tunnel tool: auto (default), cloudflared, ngrok, tailscale", "터널 도구: auto (기본), cloudflared, ngrok, tailscale"))
+	cmd.Flags().StringVar(&listen, "listen", "", tr("Local public listener address to forward to (default: public.listen or 127.0.0.1:7780)", "터널이 연결할 로컬 공개 입구 주소 (기본: config의 public.listen 또는 127.0.0.1:7780)"))
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, tr("Print the detected tool and command without starting the tunnel", "터널을 띄우지 않고 감지 결과와 명령어만 출력"))
 	return cmd
 }
 
@@ -115,21 +117,21 @@ func detectTunnelTool(want string, lookPath func(string) (string, error)) (strin
 				return candidate, nil
 			}
 		}
-		return "", errors.New("설치된 터널 도구가 없습니다. cloudflared, ngrok, tailscale 중 하나를 설치하세요 (예: brew install cloudflared)")
+		return "", errors.New(tr("no tunnel tool found. Install cloudflared, ngrok, or tailscale (e.g. brew install cloudflared)", "설치된 터널 도구가 없습니다. cloudflared, ngrok, tailscale 중 하나를 설치하세요 (예: brew install cloudflared)"))
 	case "cloudflared", "ngrok", "tailscale":
 		if _, err := lookPath(want); err != nil {
-			return "", fmt.Errorf("%s가 설치되어 있지 않습니다 (PATH에서 찾을 수 없음)", want)
+			return "", fmt.Errorf(tr("%s is not installed (not found on PATH)", "%s가 설치되어 있지 않습니다 (PATH에서 찾을 수 없음)"), want)
 		}
 		return want, nil
 	default:
-		return "", fmt.Errorf("알 수 없는 터널 도구 %q (auto, cloudflared, ngrok, tailscale)", want)
+		return "", fmt.Errorf(tr("unknown tunnel tool %q (auto, cloudflared, ngrok, tailscale)", "알 수 없는 터널 도구 %q (auto, cloudflared, ngrok, tailscale)"), want)
 	}
 }
 
 func tunnelArgs(tool, listen string) ([]string, error) {
 	host, port, err := net.SplitHostPort(listen)
 	if err != nil {
-		return nil, fmt.Errorf("잘못된 listen 주소 %q (예: 127.0.0.1:7780): %w", listen, err)
+		return nil, fmt.Errorf(tr("invalid listen address %q (e.g. 127.0.0.1:7780): %w", "잘못된 listen 주소 %q (예: 127.0.0.1:7780): %w"), listen, err)
 	}
 	if host == "" {
 		host = "127.0.0.1"
@@ -143,7 +145,7 @@ func tunnelArgs(tool, listen string) ([]string, error) {
 	case "tailscale":
 		return []string{"tailscale", "funnel", port}, nil
 	default:
-		return nil, fmt.Errorf("지원하지 않는 터널 도구: %s", tool)
+		return nil, fmt.Errorf(tr("unsupported tunnel tool: %s", "지원하지 않는 터널 도구: %s"), tool)
 	}
 }
 

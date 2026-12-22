@@ -28,7 +28,7 @@ import (
 func newInitCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "init",
-		Short: "~/.axpace를 만들고 허브 키를 발급",
+		Short: tr("Create ~/.axpace and generate the hub key pair", "~/.axpace를 만들고 허브 키를 발급"),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			home, err := config.Home()
@@ -36,7 +36,7 @@ func newInitCmd() *cobra.Command {
 				return err
 			}
 			if _, err := os.Stat(filepath.Join(home, config.ConfigFile)); err == nil {
-				return fmt.Errorf("이미 초기화되어 있습니다: %s", home)
+				return fmt.Errorf(tr("already initialized: %s", "이미 초기화되어 있습니다: %s"), home)
 			}
 			if err := os.MkdirAll(home, 0o700); err != nil {
 				return err
@@ -50,9 +50,9 @@ func newInitCmd() *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "초기화했습니다: %s\n", home)
-			fmt.Fprintf(out, "허브 ID: %s\n", identity.HubIDOf(priv))
-			fmt.Fprintln(out, "다음: axpace space add review --runner claude --cwd <폴더>, 그리고 axpace serve -d")
+			fmt.Fprintf(out, tr("Initialized: %s\n", "초기화했습니다: %s\n"), home)
+			fmt.Fprintf(out, tr("Hub ID: %s\n", "허브 ID: %s\n"), identity.HubIDOf(priv))
+			fmt.Fprintln(out, tr("Next: axpace space add review --runner claude --cwd <folder>, then axpace serve -d", "다음: axpace space add review --runner claude --cwd <폴더>, 그리고 axpace serve -d"))
 			return nil
 		},
 	}
@@ -63,7 +63,7 @@ func newServeCmd() *cobra.Command {
 	var background, remoteControl bool
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "허브 실행 (-d: 백그라운드로 띄우고 터미널을 닫아도 계속)",
+		Short: tr("Run the hub (-d: run in background after closing the terminal)", "허브 실행 (-d: 백그라운드로 띄우고 터미널을 닫아도 계속)"),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			e, err := loadEnv()
@@ -75,7 +75,7 @@ func newServeCmd() *cobra.Command {
 			}
 			if background {
 				if e.hubRunning(cmd.Context()) {
-					fmt.Fprintf(cmd.OutOrStdout(), "허브가 이미 실행 중입니다: %s\n", e.socket)
+					fmt.Fprintf(cmd.OutOrStdout(), tr("Hub is already running: %s\n", "허브가 이미 실행 중입니다: %s\n"), e.socket)
 					return nil
 				}
 				var extra []string
@@ -97,7 +97,7 @@ func newServeCmd() *cobra.Command {
 				if err := e.startDaemon(cmd.Context(), extra...); err != nil {
 					return err
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "허브를 백그라운드로 켰습니다: %s\n로그: %s\n끄기: axpace stop\n",
+				fmt.Fprintf(cmd.OutOrStdout(), tr("Started hub in the background: %s\nLog:  %s\nStop: axpace stop\n", "허브를 백그라운드로 켰습니다: %s\n로그: %s\n끄기: axpace stop\n"),
 					e.socket, filepath.Join(e.home, config.LogDir, HubLogFile))
 				return nil
 			}
@@ -105,7 +105,7 @@ func newServeCmd() *cobra.Command {
 				e.cfg.TCP = tcp
 			}
 			if publicURL != "" && relayURL != "" {
-				return errors.New("--public과 --relay는 동시에 지정할 수 없습니다")
+				return errors.New(tr("--public and --relay cannot be used together", "--public과 --relay는 동시에 지정할 수 없습니다"))
 			}
 			if publicURL != "" {
 				e.cfg.Public.URL = publicURL
@@ -128,7 +128,7 @@ func newServeCmd() *cobra.Command {
 			useRelay := false
 			if relayURL != "" || (e.cfg.Public.URL == "" && e.cfg.Relay.URL != "") {
 				if err := checkPublicURL(e.cfg.Relay.URL); err != nil {
-					return fmt.Errorf("중계 서버 주소 오류: %w", err)
+					return fmt.Errorf(tr("invalid relay URL: %w", "중계 서버 주소 오류: %w"), err)
 				}
 				e.cfg.Public.URL = relay.HubURL(e.cfg.Relay.URL, hubID)
 				useRelay = true
@@ -169,7 +169,7 @@ func newServeCmd() *cobra.Command {
 					if tcpLn != nil {
 						tcpLn.Close()
 					}
-					return fmt.Errorf("공개 입구를 열 수 없습니다 (%s): %w", e.cfg.Public.Listen, err)
+					return fmt.Errorf(tr("cannot open public listener (%s): %w", "공개 입구를 열 수 없습니다 (%s): %w"), e.cfg.Public.Listen, err)
 				}
 			}
 			closeListeners := func() {
@@ -224,7 +224,7 @@ func newServeCmd() *cobra.Command {
 				closeListeners()
 				return err
 			} else if rep.MailboxRestored+rep.ApprovalsPending+rep.InputRequiredKept+rep.PeersToResume+rep.FailedUnrecovered > 0 {
-				logger.Info("지난 실행의 작업을 복구했습니다",
+				logger.Info(tr("recovered tasks from previous run", "지난 실행의 작업을 복구했습니다"),
 					"mailbox", rep.MailboxRestored, "approvals", rep.ApprovalsPending,
 					"inputRequired", rep.InputRequiredKept, "peers", rep.PeersToResume,
 					"failed", rep.FailedUnrecovered)
@@ -236,24 +236,24 @@ func newServeCmd() *cobra.Command {
 			}()
 
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "Axpace 허브 %s 실행 중: %s\n", hubID, e.socket)
+			fmt.Fprintf(out, tr("Axpace hub %s running: %s\n", "Axpace 허브 %s 실행 중: %s\n"), hubID, e.socket)
 			if tcpLn != nil {
-				fmt.Fprintf(out, "TCP 입구:  http://%s (토큰 필요: axpace token)\n", tcpLn.Addr())
+				fmt.Fprintf(out, tr("TCP listener:    http://%s (token required: axpace token)\n", "TCP 입구:  http://%s (토큰 필요: axpace token)\n"), tcpLn.Addr())
 			}
 			if pubLn != nil {
-				fmt.Fprintf(out, "공개 입구: %s → %s (터널이 이 주소로 연결되어야 합니다)\n", e.cfg.Public.URL, pubLn.Addr())
-				fmt.Fprintf(out, "공유 링크: %s (다른 사람은 axpace peer add %s)\n", e.cfg.Public.URL, e.cfg.Public.URL)
+				fmt.Fprintf(out, tr("Public listener: %s -> %s (point your tunnel here)\n", "공개 입구: %s → %s (터널이 이 주소로 연결되어야 합니다)\n"), e.cfg.Public.URL, pubLn.Addr())
+				fmt.Fprintf(out, tr("Share link:      %s (peers run: axpace peer add %s)\n", "공유 링크: %s (다른 사람은 axpace peer add %s)\n"), e.cfg.Public.URL, e.cfg.Public.URL)
 			} else if useRelay {
-				fmt.Fprintf(out, "중계 터널: %s (아웃바운드 연결, 별도 터널 불필요)\n", e.cfg.Relay.URL)
-				fmt.Fprintf(out, "공유 링크: %s (다른 사람은 axpace peer add %s)\n", e.cfg.Public.URL, e.cfg.Public.URL)
+				fmt.Fprintf(out, tr("Relay tunnel:    %s (outbound only, no extra tunnel needed)\n", "중계 터널: %s (아웃바운드 연결, 별도 터널 불필요)\n"), e.cfg.Relay.URL)
+				fmt.Fprintf(out, tr("Share link:      %s (peers run: axpace peer add %s)\n", "공유 링크: %s (다른 사람은 axpace peer add %s)\n"), e.cfg.Public.URL, e.cfg.Public.URL)
 			}
 			if dirCfg.URL != "" {
-				fmt.Fprintf(out, "디렉터리: %s (공개 스페이스를 올리고 find에서 함께 찾음, 끄기: axpace directory off)\n", dirCfg.URL)
+				fmt.Fprintf(out, tr("Directory:       %s (lists published Spaces & searches in find; disable: axpace directory off)\n", "디렉터리: %s (공개 스페이스를 올리고 find에서 함께 찾음, 끄기: axpace directory off)\n"), dirCfg.URL)
 			}
 			for _, s := range e.cfg.Spaces {
 				pub := ""
 				if s.Publish != nil {
-					pub = "  [공개]"
+					pub = tr("  [published]", "  [공개]")
 				}
 				loc := s.Cwd
 				if loc == "" && s.URL != "" {
@@ -262,7 +262,7 @@ func newServeCmd() *cobra.Command {
 				fmt.Fprintf(out, "  %-16s %-13s %s%s\n", s.Name, s.Runner, loc, pub)
 			}
 			if len(e.cfg.Spaces) == 0 {
-				fmt.Fprintln(out, "  (등록된 스페이스 없음: axpace space add review --runner claude)")
+				fmt.Fprintln(out, tr("  (no Spaces registered: axpace space add review --runner claude)", "  (등록된 스페이스 없음: axpace space add review --runner claude)"))
 			}
 
 			// If one listener fails, stop all.
@@ -294,7 +294,7 @@ func newServeCmd() *cobra.Command {
 				go func() {
 					defer close(relayDone)
 					if err := rc.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-						logger.Error("중계 클라이언트 종료", "err", err)
+						logger.Error(tr("relay client stopped", "중계 클라이언트 종료"), "err", err)
 					}
 				}()
 				if e.cfg.Relay.Control {
@@ -309,7 +309,7 @@ func newServeCmd() *cobra.Command {
 					go func() {
 						defer close(controlDone)
 						if err := cc.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-							logger.Error("원격 제어 중계 클라이언트 종료", "err", err)
+							logger.Error(tr("remote-control relay client stopped", "원격 제어 중계 클라이언트 종료"), "err", err)
 						}
 					}()
 				}
@@ -327,13 +327,13 @@ func newServeCmd() *cobra.Command {
 			return errors.Join(errs...)
 		},
 	}
-	cmd.Flags().BoolVarP(&background, "detach", "d", false, "백그라운드로 실행 (herdr처럼 터미널을 닫아도 계속 돎)")
-	cmd.Flags().StringVar(&socket, "socket", "", "유닉스 소켓 경로 (기본: ~/.axpace/axpace.sock)")
-	cmd.Flags().StringVar(&tcp, "tcp", "", "일반 A2A 도구용 TCP 입구도 열기, 예: 127.0.0.1:7777 (토큰 필요, 루프백만, 기본 꺼짐)")
-	cmd.Flags().StringVar(&publicURL, "public", "", "내 터널 주소, 예: https://my-hub.example.com (공개 입구를 엶. config의 public.url)")
-	cmd.Flags().StringVar(&publicListen, "public-listen", "", "공개 입구가 듣는 주소 (기본 127.0.0.1:7780, 터널을 여기로 연결)")
-	cmd.Flags().StringVar(&relayURL, "relay", "", "중계 서버 주소, 예: https://relay.example.com (터널 없이 공개 주소 확보)")
-	cmd.Flags().BoolVar(&remoteControl, "remote-control", false, "중계 서버를 통한 웹 대시보드 원격 제어 터널도 함께 열기 (`axpace login` 시 자동 활성)")
+	cmd.Flags().BoolVarP(&background, "detach", "d", false, tr("Run in the background (keeps running after terminal closes)", "백그라운드로 실행 (herdr처럼 터미널을 닫아도 계속 돎)"))
+	cmd.Flags().StringVar(&socket, "socket", "", tr("Unix socket path (default: ~/.axpace/axpace.sock)", "유닉스 소켓 경로 (기본: ~/.axpace/axpace.sock)"))
+	cmd.Flags().StringVar(&tcp, "tcp", "", tr("Also open loopback TCP listener for standard A2A tools, e.g. 127.0.0.1:7777 (token required)", "일반 A2A 도구용 TCP 입구도 열기, 예: 127.0.0.1:7777 (토큰 필요, 루프백만, 기본 꺼짐)"))
+	cmd.Flags().StringVar(&publicURL, "public", "", tr("Public tunnel URL, e.g. https://my-hub.example.com (sets public.url)", "내 터널 주소, 예: https://my-hub.example.com (공개 입구를 엶. config의 public.url)"))
+	cmd.Flags().StringVar(&publicListen, "public-listen", "", tr("Public listener address (default 127.0.0.1:7780; point tunnel here)", "공개 입구가 듣는 주소 (기본 127.0.0.1:7780, 터널을 여기로 연결)"))
+	cmd.Flags().StringVar(&relayURL, "relay", "", tr("Relay server URL, e.g. https://relay.example.com (public URL without tunnel)", "중계 서버 주소, 예: https://relay.example.com (터널 없이 공개 주소 확보)"))
+	cmd.Flags().BoolVar(&remoteControl, "remote-control", false, tr("Also open remote-control tunnel for the web dashboard (auto-enabled by `axpace login`)", "중계 서버를 통한 웹 대시보드 원격 제어 터널도 함께 열기 (`axpace login` 시 자동 활성)"))
 	return cmd
 }
 
@@ -342,10 +342,10 @@ func checkPublicURL(s string) error {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
 		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		(u.Path != "" && u.Path != "/") {
-		return fmt.Errorf("공개 주소는 https://호스트 형태여야 합니다: %s", s)
+		return fmt.Errorf(tr("public URL must be https://host: %s", "공개 주소는 https://호스트 형태여야 합니다: %s"), s)
 	}
 	if u.Scheme == "http" && !hub.IsLoopbackHost(u.Host) {
-		fmt.Fprintln(os.Stderr, "주의: 공개 주소가 https가 아닙니다. 토큰과 결과가 암호화되지 않은 채 오갑니다")
+		fmt.Fprintln(os.Stderr, tr("Warning: public URL is not https. Tokens and results will be sent unencrypted.", "주의: 공개 주소가 https가 아닙니다. 토큰과 결과가 암호화되지 않은 채 오갑니다"))
 	}
 	return nil
 }
@@ -356,10 +356,10 @@ func checkHubPublicURL(s string) error {
 	validPath := u != nil && (u.Path == "" || u.Path == "/" || relay.IsRelayedHubPath(u.Path))
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
 		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !validPath {
-		return fmt.Errorf("공개 주소는 https://호스트 또는 https://중계서버/h/<허브ID> 형태여야 합니다: %s", s)
+		return fmt.Errorf(tr("public URL must be https://host or https://relay/h/<hub-id>: %s", "공개 주소는 https://호스트 또는 https://중계서버/h/<허브ID> 형태여야 합니다: %s"), s)
 	}
 	if u.Scheme == "http" && !hub.IsLoopbackHost(u.Host) {
-		fmt.Fprintln(os.Stderr, "주의: 공개 주소가 https가 아닙니다. 토큰과 결과가 암호화되지 않은 채 오갑니다")
+		fmt.Fprintln(os.Stderr, tr("Warning: public URL is not https. Tokens and results will be sent unencrypted.", "주의: 공개 주소가 https가 아닙니다. 토큰과 결과가 암호화되지 않은 채 오갑니다"))
 	}
 	return nil
 }
@@ -379,7 +379,7 @@ func effectivePublicURL(e *env) string {
 func newWhoamiCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "whoami",
-		Short: "허브 ID와 주소",
+		Short: tr("Show hub ID and addresses", "허브 ID와 주소"),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			e, err := loadEnv()
@@ -391,28 +391,28 @@ func newWhoamiCmd() *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "허브 ID:  %s\n", identity.HubIDOf(priv))
-			fmt.Fprintf(out, "소켓:     %s\n", e.socket)
+			fmt.Fprintf(out, tr("Hub ID:    %s\n", "허브 ID:  %s\n"), identity.HubIDOf(priv))
+			fmt.Fprintf(out, tr("Socket:    %s\n", "소켓:     %s\n"), e.socket)
 			if e.cfg.TCP != "" {
-				fmt.Fprintf(out, "TCP 입구: http://%s (토큰: axpace token)\n", e.cfg.TCP)
+				fmt.Fprintf(out, tr("TCP:       http://%s (token: axpace token)\n", "TCP 입구: http://%s (토큰: axpace token)\n"), e.cfg.TCP)
 			}
-			fmt.Fprintf(out, "홈:       %s\n", e.home)
+			fmt.Fprintf(out, tr("Home:      %s\n", "홈:       %s\n"), e.home)
 			var info hub.HubInfo
 			if err := e.admin(cmd.Context(), "/axpace/api/hub", &info); err != nil {
-				fmt.Fprintln(out, "상태:     중지됨")
+				fmt.Fprintln(out, tr("Status:    stopped", "상태:     중지됨"))
 				return nil
 			}
-			fmt.Fprintf(out, "상태:     실행 중 (스페이스 %d개)\n", len(info.Spaces))
+			fmt.Fprintf(out, tr("Status:    running (%d Space(s))\n", "상태:     실행 중 (스페이스 %d개)\n"), len(info.Spaces))
 			if info.PublicURL != "" {
-				fmt.Fprintf(out, "공개 주소: %s\n", info.PublicURL)
-				fmt.Fprintf(out, "공개 스페이스: %s\n", strings.Join(info.Published, ", "))
-				fmt.Fprintf(out, "공유 링크: axpace peer add %s\n", info.PublicURL)
+				fmt.Fprintf(out, tr("Public:    %s\n", "공개 주소: %s\n"), info.PublicURL)
+				fmt.Fprintf(out, tr("Published: %s\n", "공개 스페이스: %s\n"), strings.Join(info.Published, ", "))
+				fmt.Fprintf(out, tr("Share:     axpace peer add %s\n", "공유 링크: axpace peer add %s\n"), info.PublicURL)
 			} else {
-				fmt.Fprintln(out, "공개 입구: 닫힘 (axpace serve --public <터널 주소>)")
+				fmt.Fprintln(out, tr("Public:    closed (axpace serve --public <tunnel-url>)", "공개 입구: 닫힘 (axpace serve --public <터널 주소>)"))
 			}
 			var st hub.DirectoryStatus
 			if err := e.admin(cmd.Context(), "/axpace/api/directory", &st); err == nil && st.URL != "" {
-				fmt.Fprintf(out, "디렉터리: %s\n", st.URL)
+				fmt.Fprintf(out, tr("Directory: %s\n", "디렉터리: %s\n"), st.URL)
 				printDirStatus(out, st)
 			}
 			return nil
@@ -423,8 +423,11 @@ func newWhoamiCmd() *cobra.Command {
 func newTokenCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "token",
-		Short: "TCP 입구용 토큰 출력 (없으면 만듦)",
-		Long:  "axpace serve --tcp로 연 TCP 입구에 일반 A2A 도구가 붙을 때 쓰는 토큰입니다.\n요청에 'Authorization: Bearer <토큰>' 헤더로 붙이세요. CLI는 소켓을 쓰므로 필요 없습니다.",
+		Short: tr("Print token for TCP listener (creates one if missing)", "TCP 입구용 토큰 출력 (없으면 만듦)"),
+		Long: tr(
+			"Token used by standard A2A tools connecting to `axpace serve --tcp`.\nSend it as 'Authorization: Bearer <token>'. The CLI uses the Unix socket and does not need this.",
+			"axpace serve --tcp로 연 TCP 입구에 일반 A2A 도구가 붙을 때 쓰는 토큰입니다.\n요청에 'Authorization: Bearer <토큰>' 헤더로 붙이세요. CLI는 소켓을 쓰므로 필요 없습니다.",
+		),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			e, err := loadEnv()

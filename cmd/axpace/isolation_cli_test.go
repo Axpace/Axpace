@@ -19,6 +19,7 @@ func TestSpacePublishIsolationFlags(t *testing.T) {
 	}
 	t.Setenv("AXPACE_HOME", home)
 	t.Setenv("AXPACE_SOCKET", filepath.Join(home, "missing.sock"))
+	t.Setenv("AXPACE_LANG", "en")
 
 	if err := config.Save(home, &config.Config{
 		Spaces: []config.Space{
@@ -68,7 +69,7 @@ func TestSpacePublishIsolationFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("publish failed: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "외부 요청 격리: container") || !strings.Contains(out, "axpace-sandbox:1") {
+	if !strings.Contains(out, "External isolation: container") || !strings.Contains(out, "axpace-sandbox:1") {
 		t.Fatalf("publish output missing isolation summary:\n%s", out)
 	}
 
@@ -90,7 +91,7 @@ func TestSpacePublishIsolationFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("space list failed: %v\n%s", err, listOut)
 	}
-	if !strings.Contains(listOut, "공개 (auto, container)") {
+	if !strings.Contains(listOut, "published (auto, container)") {
 		t.Fatalf("space list missing isolation label:\n%s", listOut)
 	}
 

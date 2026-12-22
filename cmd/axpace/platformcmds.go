@@ -27,7 +27,7 @@ const defaultPlatformURL = "https://api.axpace.app"
 func newPlatformCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "platform",
-		Short: "Axpace 통합 플랫폼 서버 (Directory + Relay + Ledger + 웹 로그인/외주 게이트웨이)",
+		Short: tr("Axpace unified platform server (Directory + Relay + Ledger + Web Auth/Orders)", "Axpace 통합 플랫폼 서버 (Directory + Relay + Ledger + 웹 로그인/외주 게이트웨이)"),
 	}
 	cmd.AddCommand(newPlatformServeCmd())
 	return cmd
@@ -50,7 +50,7 @@ func newPlatformServeCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
-		Short: "통합 플랫폼 서버 실행 (Directory + Relay + Ledger + Auth + Web Orders + /metrics)",
+		Short: tr("Run the unified platform server (Directory + Relay + Ledger + Auth + Web Orders + /metrics)", "통합 플랫폼 서버 실행 (Directory + Relay + Ledger + Auth + Web Orders + /metrics)"),
 		Example: `  axpace platform serve --url https://api.axpace.app --web-url https://axpace.app --listen 0.0.0.0:7800
   axpace platform serve --url http://127.0.0.1:7800 --web-url http://127.0.0.1:5173 --allow-http --allow-dev-auth --initial-grant 100`,
 		Args: cobra.NoArgs,
@@ -59,7 +59,7 @@ func newPlatformServeCmd() *cobra.Command {
 				selfURL = strings.TrimSpace(os.Getenv("AXPACE_PLATFORM_URL"))
 			}
 			if selfURL == "" {
-				return errors.New("--url(또는 AXPACE_PLATFORM_URL)이 필요합니다")
+				return errors.New(tr("--url (or AXPACE_PLATFORM_URL) is required", "--url(또는 AXPACE_PLATFORM_URL)이 필요합니다"))
 			}
 			if err := checkPublicURL(selfURL); err != nil {
 				return err
@@ -174,9 +174,9 @@ func newPlatformServeCmd() *cobra.Command {
 			}()
 
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "Axpace 통합 플랫폼 서버 실행 중: %s → %s\n", strings.TrimRight(selfURL, "/"), ln.Addr())
-			fmt.Fprintf(out, "웹 프론트엔드: %s   데이터: %s   초기 크레딧: %d\n", strings.TrimRight(webURL, "/"), dataDir, initialGrant)
-			fmt.Fprintf(out, "허브 연결: axpace login --platform %s\n", strings.TrimRight(selfURL, "/"))
+			fmt.Fprintf(out, tr("Axpace unified platform server listening: %s -> %s\n", "Axpace 통합 플랫폼 서버 실행 중: %s → %s\n"), strings.TrimRight(selfURL, "/"), ln.Addr())
+			fmt.Fprintf(out, tr("Web frontend: %s   Data: %s   Initial credits: %d\n", "웹 프론트엔드: %s   데이터: %s   초기 크레딧: %d\n"), strings.TrimRight(webURL, "/"), dataDir, initialGrant)
+			fmt.Fprintf(out, tr("Pair hub: axpace login --platform %s\n", "허브 연결: axpace login --platform %s\n"), strings.TrimRight(selfURL, "/"))
 
 			serveErr := srv.Serve(ln)
 			stop()
@@ -190,18 +190,18 @@ func newPlatformServeCmd() *cobra.Command {
 	}
 
 	f := cmd.Flags()
-	f.StringVar(&listen, "listen", "127.0.0.1:7800", "듣는 주소")
-	f.StringVar(&selfURL, "url", "", "플랫폼 서버 공개 주소 (필수, 또는 AXPACE_PLATFORM_URL)")
-	f.StringVar(&webURL, "web-url", "", "연결된 Axpace-web 프론트엔드 주소 (기본 https://axpace.app)")
-	f.StringVar(&dataDir, "data-dir", "", "SQLite 데이터 저장 폴더 (기본 ~/.axpace/platform)")
-	f.StringVar(&corsOrigins, "cors-origins", "", "추가 CORS 허용 Origin (쉼표 구분)")
-	f.Int64Var(&initialGrant, "initial-grant", 100, "신규 허브/계정 초기 지급 크레딧")
-	f.StringVar(&adminToken, "admin-token", "", "원장 관리자 토큰 (또는 AXPACE_LEDGER_ADMIN_TOKEN)")
-	f.StringVar(&metricsToken, "metrics-token", "", "/metrics Prometheus 인증 토큰 (또는 AXPACE_METRICS_TOKEN)")
-	f.BoolVar(&allowHTTP, "allow-http", false, "http:// 및 로컬 테스트 허용 (운영 금지)")
-	f.BoolVar(&allowDevAuth, "allow-dev-auth", false, "개발용 간편 로그인 및 테스트 크레딧 충전 허용")
-	f.BoolVar(&trustProxy, "trust-proxy", false, "리버스 프록시 X-Forwarded-For 신뢰")
-	f.StringVar(&clientIPHdr, "client-ip-header", "", "프록시 클라이언트 IP 헤더 이름")
+	f.StringVar(&listen, "listen", "127.0.0.1:7800", tr("Listen address", "듣는 주소"))
+	f.StringVar(&selfURL, "url", "", tr("Public platform server URL (required, or AXPACE_PLATFORM_URL)", "플랫폼 서버 공개 주소 (필수, 또는 AXPACE_PLATFORM_URL)"))
+	f.StringVar(&webURL, "web-url", "", tr("Connected web frontend URL (default https://axpace.app)", "연결된 Axpace-web 프론트엔드 주소 (기본 https://axpace.app)"))
+	f.StringVar(&dataDir, "data-dir", "", tr("SQLite data directory (default ~/.axpace/platform)", "SQLite 데이터 저장 폴더 (기본 ~/.axpace/platform)"))
+	f.StringVar(&corsOrigins, "cors-origins", "", tr("Extra allowed CORS origins (comma-separated)", "추가 CORS 허용 Origin (쉼표 구분)"))
+	f.Int64Var(&initialGrant, "initial-grant", 100, tr("Initial credit grant for new hubs/accounts", "신규 허브/계정 초기 지급 크레딧"))
+	f.StringVar(&adminToken, "admin-token", "", tr("Ledger admin token (or AXPACE_LEDGER_ADMIN_TOKEN)", "원장 관리자 토큰 (또는 AXPACE_LEDGER_ADMIN_TOKEN)"))
+	f.StringVar(&metricsToken, "metrics-token", "", tr("Prometheus /metrics bearer token (or AXPACE_METRICS_TOKEN)", "/metrics Prometheus 인증 토큰 (또는 AXPACE_METRICS_TOKEN)"))
+	f.BoolVar(&allowHTTP, "allow-http", false, tr("Allow http:// for local testing (do not use in production)", "http:// 및 로컬 테스트 허용 (운영 금지)"))
+	f.BoolVar(&allowDevAuth, "allow-dev-auth", false, tr("Allow dev quick sign-in and test credit top-ups", "개발용 간편 로그인 및 테스트 크레딧 충전 허용"))
+	f.BoolVar(&trustProxy, "trust-proxy", false, tr("Trust reverse-proxy X-Forwarded-For header", "리버스 프록시 X-Forwarded-For 신뢰"))
+	f.StringVar(&clientIPHdr, "client-ip-header", "", tr("Proxy client IP header name", "프록시 클라이언트 IP 헤더 이름"))
 	return cmd
 }
 

@@ -45,7 +45,7 @@ func (e *env) startDaemon(ctx context.Context, extra ...string) error {
 		return err
 	}
 	defer logf.Close()
-	fmt.Fprintf(logf, "\n--- %s 백그라운드 허브 시작 ---\n", time.Now().Format(time.RFC3339))
+	fmt.Fprintf(logf, tr("\n--- %s background hub started ---\n", "\n--- %s 백그라운드 허브 시작 ---\n"), time.Now().Format(time.RFC3339))
 
 	args := append([]string{"serve", "--socket", e.socket}, extra...)
 	cmd := exec.Command(bin, args...)
@@ -65,7 +65,7 @@ func (e *env) startDaemon(ctx context.Context, extra ...string) error {
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-exited:
-			return fmt.Errorf("허브가 바로 종료되었습니다 (%v). 로그: %s\n%s", err, logPath, tail(logPath, 5))
+			return fmt.Errorf(tr("hub exited immediately (%v). Log: %s\n%s", "허브가 바로 종료되었습니다 (%v). 로그: %s\n%s"), err, logPath, tail(logPath, 5))
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(100 * time.Millisecond):
@@ -74,7 +74,7 @@ func (e *env) startDaemon(ctx context.Context, extra ...string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("허브가 15초 안에 응답하지 않았습니다. 로그: %s", logPath)
+	return fmt.Errorf(tr("hub did not respond within 15s. Log: %s", "허브가 15초 안에 응답하지 않았습니다. 로그: %s"), logPath)
 }
 
 // ensureHub starts the hub in the background if it isn't running, so commands just work.
@@ -85,7 +85,7 @@ func (e *env) ensureHub(ctx context.Context, out io.Writer) error {
 	if err := e.startDaemon(ctx); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "허브가 꺼져 있어서 백그라운드로 켰습니다 (끄기: axpace stop)\n")
+	fmt.Fprintln(out, tr("Hub was stopped, so started it in the background (stop with: axpace stop)", "허브가 꺼져 있어서 백그라운드로 켰습니다 (끄기: axpace stop)"))
 	return nil
 }
 
@@ -106,12 +106,12 @@ func (e *env) stopHub(ctx context.Context) (bool, error) {
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("허브가 종료 요청을 거절했습니다: %s", resp.Status)
+		return false, fmt.Errorf(tr("hub rejected shutdown request: %s", "허브가 종료 요청을 거절했습니다: %s"), resp.Status)
 	}
 	for e.hubRunning(ctx) {
 		select {
 		case <-ctx.Done():
-			return true, errors.New("허브가 20초 안에 멈추지 않았습니다")
+			return true, errors.New(tr("hub did not stop within 20s", "허브가 20초 안에 멈추지 않았습니다"))
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
@@ -121,7 +121,7 @@ func (e *env) stopHub(ctx context.Context) (bool, error) {
 func newStopCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "stop",
-		Short: "실행 중인 허브 끄기",
+		Short: tr("Stop the running hub", "실행 중인 허브 끄기"),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			e, err := loadEnv()
@@ -133,9 +133,9 @@ func newStopCmd() *cobra.Command {
 				return err
 			}
 			if stopped {
-				fmt.Fprintln(cmd.OutOrStdout(), "허브를 껐습니다.")
+				fmt.Fprintln(cmd.OutOrStdout(), tr("Hub stopped.", "허브를 껐습니다."))
 			} else {
-				fmt.Fprintln(cmd.OutOrStdout(), "허브가 실행 중이 아닙니다.")
+				fmt.Fprintln(cmd.OutOrStdout(), tr("Hub is not running.", "허브가 실행 중이 아닙니다."))
 			}
 			return nil
 		},
@@ -145,7 +145,7 @@ func newStopCmd() *cobra.Command {
 func newRestartCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "restart",
-		Short: "허브를 껐다가 백그라운드로 다시 켜기",
+		Short: tr("Stop and restart the hub in the background", "허브를 껐다가 백그라운드로 다시 켜기"),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			e, err := loadEnv()
@@ -158,7 +158,7 @@ func newRestartCmd() *cobra.Command {
 			if err := e.startDaemon(cmd.Context()); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "허브를 백그라운드로 다시 켰습니다: %s\n", e.socket)
+			fmt.Fprintf(cmd.OutOrStdout(), tr("Restarted hub in the background: %s\n", "허브를 백그라운드로 다시 켰습니다: %s\n"), e.socket)
 			return nil
 		},
 	}
@@ -219,17 +219,17 @@ func (e *env) reloadHub(ctx context.Context, out io.Writer) error {
 	if resp.StatusCode != http.StatusOK {
 		var m struct{ Error string }
 		_ = json.NewDecoder(resp.Body).Decode(&m)
-		return fmt.Errorf("허브가 목록을 다시 읽지 못했습니다: %s %s (axpace restart로 다시 켜 보세요)", resp.Status, m.Error)
+		return fmt.Errorf(tr("hub failed to reload config: %s %s (try `axpace restart`)", "허브가 목록을 다시 읽지 못했습니다: %s %s (axpace restart로 다시 켜 보세요)"), resp.Status, m.Error)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&ch); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "실행 중인 허브에 바로 반영했습니다.")
+	fmt.Fprintln(out, tr("Reloaded into the running hub.", "실행 중인 허브에 바로 반영했습니다."))
 	for name, msg := range ch.Failed {
-		fmt.Fprintf(out, "  %s: 시작하지 못했습니다: %s\n", name, msg)
+		fmt.Fprintf(out, tr("  %s: failed to start: %s\n", "  %s: 시작하지 못했습니다: %s\n"), name, msg)
 	}
 	if len(ch.Failed) > 0 {
-		return errors.New("일부 에이전트를 반영하지 못했습니다")
+		return errors.New(tr("some agents could not be reloaded", "일부 에이전트를 반영하지 못했습니다"))
 	}
 	return nil
 }

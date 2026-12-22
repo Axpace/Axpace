@@ -16,6 +16,7 @@ import (
 )
 
 func TestTaskWatchAndTree(t *testing.T) {
+	t.Setenv("AXPACE_LANG", "en")
 	sock, home, _ := startLocalHub(t, "claude", "codex")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -149,7 +150,7 @@ func TestAutostartTemplates(t *testing.T) {
 
 	// Render empty task tree gracefully.
 	var buf bytes.Buffer
-	if err := renderTaskTree(&buf, nil, ""); err != nil || !strings.Contains(buf.String(), "작업이 없습니다") {
+	if err := renderTaskTree(&buf, nil, ""); err != nil || !strings.Contains(buf.String(), "No tasks") {
 		t.Fatalf("empty tree = %q %v", buf.String(), err)
 	}
 	_ = executor.WorkPending

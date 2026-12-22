@@ -23,7 +23,7 @@ const (
 func newAutostartCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "autostart",
-		Short: "로그인 시 허브 자동 시작 관리 (macOS launchd · Linux systemd)",
+		Short: tr("Manage hub auto-start on login (macOS launchd, Linux systemd)", "로그인 시 허브 자동 시작 관리 (macOS launchd · Linux systemd)"),
 	}
 	cmd.AddCommand(newAutostartInstallCmd(), newAutostartUninstallCmd(), newAutostartStatusCmd())
 	return cmd
@@ -33,7 +33,7 @@ func newAutostartInstallCmd() *cobra.Command {
 	var noLoad bool
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "로그인 시 허브가 자동으로 켜지도록 등록",
+		Short: tr("Register the hub to start automatically on login", "로그인 시 허브가 자동으로 켜지도록 등록"),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			e, err := loadEnv()
@@ -66,25 +66,25 @@ func newAutostartInstallCmd() *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "자동 시작 설정을 저장했습니다: %s\n", svcPath)
+			fmt.Fprintf(out, tr("Saved auto-start config: %s\n", "자동 시작 설정을 저장했습니다: %s\n"), svcPath)
 			if noLoad {
 				return nil
 			}
 			if err := loadAutostart(runtime.GOOS, svcPath); err != nil {
-				return fmt.Errorf("서비스 등록은 완료했지만 활성화에 실패했습니다: %w", err)
+				return fmt.Errorf(tr("service file written, but failed to enable: %w", "서비스 등록은 완료했지만 활성화에 실패했습니다: %w"), err)
 			}
-			fmt.Fprintln(out, "로그인 자동 시작을 활성화했습니다.")
+			fmt.Fprintln(out, tr("Enabled auto-start on login.", "로그인 자동 시작을 활성화했습니다."))
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&noLoad, "no-load", false, "설정 파일만 만들고 launchctl/systemctl 활성화는 건너뜀")
+	cmd.Flags().BoolVar(&noLoad, "no-load", false, tr("Write config file only without enabling launchctl/systemctl", "설정 파일만 만들고 launchctl/systemctl 활성화는 건너뜀"))
 	return cmd
 }
 
 func newAutostartUninstallCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "uninstall",
-		Short: "로그인 자동 시작 해제",
+		Short: tr("Remove auto-start on login", "로그인 자동 시작 해제"),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			userHome, err := os.UserHomeDir()
@@ -96,14 +96,14 @@ func newAutostartUninstallCmd() *cobra.Command {
 				return err
 			}
 			if _, err := os.Stat(svcPath); errors.Is(err, os.ErrNotExist) {
-				fmt.Fprintln(cmd.OutOrStdout(), "등록된 자동 시작 설정이 없습니다.")
+				fmt.Fprintln(cmd.OutOrStdout(), tr("No auto-start configuration found.", "등록된 자동 시작 설정이 없습니다."))
 				return nil
 			}
 			_ = unloadAutostart(runtime.GOOS, svcPath)
 			if err := os.Remove(svcPath); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "자동 시작 설정을 삭제했습니다: %s\n", svcPath)
+			fmt.Fprintf(cmd.OutOrStdout(), tr("Removed auto-start config: %s\n", "자동 시작 설정을 삭제했습니다: %s\n"), svcPath)
 			return nil
 		},
 	}
@@ -112,7 +112,7 @@ func newAutostartUninstallCmd() *cobra.Command {
 func newAutostartStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "자동 시작 등록 상태 확인",
+		Short: tr("Check auto-start registration status", "자동 시작 등록 상태 확인"),
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			userHome, err := os.UserHomeDir()
@@ -125,17 +125,17 @@ func newAutostartStatusCmd() *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			if _, err := os.Stat(svcPath); errors.Is(err, os.ErrNotExist) {
-				fmt.Fprintf(out, "자동 시작: 미등록 (%s)\n", svcPath)
+				fmt.Fprintf(out, tr("Auto-start: not installed (%s)\n", "자동 시작: 미등록 (%s)\n"), svcPath)
 			} else if err != nil {
 				return err
 			} else {
-				fmt.Fprintf(out, "자동 시작: 등록됨 (%s)\n", svcPath)
+				fmt.Fprintf(out, tr("Auto-start: installed (%s)\n", "자동 시작: 등록됨 (%s)\n"), svcPath)
 			}
 			if e, err := loadEnv(); err == nil {
 				if e.hubRunning(cmd.Context()) {
-					fmt.Fprintf(out, "허브 상태: 실행 중 (%s)\n", e.socket)
+					fmt.Fprintf(out, tr("Hub status: running (%s)\n", "허브 상태: 실행 중 (%s)\n"), e.socket)
 				} else {
-					fmt.Fprintln(out, "허브 상태: 중지됨")
+					fmt.Fprintln(out, tr("Hub status: stopped", "허브 상태: 중지됨"))
 				}
 			}
 			return nil
@@ -150,7 +150,7 @@ func autostartServicePath(goos, userHome string) (string, error) {
 	case "linux":
 		return filepath.Join(userHome, ".config", "systemd", "user", systemdUnit), nil
 	default:
-		return "", fmt.Errorf("%s 환경은 아직 자동 시작을 지원하지 않습니다 (macOS, Linux 지원)", goos)
+		return "", fmt.Errorf(tr("auto-start is not yet supported on %s (macOS and Linux supported)", "%s 환경은 아직 자동 시작을 지원하지 않습니다 (macOS, Linux 지원)"), goos)
 	}
 }
 
@@ -165,7 +165,7 @@ func autostartServiceSpec(goos, userHome, bin, axpaceHome, logPath string) (path
 	case "linux":
 		return path, renderSystemdUnit(bin, axpaceHome), nil
 	default:
-		return "", "", fmt.Errorf("지원하지 않는 OS: %s", goos)
+		return "", "", fmt.Errorf(tr("unsupported OS: %s", "지원하지 않는 OS: %s"), goos)
 	}
 }
 
@@ -232,7 +232,7 @@ func loadAutostart(goos, svcPath string) error {
 		}
 		return exec.Command("systemctl", "--user", "enable", "--now", systemdUnit).Run()
 	default:
-		return fmt.Errorf("지원하지 않는 OS: %s", goos)
+		return fmt.Errorf(tr("unsupported OS: %s", "지원하지 않는 OS: %s"), goos)
 	}
 }
 
