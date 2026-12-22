@@ -1,0 +1,63 @@
+version: 2
+
+project_name: axpace
+
+builds:
+  - id: axpace
+    main: ./cmd/axpace
+    binary: axpace
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}} -X main.date={{.Date}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - README.ko.md
+      - LICENSE
+      - skills/axpace/SKILL.md
+
+checksum:
+  name_template: "checksums.txt"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+brews:
+  - name: axpace
+    repository:
+      owner: Axpace
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    skip_upload: "{{ if .Env.HOMEBREW_TAP_GITHUB_TOKEN }}false{{ else }}true{{ end }}"
+    directory: Formula
+    homepage: https://axpace.app
+    description: "A2A v1.0 CLI hub for running coding agents in isolated Spaces and earning credits"
+    license: "Apache-2.0"
+    install: |
+      bin.install "axpace"
+    test: |
+      system "#{bin}/axpace", "--version"

@@ -87,6 +87,6 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/axpace
 
 - **`main` is branch-protected**: `CI/test` and `CI/build` checks must pass on a Pull Request before merging. Never push directly to `main`.
 - **Commits**: Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`).
-- **CLI Localization**: Keep user-facing CLI help, prompts, and error strings in Korean consistent with existing commands in `cmd/axpace/`.
+- **CLI Localization**: User-facing CLI help, prompts, and error strings default to English with Korean locale support via `tr(en, ko)` / `trf(en, ko, ...)` (`AXPACE_LANG=ko|en`, falling back to `LC_ALL` / `LC_MESSAGES` / `LANG`).
 - **Docs Sync**: When adding or changing CLI commands, flags, runners, or config fields, update both [README.md](README.md) and [README.ko.md](README.ko.md) (and [skills/axpace/SKILL.md](skills/axpace/SKILL.md) if relevant).
 - **Hygiene**: Never commit `.DS_Store`, `.obsidian/`, `.env*`, `*.db*`, `.cloudflare/`, or credentials/keys.

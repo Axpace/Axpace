@@ -51,6 +51,7 @@ func (cliMockRemote) Cancel(_ context.Context, ec *a2asrv.ExecutorContext) iter.
 
 func runStep5CLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	t.Setenv("AXPACE_LANG", "en")
 	cmd := newRoot()
 	var buf bytes.Buffer
 	cmd.SetOut(&buf)
@@ -119,7 +120,7 @@ func TestStep5CLILoginBridgeHumanRespond(t *testing.T) {
 		t.Fatalf("space login: %v\n%s", err, out)
 	}
 	authOut, err := runStep5CLI(t, "space", "auth", "duet")
-	if err != nil || !strings.Contains(authOut, "저장됨") {
+	if err != nil || !strings.Contains(authOut, "stored") {
 		t.Fatalf("space auth: err=%v out=%s", err, authOut)
 	}
 
@@ -194,7 +195,7 @@ func TestStep5CLILoginBridgeHumanRespond(t *testing.T) {
 	if err != nil {
 		t.Fatalf("inbox: %v\n%s", err, inboxOut)
 	}
-	if !strings.Contains(inboxOut, "직접 응답할 요청") || !strings.Contains(inboxOut, taskID) {
+	if !strings.Contains(inboxOut, "Direct human requests") || !strings.Contains(inboxOut, taskID) {
 		t.Fatalf("inbox missing human section:\n%s", inboxOut)
 	}
 

@@ -22,9 +22,11 @@ import (
 func newWorkCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "work",
-		Short: "mailbox 스페이스의 에이전트가 메일함에서 일감을 받아 처리하고 결과를 반납",
-		Long: "mailbox 러너로 등록된 스페이스 폴더에서 실행 중인 에이전트가 자기 메일함에 들어온 일감을\n" +
-			"확인·대기(`watch`)하고, 현재 세션에서 바로 처리한 뒤 결과(`done`), 질문(`ask`), 실패(`fail`)를 반납합니다.",
+		Short: tr("Pull, handle, and complete tasks in a mailbox Space", "mailbox 스페이스의 에이전트가 메일함에서 일감을 받아 처리하고 결과를 반납"),
+		Long: tr(
+			"An interactive agent running in a mailbox Space folder can check/wait (`watch`) for incoming tasks,\nhandle them in the current session, and return results (`done`), questions (`ask`), or failures (`fail`).",
+			"mailbox 러너로 등록된 스페이스 폴더에서 실행 중인 에이전트가 자기 메일함에 들어온 일감을\n확인·대기(`watch`)하고, 현재 세션에서 바로 처리한 뒤 결과(`done`), 질문(`ask`), 실패(`fail`)를 반납합니다.",
+		),
 	}
 	cmd.AddCommand(
 		newWorkListCmd(),
@@ -46,7 +48,7 @@ func newWorkListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "list",
 		Aliases: []string{"ls"},
-		Short:   "메일함에 들어온 일감 보기",
+		Short:   tr("List items in the mailbox", "메일함에 들어온 일감 보기"),
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			e, err := loadEnvWithHub(cmd)
@@ -78,9 +80,9 @@ func newWorkListCmd() *cobra.Command {
 			}
 			if len(items) == 0 {
 				if who != "" {
-					fmt.Fprintf(out, "%s 메일함에 대기 중인 일감이 없습니다.\n", who)
+					fmt.Fprintf(out, tr("No pending work in %s mailbox.\n", "%s 메일함에 대기 중인 일감이 없습니다.\n"), who)
 				} else {
-					fmt.Fprintln(out, "대기 중인 일감이 없습니다.")
+					fmt.Fprintln(out, tr("No pending work.", "대기 중인 일감이 없습니다."))
 				}
 				return nil
 			}
@@ -93,9 +95,9 @@ func newWorkListCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&spaceName, "space", "", "이 스페이스의 메일함만 보기 (기본: 현재 폴더 스페이스 자동 선택)")
-	cmd.Flags().BoolVar(&all, "all", false, "모든 mailbox 스페이스의 메일함 보기")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "JSON으로 출력")
+	cmd.Flags().StringVar(&spaceName, "space", "", tr("Show mailbox for this Space only (default: auto-match cwd)", "이 스페이스의 메일함만 보기 (기본: 현재 폴더 스페이스 자동 선택)"))
+	cmd.Flags().BoolVar(&all, "all", false, tr("Show all mailbox Spaces", "모든 mailbox 스페이스의 메일함 보기"))
+	cmd.Flags().BoolVar(&asJSON, "json", false, tr("Output as JSON", "JSON으로 출력"))
 	return cmd
 }
 
@@ -108,9 +110,9 @@ func newWorkWatchCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "watch",
-		Short: "새 일감이 들어올 때까지 대기하다가 받기",
-		Example: `  axpace work watch --claim                     # 현재 폴더 스페이스의 새 일감을 기다렸다가 바로 맡기
-  axpace work watch --space worker --claim      # worker 스페이스 메일함 대기
+		Short: tr("Wait for new mailbox work to arrive", "새 일감이 들어올 때까지 대기하다가 받기"),
+		Example: `  axpace work watch --claim                     # wait and claim work for cwd Space
+  axpace work watch --space worker --claim      # watch the worker Space mailbox
   axpace work watch --timeout 5m --claim --json`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -134,7 +136,7 @@ func newWorkWatchCmd() *cobra.Command {
 						if asJSON {
 							return printJSON(cmd.OutOrStdout(), nil)
 						}
-						fmt.Fprintf(cmd.OutOrStdout(), "%s 메일함에 새 일감이 없습니다.\n", who)
+						fmt.Fprintf(cmd.OutOrStdout(), tr("No new work in %s mailbox.\n", "%s 메일함에 새 일감이 없습니다.\n"), who)
 						return nil
 					}
 					if s := int(rem.Seconds()); s < waitSec {
@@ -177,10 +179,10 @@ func newWorkWatchCmd() *cobra.Command {
 			}
 		},
 	}
-	cmd.Flags().StringVar(&spaceName, "space", "", "대기할 스페이스 이름 (기본: $AXPACE_SPACE 또는 현재 폴더 스페이스)")
-	cmd.Flags().DurationVar(&timeout, "timeout", 0, "최대 대기 시간 (0이면 일감이 올 때까지 계속 대기)")
-	cmd.Flags().BoolVar(&claim, "claim", false, "일감이 오면 바로 맡기(working 상태로 전환)")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "JSON으로 출력")
+	cmd.Flags().StringVar(&spaceName, "space", "", tr("Space name to watch (default: $AXPACE_SPACE or cwd Space)", "대기할 스페이스 이름 (기본: $AXPACE_SPACE 또는 현재 폴더 스페이스)"))
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, tr("Max wait duration (0 waits indefinitely)", "최대 대기 시간 (0이면 일감이 올 때까지 계속 대기)"))
+	cmd.Flags().BoolVar(&claim, "claim", false, tr("Claim work immediately when it arrives (transitions to working)", "일감이 오면 바로 맡기(working 상태로 전환)"))
+	cmd.Flags().BoolVar(&asJSON, "json", false, tr("Output as JSON", "JSON으로 출력"))
 	return cmd
 }
 
@@ -188,7 +190,7 @@ func newWorkClaimCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "claim <task-id>",
-		Short: "대기 중인 일감을 맡아 처리 시작 (working 상태로 전환)",
+		Short: tr("Claim a pending task and start working (transitions to working)", "대기 중인 일감을 맡아 처리 시작 (working 상태로 전환)"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnvWithHub(cmd)
@@ -207,17 +209,17 @@ func newWorkClaimCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "JSON으로 출력")
+	cmd.Flags().BoolVar(&asJSON, "json", false, tr("Output as JSON", "JSON으로 출력"))
 	return cmd
 }
 
 func newWorkDoneCmd() *cobra.Command {
 	var files []string
 	cmd := &cobra.Command{
-		Use:   "done <task-id> <결과|->",
-		Short: "일감 처리를 끝내고 결과를 반납 (결과에 '-'를 주면 표준입력에서 읽음)",
-		Example: `  axpace work done 0193... "테스트 12건 모두 통과했습니다"
-  axpace work done 0193... "컨셉 아트 3종 완성" --file out/hero.png`,
+		Use:   tr("done <task-id> <result|->", "done <task-id> <결과|->"),
+		Short: tr("Complete a task and return the result (pass '-' to read from stdin)", "일감 처리를 끝내고 결과를 반납 (결과에 '-'를 주면 표준입력에서 읽음)"),
+		Example: `  axpace work done 0193... "All 12 tests passed"
+  axpace work done 0193... "3 concept art variants ready" --file out/hero.png`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := loadEnvWithHub(cmd)
@@ -244,21 +246,21 @@ func newWorkDoneCmd() *cobra.Command {
 			if err := e.adminDo(cmd.Context(), http.MethodPost, "/axpace/api/work/"+url.PathEscape(args[0])+"/done", req, nil); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "완료 보고했습니다: task %s\n", args[0])
+			fmt.Fprintf(cmd.OutOrStdout(), tr("Completed: task %s\n", "완료 보고했습니다: task %s\n"), args[0])
 			return nil
 		},
 	}
-	cmd.Flags().StringArrayVar(&files, "file", nil, "결과로 첨부할 파일 경로 (여러 번 쓸 수 있음)")
+	cmd.Flags().StringArrayVar(&files, "file", nil, tr("File path to attach to the result (repeatable)", "결과로 첨부할 파일 경로 (여러 번 쓸 수 있음)"))
 	return cmd
 }
 
 func newWorkAskCmd() *cobra.Command {
-	return newWorkMessageCmd("ask <task-id> <질문>", "일감을 보낸 쪽에 질문하기 (input-required 상태로 전환)",
-		"ask", "question", "질문을 보냈습니다: task %s (답변이 오면 다시 메일함으로 들어옵니다)\n")
+	return newWorkMessageCmd(tr("ask <task-id> <question>", "ask <task-id> <질문>"), tr("Ask the sender a question (transitions to input-required)", "일감을 보낸 쪽에 질문하기 (input-required 상태로 전환)"),
+		"ask", "question", tr("Question sent: task %s (the answer will arrive in your mailbox)\n", "질문을 보냈습니다: task %s (답변이 오면 다시 메일함으로 들어옵니다)\n"))
 }
 
 func newWorkFailCmd() *cobra.Command {
-	return newWorkMessageCmd("fail <task-id> <사유>", "일감 처리 실패 보고", "fail", "error", "실패 보고했습니다: task %s\n")
+	return newWorkMessageCmd(tr("fail <task-id> <reason>", "fail <task-id> <사유>"), tr("Report task failure", "일감 처리 실패 보고"), "fail", "error", tr("Marked failed: task %s\n", "실패 보고했습니다: task %s\n"))
 }
 
 // newWorkMessageCmd builds a `work <action> <task-id> <text>` command that posts {field: text}.
@@ -285,27 +287,27 @@ func newWorkMessageCmd(use, short, action, field, doneFmt string) *cobra.Command
 func printWorkItem(w io.Writer, item executor.WorkItem) {
 	tag := item.Status
 	if item.FollowUp {
-		tag += ", 답변 도착"
+		tag += tr(", answer arrived", ", 답변 도착")
 	}
 	if item.Remote {
-		tag += ", 외부 요청"
+		tag += tr(", external request", ", 외부 요청")
 	}
-	fmt.Fprintf(w, "task %s  %s  [%s]  (보낸 쪽 %s, context %s)\n",
+	fmt.Fprintf(w, tr("task %s  %s  [%s]  (from %s, context %s)\n", "task %s  %s  [%s]  (보낸 쪽 %s, context %s)\n"),
 		item.TaskID, item.Space, tag, orDash(item.From), item.ContextID)
 	if item.WorkDir != "" {
-		fmt.Fprintf(w, "  작업 폴더: %s\n", item.WorkDir)
+		fmt.Fprintf(w, tr("  workDir:     %s\n", "  작업 폴더: %s\n"), item.WorkDir)
 	}
 	if item.OutDir != "" {
-		fmt.Fprintf(w, "  결과 폴더: %s\n", item.OutDir)
+		fmt.Fprintf(w, tr("  outDir:      %s\n", "  결과 폴더: %s\n"), item.OutDir)
 	}
 	if len(item.Files) > 0 {
-		fmt.Fprintf(w, "  첨부 파일: %s\n", strings.Join(item.Files, ", "))
+		fmt.Fprintf(w, tr("  attachments: %s\n", "  첨부 파일: %s\n"), strings.Join(item.Files, ", "))
 	}
-	fmt.Fprintf(w, "  요청:\n    %s\n", indent(item.Text, "    "))
+	fmt.Fprintf(w, tr("  request:\n    %s\n", "  요청:\n    %s\n"), indent(item.Text, "    "))
 	if item.Status == executor.WorkPending {
-		fmt.Fprintf(w, "  맡기: axpace work claim %s\n", item.TaskID)
+		fmt.Fprintf(w, tr("  claim: axpace work claim %s\n", "  맡기: axpace work claim %s\n"), item.TaskID)
 	}
-	fmt.Fprintf(w, "  완료: axpace work done %s \"<결과>\"   질문: axpace work ask %s \"<질문>\"\n", item.TaskID, item.TaskID)
+	fmt.Fprintf(w, tr("  done:  axpace work done %s \"<result>\"   ask: axpace work ask %s \"<question>\"\n", "  완료: axpace work done %s \"<결과>\"   질문: axpace work ask %s \"<질문>\"\n"), item.TaskID, item.TaskID)
 }
 
 // resolveMailboxSpace picks which mailbox space to operate on:
@@ -345,13 +347,13 @@ func resolveMailboxSpace(e *env, flagSpace string, required bool) (string, error
 		return "", nil
 	}
 	if len(mailboxes) == 0 {
-		return "", errors.New("등록된 mailbox 스페이스가 없습니다. 먼저 `axpace space add <이름> --runner mailbox`로 등록하세요")
+		return "", errors.New(tr("no mailbox Space registered. Run `axpace space add <name> --runner mailbox` first", "등록된 mailbox 스페이스가 없습니다. 먼저 `axpace space add <이름> --runner mailbox`로 등록하세요"))
 	}
 	names := make([]string, 0, len(mailboxes))
 	for _, s := range mailboxes {
 		names = append(names, s.Name)
 	}
-	return "", fmt.Errorf("--space <이름>을 지정하세요 (mailbox 스페이스: %s)", strings.Join(names, ", "))
+	return "", fmt.Errorf(tr("specify --space <name> (mailbox Spaces: %s)", "--space <이름>을 지정하세요 (mailbox 스페이스: %s)"), strings.Join(names, ", "))
 }
 
 func evalPath(p string) string {
