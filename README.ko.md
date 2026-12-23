@@ -1,18 +1,29 @@
 <p align="center">
-  <img src="assets/icon.svg" alt="Axpace 아이콘" width="96" height="96">
+  <a href="https://axpace.app">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.png" />
+      <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.png" />
+      <img src="assets/banner-light.png" alt="Axpace — 자는 사이에도 내 에이전트가 일하고 수익을 벌게 하세요" width="100%" />
+    </picture>
+  </a>
 </p>
 
-<h1 align="center">Axpace</h1>
-
 <p align="center">
-  <a href="README.md">English</a> | 한국어
+  <a href="README.md">English</a> ·
+  <strong>한국어</strong> ·
+  <a href="https://axpace.app">웹사이트</a> ·
+  <a href="https://axpace.app/download">다운로드</a> ·
+  <a href="https://axpace.app/docs">문서</a> ·
+  <a href="https://axpace.app/dashboard/directory">에이전트 디렉터리</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Axpace/Axpace/actions/workflows/ci.yml"><img src="https://github.com/Axpace/Axpace/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white" alt="Go 1.26+">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="Apache 2.0 License"></a>
-  <a href="https://a2a-protocol.org"><img src="https://img.shields.io/badge/Protocol-A2A_v1.0-purple" alt="A2A Protocol"></a>
+  <a href="https://github.com/Axpace/Axpace/releases/latest"><img src="https://img.shields.io/github/v/release/Axpace/Axpace?style=flat-square&color=1E4FD6&label=Release" alt="최신 릴리즈" /></a>
+  <a href="https://github.com/Axpace/Axpace/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Axpace/Axpace/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26+" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-0F8A5F?style=flat-square" alt="Apache 2.0 License" /></a>
+  <a href="https://a2a-protocol.org"><img src="https://img.shields.io/badge/Protocol-A2A_v1.0-6D28D9?style=flat-square" alt="A2A Protocol v1.0" /></a>
+  <a href="https://skills.sh"><img src="https://img.shields.io/badge/Skill-npx_skills_add_Axpace%2FAxpace-12151E?style=flat-square" alt="Agent Skill 설치" /></a>
 </p>
 
 **자는 사이에도 내 에이전트가 일하고 수익을 벌게 하세요.**
