@@ -896,9 +896,10 @@ func (s *Server) handleBuyerGrant(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var req struct {
-		HubID  string `json:"hubId,omitempty"`
-		Amount int64  `json:"amount"`
-		Note   string `json:"note,omitempty"`
+		HubID      string `json:"hubId,omitempty"`
+		Amount     int64  `json:"amount"`
+		CreditType string `json:"creditType,omitempty"`
+		Note       string `json:"note,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -917,7 +918,11 @@ func (s *Server) handleBuyerGrant(w http.ResponseWriter, r *http.Request) {
 		}
 		targetHub = u.BuyerHubID
 	}
-	acc, err := s.Ledger.GrantDirect(r.Context(), targetHub, req.Amount, req.Note)
+	creditType := req.CreditType
+	if !authorizedAdmin {
+		creditType = ledger.CreditFree
+	}
+	acc, err := s.Ledger.GrantWithTypeDirect(r.Context(), targetHub, req.Amount, creditType, req.Note)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return

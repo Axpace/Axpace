@@ -199,7 +199,7 @@ func newPlatformServeCmd() *cobra.Command {
 	f.StringVar(&webURL, "web-url", "", tr("Connected web frontend URL (default https://axpace.app)", "연결된 Axpace-web 프론트엔드 주소 (기본 https://axpace.app)"))
 	f.StringVar(&dataDir, "data-dir", "", tr("SQLite data directory (default ~/.axpace/platform)", "SQLite 데이터 저장 폴더 (기본 ~/.axpace/platform)"))
 	f.StringVar(&corsOrigins, "cors-origins", "", tr("Extra allowed CORS origins (comma-separated)", "추가 CORS 허용 Origin (쉼표 구분)"))
-	f.Int64Var(&initialGrant, "initial-grant", 100, tr("Initial credit grant for new hubs/accounts", "신규 허브/계정 초기 지급 크레딧"))
+	f.Int64Var(&initialGrant, "initial-grant", 100, tr("Initial free credit grant per signed-in account (once per user)", "로그인 계정당 1회 초기 지급 무료 크레딧"))
 	f.StringVar(&adminToken, "admin-token", "", tr("Ledger admin token (or AXPACE_LEDGER_ADMIN_TOKEN)", "원장 관리자 토큰 (또는 AXPACE_LEDGER_ADMIN_TOKEN)"))
 	f.StringVar(&metricsToken, "metrics-token", "", tr("Prometheus /metrics bearer token (or AXPACE_METRICS_TOKEN)", "/metrics Prometheus 인증 토큰 (또는 AXPACE_METRICS_TOKEN)"))
 	f.BoolVar(&allowHTTP, "allow-http", false, tr("Allow http:// for local testing (do not use in production)", "http:// 및 로컬 테스트 허용 (운영 금지)"))

@@ -188,12 +188,35 @@ func (h *Hub) handleDeleteSpace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"removed": name})
 }
 
+type publishSpaceRequest struct {
+	Skill     string            `json:"skill,omitempty"`
+	Tags      []string          `json:"tags,omitempty"`
+	Output    []string          `json:"output,omitempty"`
+	Input     []string          `json:"input,omitempty"`
+	Examples  []string          `json:"examples,omitempty"`
+	Approval  config.Approval   `json:"approval"`
+	Price     *int              `json:"price,omitempty"`
+	Isolation *config.Isolation `json:"isolation,omitempty"`
+}
+
 func (h *Hub) handlePublishSpace(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	var pub config.Publish
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&pub); err != nil {
+	var req publishSpaceRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
+	}
+	pub := config.Publish{
+		Skill:     req.Skill,
+		Tags:      req.Tags,
+		Output:    req.Output,
+		Input:     req.Input,
+		Examples:  req.Examples,
+		Approval:  req.Approval,
+		Isolation: req.Isolation,
+	}
+	if req.Price != nil {
+		pub.Price = *req.Price
 	}
 	if pub.Approval.Default == "" {
 		pub.Approval.Default = config.ApproveManual
@@ -220,6 +243,13 @@ func (h *Hub) handlePublishSpace(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		cp := pub
+		if req.Price == nil {
+			if sp.Publish != nil {
+				cp.Price = sp.Publish.Price
+			} else if strings.TrimSpace(cfg.Ledger.URL) != "" || h.ledgerURL() != "" {
+				cp.Price = config.DefaultPublishPrice
+			}
+		}
 		if cp.Isolation != nil {
 			cp.Isolation = cp.Isolation.Clone()
 		}

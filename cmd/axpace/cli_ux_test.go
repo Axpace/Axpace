@@ -5,14 +5,19 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 
+	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/hub"
+	"github.com/axpace/axpace/internal/identity"
+	"github.com/axpace/axpace/internal/ledger"
 )
 
 func TestTaskWatchAndTree(t *testing.T) {
@@ -154,4 +159,63 @@ func TestAutostartTemplates(t *testing.T) {
 		t.Fatalf("empty tree = %q %v", buf.String(), err)
 	}
 	_ = executor.WorkPending
+}
+
+func TestCreditsBalanceHistoryAndDefaultPublishPrice(t *testing.T) {
+	t.Setenv("AXPACE_LANG", "en")
+	home := t.TempDir()
+	runCLI(t, home, "", "init")
+
+	// Start a local test ledger server.
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Start()
+	defer srv.Close()
+	ls, err := ledger.Open(filepath.Join(t.TempDir(), "ledger.db"), srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ls.Close()
+	ls.AdminToken = "adm-test"
+	srv.Config.Handler = ls.Handler()
+
+	// Connect ledger and add an echo space.
+	runCLI(t, home, "", "credits", "use", srv.URL)
+	runCLI(t, home, "", "space", "add", "helper", "--runner", "echo")
+
+	// Publishing without --price defaults to 10 credits when ledger is configured.
+	pubDefault := runCLI(t, home, "", "space", "publish", "helper", "--skill", "Community helper")
+	if !strings.Contains(pubDefault, "price: 10 credits") {
+		t.Fatalf("expected default price 10 credits, got:\n%s", pubDefault)
+	}
+	// Explicit --price 0 sets completely free.
+	pubFree := runCLI(t, home, "", "space", "publish", "helper", "--price", "0")
+	if !strings.Contains(pubFree, "price: 0 credits") {
+		t.Fatalf("expected explicit --price 0, got:\n%s", pubFree)
+	}
+
+	priv, err := identity.LoadKey(filepath.Join(home, config.KeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubID := identity.HubIDOf(priv)
+
+	// Grant 40 free and 25 paid via CLI grant command.
+	grantFree := runCLI(t, home, "", "credits", "grant", hubID, "40", "--admin-token", "adm-test", "--note", "starter")
+	if !strings.Contains(grantFree, "balance 40 credits (free: 40, paid: 0)") {
+		t.Fatalf("unexpected free grant output:\n%s", grantFree)
+	}
+	grantPaid := runCLI(t, home, "", "credits", "grant", hubID, "25", "--type", "paid", "--admin-token", "adm-test", "--note", "topup")
+	if !strings.Contains(grantPaid, "balance 65 credits (free: 40, paid: 25)") {
+		t.Fatalf("unexpected paid grant output:\n%s", grantPaid)
+	}
+
+	balOut := runCLI(t, home, "", "credits", "balance")
+	if !strings.Contains(balOut, "Balance: 65 credits (free: 40, paid: 25)") {
+		t.Fatalf("unexpected credits balance output:\n%s", balOut)
+	}
+
+	histOut := runCLI(t, home, "", "credits", "history")
+	if !strings.Contains(histOut, "BREAKDOWN") || !strings.Contains(histOut, "free 40") || !strings.Contains(histOut, "paid 25") {
+		t.Fatalf("unexpected credits history output:\n%s", histOut)
+	}
 }

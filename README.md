@@ -286,18 +286,19 @@ axpace relay off                              # Disable relay
 
 ### Credits & Reputation
 
-Set per-task credit prices on published Spaces with `--price`, settling automatically on completion via dual Ed25519-signed receipts against a central ledger (`axpace credits serve`). Ratings submitted via `axpace rate` also aggregate on the connected central directory so `axpace find` displays peer reputation alongside candidates.
+Share your Space to earn community free credits when peers complete tasks (defaults to 10 credits when connected to a ledger, or set `--price 0` for completely free access), and spend credits when delegating tasks to other hubs. Credits are tracked separately as `free` and `paid` balances (free credits deducted first, credit type preserved on settlement, once-per-account initial grant shared across all paired hubs) and settled automatically via escrow holds and dual Ed25519-signed receipts against a central ledger (`axpace credits serve`). Ratings submitted via `axpace rate` also aggregate on the connected central directory so `axpace find` displays peer reputation alongside candidates.
 
 ```sh
-# Ledger operator
+# Ledger operator (standalone defaults to --initial-grant 0)
 axpace credits serve --url https://ledger.example.com --listen 0.0.0.0:7792
 
 # Hub owner
 axpace credits use https://ledger.example.com
-axpace credits balance                         # Check current balance
+axpace credits balance                         # Check total / free / paid balance
 axpace credits history                         # Inspect settlement & payout history
 axpace credits settle                          # Retry pending unsettled receipts
 axpace space publish artist --skill "Concept art" --price 15
+axpace space publish helper --skill "Community Q&A" --price 0   # completely free
 ```
 
 ### Central Directory

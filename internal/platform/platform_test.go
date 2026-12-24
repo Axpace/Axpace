@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -16,9 +17,12 @@ import (
 	"testing"
 	"time"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/axpace/axpace/internal/config"
 	"github.com/axpace/axpace/internal/hub"
 	"github.com/axpace/axpace/internal/identity"
+	"github.com/axpace/axpace/internal/ledger"
 	"github.com/axpace/axpace/internal/platform"
 	"github.com/axpace/axpace/internal/relay"
 	"github.com/axpace/axpace/internal/store"
@@ -533,5 +537,184 @@ func TestPlatformReviewSecurityAndStateFixes(t *testing.T) {
 	}
 	if gotAuth != "" || gotCookie != "" {
 		t.Fatalf("credentials leaked to hub control endpoint: auth=%q cookie=%q", gotAuth, gotCookie)
+	}
+}
+
+func pairHubToUser(t *testing.T, baseURL, sessionTok string, priv ed25519.PrivateKey, hubName string) string {
+	t.Helper()
+	hubID := identity.HubIDOf(priv)
+	startBody, _ := json.Marshal(map[string]string{"hubId": hubID, "hubName": hubName})
+	startResp, err := http.Post(baseURL+"/api/device/start", "application/json", bytes.NewReader(startBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var devStart struct {
+		DeviceCode string `json:"deviceCode"`
+		UserCode   string `json:"userCode"`
+		Challenge  string `json:"challenge"`
+	}
+	_ = json.NewDecoder(startResp.Body).Decode(&devStart)
+	startResp.Body.Close()
+
+	appReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/device/approve", strings.NewReader(`{"userCode":"`+devStart.UserCode+`"}`))
+	appReq.Header.Set("Authorization", "Bearer "+sessionTok)
+	appReq.Header.Set("Content-Type", "application/json")
+	appResp, err := http.DefaultClient.Do(appReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appResp.Body.Close()
+	if appResp.StatusCode != http.StatusOK {
+		t.Fatalf("device approve status = %d", appResp.StatusCode)
+	}
+
+	pubKey := priv.Public().(ed25519.PublicKey)
+	pairMsg := []byte("axpace/pair/v1\x00" + devStart.DeviceCode + ":" + devStart.Challenge)
+	sig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, pairMsg))
+	pollBody, _ := json.Marshal(map[string]any{
+		"deviceCode": devStart.DeviceCode,
+		"jwk":        identity.PublicJWK(pubKey),
+		"signature":  sig,
+	})
+	pollResp, err := http.Post(baseURL+"/api/device/poll", "application/json", bytes.NewReader(pollBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pollResp.Body.Close()
+	if pollResp.StatusCode != http.StatusOK {
+		t.Fatalf("device poll status = %d", pollResp.StatusCode)
+	}
+	return hubID
+}
+
+func TestPlatformOncePerAccountGrantSharedWalletAndEmailDedup(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Start()
+	defer srv.Close()
+
+	dataDir := t.TempDir()
+	ps, err := platform.Open(platform.Config{
+		URL:          srv.URL,
+		WebURL:       "https://axpace.app",
+		DataDir:      dataDir,
+		InitialGrant: 100,
+		AdminToken:   "adm-secret",
+		AllowHTTP:    true,
+		AllowDevAuth: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ps.Close()
+	srv.Config.Handler = ps.Handler()
+
+	// 1. User A logs in -> receives 100 free credits once (freeBalance=100, paidBalance=0).
+	tokA := devLogin(t, srv.URL, "alice@axpace.app", "Alice")
+	// Re-logging in does not grant a second time.
+	_ = devLogin(t, srv.URL, "alice@axpace.app", "Alice")
+
+	meReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/auth/me", nil)
+	meReq.Header.Set("Authorization", "Bearer "+tokA)
+	meResp, err := http.DefaultClient.Do(meReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var me struct {
+		User        platform.User `json:"user"`
+		Balance     int64         `json:"balance"`
+		FreeBalance int64         `json:"freeBalance"`
+		PaidBalance int64         `json:"paidBalance"`
+	}
+	_ = json.NewDecoder(meResp.Body).Decode(&me)
+	meResp.Body.Close()
+	if me.Balance != 100 || me.FreeBalance != 100 || me.PaidBalance != 0 {
+		t.Fatalf("/api/auth/me balance = %+v, want 100 (free=100, paid=0)", me)
+	}
+
+	// 2. Pairing two hubs to User A shares the single 100-credit wallet (no extra grant per hub!).
+	_, hub1Priv, _ := ed25519.GenerateKey(rand.Reader)
+	_, hub2Priv, _ := ed25519.GenerateKey(rand.Reader)
+	hub1ID := pairHubToUser(t, srv.URL, tokA, hub1Priv, "macbook")
+	hub2ID := pairHubToUser(t, srv.URL, tokA, hub2Priv, "desktop")
+
+	lc1 := &ledger.Client{URL: srv.URL, Key: hub1Priv}
+	lc2 := &ledger.Client{URL: srv.URL, Key: hub2Priv}
+	b1, err := lc1.Balance(ctx)
+	if err != nil || b1.Balance != 100 || b1.FreeBalance != 100 || b1.PaidBalance != 0 || b1.AccountID != me.User.BuyerHubID {
+		t.Fatalf("hub1 shared balance = %+v, err=%v", b1, err)
+	}
+	b2, err := lc2.Balance(ctx)
+	if err != nil || b2.Balance != 100 || b2.FreeBalance != 100 || b2.PaidBalance != 0 || b2.AccountID != me.User.BuyerHubID {
+		t.Fatalf("hub2 shared balance = %+v, err=%v", b2, err)
+	}
+	// Same-account self-hold between hub1 and hub2 is rejected.
+	if _, err := lc1.CreateHold(ctx, ledger.CreateHoldRequest{
+		ProviderHub: hub2ID,
+		Space:       "echo",
+		Amount:      10,
+	}); err == nil {
+		t.Fatalf("expected same-account hold between %s and %s to fail", hub1ID, hub2ID)
+	}
+
+	// 3. An unpaired hub receives 0 initial credits (not 100!).
+	_, hub3Priv, _ := ed25519.GenerateKey(rand.Reader)
+	hub3ID := identity.HubIDOf(hub3Priv)
+	lc3 := &ledger.Client{URL: srv.URL, Key: hub3Priv}
+	if b3, err := lc3.Balance(ctx); err != nil || b3.Balance != 0 || b3.FreeBalance != 0 || b3.PaidBalance != 0 {
+		t.Fatalf("unpaired hub3 balance = %+v, err=%v, want 0", b3, err)
+	}
+
+	// 4. Pre-existing balance on an unpaired hub merges into the user's shared wallet upon pairing.
+	if _, err := ps.Ledger.GrantWithTypeDirect(ctx, hub3ID, 20, ledger.CreditFree, "earned free"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ps.Ledger.GrantWithTypeDirect(ctx, hub3ID, 5, ledger.CreditPaid, "earned paid"); err != nil {
+		t.Fatal(err)
+	}
+	pairHubToUser(t, srv.URL, tokA, hub3Priv, "workstation")
+
+	bAfterMerge, err := lc1.Balance(ctx)
+	if err != nil || bAfterMerge.Balance != 125 || bAfterMerge.FreeBalance != 120 || bAfterMerge.PaidBalance != 5 {
+		t.Fatalf("shared balance after hub3 merge = %+v, err=%v, want 125 (120/5)", bAfterMerge, err)
+	}
+
+	// 5. Same email via a different OAuth provider must NOT receive a second initial grant.
+	rawDB, err := sql.Open("sqlite", "file:"+filepath.Join(dataDir, "platform.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, dupBuyerPriv, _ := ed25519.GenerateKey(rand.Reader)
+	dupBuyerHub := identity.HubIDOf(dupBuyerPriv)
+	// Simulate another provider account with the same email already in DB or registering via dev-login with uppercase email.
+	// Insert a github user row with matching email + initial_grant_at=0, then trigger login via dev-login on a fresh user with same email after claiming:
+	// First verify via direct DB check that email claim exists for alice@axpace.app.
+	var claimCount int
+	if err := rawDB.QueryRow(`SELECT COUNT(*) FROM initial_grant_claims WHERE claim_key = 'email:alice@axpace.app'`).Scan(&claimCount); err != nil || claimCount != 1 {
+		rawDB.Close()
+		t.Fatalf("expected 1 email claim for alice@axpace.app, got %d (err=%v)", claimCount, err)
+	}
+	// Pre-claim bob@axpace.app as if Bob already signed in via GitHub, then Bob signs in via dev-login -> must get 0 credits!
+	_, err = rawDB.Exec(
+		`INSERT INTO initial_grant_claims (claim_key, user_id, amount, granted_at) VALUES ('email:bob@axpace.app', 'usr_github_bob', 100, ?)`,
+		time.Now().UnixNano(),
+	)
+	rawDB.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = dupBuyerHub
+	tokBobDup := devLogin(t, srv.URL, "BOB@axpace.app", "Bob Dev")
+	bobBalReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/credits/balance", nil)
+	bobBalReq.Header.Set("Authorization", "Bearer "+tokBobDup)
+	bobBalResp, err := http.DefaultClient.Do(bobBalReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bobAcc ledger.Account
+	_ = json.NewDecoder(bobBalResp.Body).Decode(&bobAcc)
+	bobBalResp.Body.Close()
+	if bobAcc.Balance != 0 || bobAcc.FreeBalance != 0 {
+		t.Fatalf("duplicate-email account should receive 0 initial grant, got %+v", bobAcc)
 	}
 }

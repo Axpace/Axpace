@@ -122,6 +122,11 @@ type Space struct {
 	Publish *Publish `yaml:"publish,omitempty" json:"publish,omitempty"`
 }
 
+// DefaultPublishPrice is the default mutual-exchange credit price per request
+// when publishing a Space on a hub connected to a central credit ledger.
+// Setting --price 0 keeps the Space completely free.
+const DefaultPublishPrice = 10
+
 // Publish describes how a space is offered to other people (design §5.1, §6.3).
 type Publish struct {
 	// Skill is what agents in this space do, in one line; it goes on the public card.

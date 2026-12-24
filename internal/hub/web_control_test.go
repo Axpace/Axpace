@@ -182,7 +182,51 @@ func TestSpaceCRUDAndPublishSecurity(t *testing.T) {
 		t.Fatalf("unexpected SpaceInfo: %+v", info)
 	}
 
-	// 4. Verify public card carries outsourcing metadata and PublicHandler does NOT expose /axpace/api/*
+	// 4. Default publish price is 10 when ledger is configured and price is omitted, while explicit 0 stays free.
+	if cfgWithLedger, err := config.Load(home); err == nil {
+		cfgWithLedger.Ledger = config.Ledger{URL: "https://api.axpace.app"}
+		if err := config.Save(home, cfgWithLedger); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.SetLedger(config.Ledger{URL: "https://api.axpace.app"})
+	createFreeBody, _ := json.Marshal(map[string]any{"name": "echo-def", "runner": "echo", "description": "Default price test"})
+	cfResp, err := http.Post(srv.URL+"/axpace/api/spaces", "application/json", bytes.NewReader(createFreeBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfResp.Body.Close()
+	pubOmit, _ := json.Marshal(map[string]any{"skill": "Default credit exchange", "approval": map[string]any{"default": "manual"}})
+	reqPubOmit, _ := http.NewRequest(http.MethodPut, srv.URL+"/axpace/api/spaces/echo-def/publish", bytes.NewReader(pubOmit))
+	respPubOmit, err := http.DefaultClient.Do(reqPubOmit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var omitInfo hub.SpaceInfo
+	_ = json.NewDecoder(respPubOmit.Body).Decode(&omitInfo)
+	respPubOmit.Body.Close()
+	if respPubOmit.StatusCode != http.StatusOK || omitInfo.Publish == nil || omitInfo.Publish.Price != config.DefaultPublishPrice {
+		t.Fatalf("omitted price with ledger = %+v, want %d", omitInfo.Publish, config.DefaultPublishPrice)
+	}
+	pubZero, _ := json.Marshal(map[string]any{"skill": "Explicit free", "price": 0, "approval": map[string]any{"default": "manual"}})
+	reqPubZero, _ := http.NewRequest(http.MethodPut, srv.URL+"/axpace/api/spaces/echo-def/publish", bytes.NewReader(pubZero))
+	respPubZero, err := http.DefaultClient.Do(reqPubZero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var zeroInfo hub.SpaceInfo
+	_ = json.NewDecoder(respPubZero.Body).Decode(&zeroInfo)
+	respPubZero.Body.Close()
+	if respPubZero.StatusCode != http.StatusOK || zeroInfo.Publish == nil || zeroInfo.Publish.Price != 0 {
+		t.Fatalf("explicit 0 price = %+v, want 0", zeroInfo.Publish)
+	}
+	if cfgNoLedger, err := config.Load(home); err == nil {
+		cfgNoLedger.Ledger = config.Ledger{}
+		_ = config.Save(home, cfgNoLedger)
+	}
+	h.SetLedger(config.Ledger{})
+
+	// 5. Verify public card carries outsourcing metadata and PublicHandler does NOT expose /axpace/api/*
 	pubSrv := httptest.NewServer(h.PublicHandler())
 	defer pubSrv.Close()
 
