@@ -84,19 +84,12 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 			return
 		}
 		holdID := messageHoldID(ec.Message)
+		holdOwned := false
 		releaseHold := func(reason string) {
-			if holdID == "" || !isRemote(sender) || sender == Anonymous {
+			if !holdOwned || holdID == "" || !isRemote(sender) || sender == Anonymous {
 				return
 			}
-			lc, lerr := g.hub.ledgerClient()
-			if lerr != nil {
-				return
-			}
-			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer rcancel()
-			if _, rerr := lc.ReleaseHold(rctx, holdID, reason); rerr != nil {
-				g.hub.log.Warn("에스크로 홀드 반환 실패", "hold", holdID, "task", ec.TaskID, "err", rerr)
-			}
+			g.hub.releaseHoldID(ctx, holdID, reason)
 		}
 
 		db := g.hub.opts.DB
@@ -137,27 +130,35 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 				reject(fmt.Sprintf("크레딧 한도(%d)가 가격(%d)보다 낮습니다", maxSpend, g.price))
 				return
 			}
-			if holdID != "" {
-				lc, lerr := g.hub.ledgerClient()
-				if lerr != nil {
-					reject("중앙 원장이 설정되지 않아 에스크로 홀드를 확인할 수 없습니다")
-					return
-				}
-				hold, herr := lc.GetHold(ctx, holdID)
-				if herr != nil {
-					reject("에스크로 홀드 확인 실패: " + herr.Error())
-					return
-				}
-				if hold.Status != ledger.HoldStatusActive ||
-					hold.RequesterHub != sender ||
-					hold.ProviderHub != g.hub.opts.HubID ||
-					hold.Space != g.space ||
-					hold.Amount < int64(g.price) ||
-					g.hub.opts.Now().After(hold.ExpiresAt) {
-					reject("유효하지 않거나 만료된 에스크로 홀드입니다")
-					return
-				}
+			if holdID == "" {
+				reject("유료 스페이스 요청에는 중앙 원장 에스크로 홀드(holdId)가 필요합니다")
+				return
 			}
+			lc, lerr := g.hub.ledgerClient()
+			if lerr != nil {
+				reject("중앙 원장이 설정되지 않아 에스크로 홀드를 확인할 수 없습니다")
+				return
+			}
+			hold, herr := lc.AckHold(ctx, holdID, ledger.AckHoldRequest{
+				TaskID:       string(ec.TaskID),
+				RequesterHub: sender,
+				Space:        g.space,
+				MinAmount:    int64(g.price),
+			})
+			if herr != nil {
+				reject("에스크로 홀드 확인 실패: " + herr.Error())
+				return
+			}
+			if hold.Status != ledger.HoldStatusActive ||
+				hold.RequesterHub != sender ||
+				hold.ProviderHub != g.hub.opts.HubID ||
+				hold.Space != g.space ||
+				hold.Amount < int64(g.price) ||
+				g.hub.opts.Now().After(hold.ExpiresAt) {
+				reject("유효하지 않거나 만료된 에스크로 홀드입니다")
+				return
+			}
+			holdOwned = true
 		}
 		action := g.policy.Decide(sender)
 		if sender == Anonymous {
@@ -254,7 +255,9 @@ func (g *gate) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 				reject(fmt.Sprintf("지금은 바쁩니다 (동시에 %d건까지 처리합니다). 잠시 뒤 다시 보내세요", limits.Concurrent))
 				return
 			}
-			msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(fmt.Sprintf("지금은 바쁩니다 (동시에 %d건까지 처리합니다). 잠시 뒤 다시 보내세요", limits.Concurrent)))
+			reason := fmt.Sprintf("지금은 바쁩니다 (동시에 %d건까지 처리합니다). 잠시 뒤 다시 보내세요", limits.Concurrent)
+			releaseHold(reason)
+			msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(reason))
 			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateRejected, msg), nil)
 			return
 		}
@@ -413,12 +416,24 @@ func (g *gate) Cancel(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq2
 	}
 	// Also handle a pending approval recovered after hub restart (no in-memory waiter channel).
 	if ap, err := g.hub.opts.DB.GetApproval(ctx, string(ec.TaskID)); err == nil && ap.Status == store.ApprovalPending {
+		g.hub.releaseTaskHold(ctx, ec.TaskID, "요청자가 취소했습니다")
 		_ = g.hub.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalRejected, Reason: "요청자가 취소함"})
 		return func(yield func(a2a.Event, error) bool) {
 			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCanceled, nil), nil)
 		}
 	}
-	return g.inner.Cancel(ctx, ec)
+	return func(yield func(a2a.Event, error) bool) {
+		for ev, err := range g.inner.Cancel(ctx, ec) {
+			if err == nil {
+				if st, ok := ev.(*a2a.TaskStatusUpdateEvent); ok && st.Status.State == a2a.TaskStateCanceled {
+					g.hub.releaseTaskHold(ctx, ec.TaskID, string(st.Status.State))
+				}
+			}
+			if !yield(ev, err) {
+				return
+			}
+		}
+	}
 }
 
 // Decide approves or rejects a request waiting at a gate (including requests recovered across a hub restart).
@@ -457,15 +472,7 @@ func (h *Hub) Decide(ctx context.Context, taskID a2a.TaskID, approve bool, reaso
 		if reason == "" {
 			reason = "제공자가 요청을 거절했습니다"
 		}
-		if at, gerr := h.opts.DB.Get(ctx, taskID); gerr == nil && len(at.Task.History) > 0 {
-			if holdID := messageHoldID(at.Task.History[0]); holdID != "" {
-				if lc, lerr := h.ledgerClient(); lerr == nil {
-					rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-					_, _ = lc.ReleaseHold(rctx, holdID, reason)
-					rcancel()
-				}
-			}
-		}
+		h.releaseTaskHold(ctx, taskID, reason)
 		if err := h.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalRejected, Reason: reason}); err != nil {
 			return err
 		}
@@ -482,6 +489,7 @@ func (h *Hub) Decide(ctx context.Context, taskID a2a.TaskID, approve bool, reaso
 	}
 	lim := s.cfg.Publish.Approval.Limits.WithDefaults()
 	if h.opts.Now().After(ap.CreatedAt.Add(time.Duration(lim.PendingHours) * time.Hour)) {
+		h.releaseTaskHold(ctx, taskID, "승인 시간 초과")
 		_ = h.opts.DB.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalRejected, Reason: "승인 시간 초과"})
 		_ = h.opts.DB.SetTaskStatus(ctx, ap.Agent, taskID, a2a.TaskStateRejected, fmt.Sprintf("제공자가 %d시간 안에 승인하지 않았습니다", lim.PendingHours))
 		return errors.New("승인 대기 시간이 지났습니다")

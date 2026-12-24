@@ -42,8 +42,8 @@ const (
 )
 
 const (
-	defaultHoldTTL = time.Hour
-	maxHoldTTL     = 24 * time.Hour
+	defaultHoldTTL = 24 * time.Hour
+	maxHoldTTL     = 7 * 24 * time.Hour
 )
 
 const ledgerSchema = `
@@ -76,16 +76,17 @@ CREATE TABLE IF NOT EXISTS transfers (
 CREATE INDEX IF NOT EXISTS transfers_from ON transfers(from_hub, at DESC);
 CREATE INDEX IF NOT EXISTS transfers_to ON transfers(to_hub, at DESC);
 CREATE TABLE IF NOT EXISTS holds (
-	hold_id       TEXT PRIMARY KEY,
-	task_id       TEXT NOT NULL DEFAULT '',
-	requester_hub TEXT NOT NULL,
-	provider_hub  TEXT NOT NULL,
-	space         TEXT NOT NULL,
-	amount        INTEGER NOT NULL,
-	status        TEXT NOT NULL,
-	created_at    INTEGER NOT NULL,
-	expires_at    INTEGER NOT NULL,
-	updated_at    INTEGER NOT NULL
+	hold_id         TEXT PRIMARY KEY,
+	task_id         TEXT NOT NULL DEFAULT '',
+	requester_hub   TEXT NOT NULL,
+	provider_hub    TEXT NOT NULL,
+	space           TEXT NOT NULL,
+	amount          INTEGER NOT NULL,
+	status          TEXT NOT NULL,
+	acknowledged_at INTEGER NOT NULL DEFAULT 0,
+	created_at      INTEGER NOT NULL,
+	expires_at      INTEGER NOT NULL,
+	updated_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS holds_status ON holds(status, expires_at);
 CREATE INDEX IF NOT EXISTS holds_requester ON holds(requester_hub, created_at DESC);
@@ -127,16 +128,17 @@ type GrantRequest struct {
 
 // Hold represents an escrowed credit reservation created prior to task execution.
 type Hold struct {
-	HoldID       string    `json:"holdId"`
-	TaskID       string    `json:"taskId,omitempty"`
-	RequesterHub string    `json:"requesterHub"`
-	ProviderHub  string    `json:"providerHub"`
-	Space        string    `json:"space"`
-	Amount       int64     `json:"amount"`
-	Status       string    `json:"status"`
-	CreatedAt    time.Time `json:"createdAt"`
-	ExpiresAt    time.Time `json:"expiresAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	HoldID         string     `json:"holdId"`
+	TaskID         string     `json:"taskId,omitempty"`
+	RequesterHub   string     `json:"requesterHub"`
+	ProviderHub    string     `json:"providerHub"`
+	Space          string     `json:"space"`
+	Amount         int64      `json:"amount"`
+	Status         string     `json:"status"`
+	AcknowledgedAt *time.Time `json:"acknowledgedAt,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	ExpiresAt      time.Time  `json:"expiresAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
 // CreateHoldRequest is the body of POST /v1/holds.
@@ -146,6 +148,14 @@ type CreateHoldRequest struct {
 	Space       string `json:"space"`
 	Amount      int64  `json:"amount"`
 	TTLSeconds  int64  `json:"ttlSeconds,omitempty"`
+}
+
+// AckHoldRequest is the body of POST /v1/holds/{id}/ack.
+type AckHoldRequest struct {
+	TaskID       string `json:"taskId,omitempty"`
+	RequesterHub string `json:"requesterHub,omitempty"`
+	Space        string `json:"space,omitempty"`
+	MinAmount    int64  `json:"minAmount,omitempty"`
 }
 
 // ReleaseHoldRequest is the optional body of POST /v1/holds/{id}/release.
@@ -191,6 +201,10 @@ func Open(path, selfURL string) (*Server, error) {
 	}
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(ledgerSchema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateLedger(db); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -256,6 +270,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST "+GrantPath, s.handleGrant)
 	mux.HandleFunc("POST "+HoldPath, s.handleCreateHold)
 	mux.HandleFunc("GET "+HoldPath+"/{id}", s.handleGetHold)
+	mux.HandleFunc("POST "+HoldPath+"/{id}/ack", s.handleAckHold)
 	mux.HandleFunc("POST "+HoldPath+"/{id}/release", s.handleReleaseHold)
 	mux.HandleFunc("POST "+HoldPath+"/{id}/capture", s.handleCaptureHold)
 	if s.Metrics != nil {
@@ -352,6 +367,10 @@ func (s *Server) handleBalance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if _, err := s.releaseExpiredForHubTx(r.Context(), tx, hubID, s.now().UnixNano()); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	bal, updated, err := s.ensureAccountTx(r.Context(), tx, hubID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
@@ -505,6 +524,9 @@ func (s *Server) settleReceiptTx(ctx context.Context, rcpt Receipt) (SettleResul
 
 	now := s.now().UnixNano()
 	if rcpt.Payload.HoldID != "" {
+		if _, err := s.releaseExpiredHoldByIDTx(ctx, tx, rcpt.Payload.HoldID, now); err != nil {
+			return SettleResult{}, http.StatusInternalServerError, err
+		}
 		var hReq, hProv, hSpace, hStatus string
 		var hAmt int64
 		herr := tx.QueryRowContext(ctx,
@@ -541,6 +563,12 @@ func (s *Server) settleReceiptTx(ctx context.Context, rcpt Receipt) (SettleResul
 			}
 		}
 	} else {
+		if _, err := s.releaseExpiredForHubTx(ctx, tx, rcpt.Payload.RequesterHub, now); err != nil {
+			return SettleResult{}, http.StatusInternalServerError, err
+		}
+		if reqBal, _, err = s.ensureAccountTx(ctx, tx, rcpt.Payload.RequesterHub); err != nil {
+			return SettleResult{}, http.StatusInternalServerError, err
+		}
 		if reqBal < rcpt.Payload.Amount {
 			if s.mOps != nil {
 				s.mOps.With("settle", "insufficient_balance").Inc()
@@ -592,6 +620,9 @@ func (s *Server) BalanceDirect(ctx context.Context, hubID string) (Account, erro
 		return Account{}, err
 	}
 	defer tx.Rollback()
+	if _, err := s.releaseExpiredForHubTx(ctx, tx, hubID, s.now().UnixNano()); err != nil {
+		return Account{}, err
+	}
 	bal, updated, err := s.ensureAccountTx(ctx, tx, hubID)
 	if err != nil {
 		return Account{}, err
@@ -682,6 +713,11 @@ func (s *Server) CreateHoldDirect(ctx context.Context, requesterHub string, req 
 	}
 	defer tx.Rollback()
 
+	nowT := s.now()
+	now := nowT.UnixNano()
+	if _, err := s.releaseExpiredForHubTx(ctx, tx, requesterHub, now); err != nil {
+		return Hold{}, http.StatusInternalServerError, err
+	}
 	bal, _, err := s.ensureAccountTx(ctx, tx, requesterHub)
 	if err != nil {
 		return Hold{}, http.StatusInternalServerError, err
@@ -693,8 +729,6 @@ func (s *Server) CreateHoldDirect(ctx context.Context, requesterHub string, req 
 		return Hold{}, http.StatusPaymentRequired, fmt.Errorf("크레딧 잔액이 부족합니다 (보유: %d, 필요: %d)", bal, req.Amount)
 	}
 
-	nowT := s.now()
-	now := nowT.UnixNano()
 	exp := nowT.Add(ttl).UnixNano()
 	holdID := newHoldID()
 
@@ -745,24 +779,112 @@ func (s *Server) CreateHoldDirect(ctx context.Context, requesterHub string, req 
 }
 
 // GetHoldDirect reads holdID without HTTP auth (trusted callers only).
+// If the hold is active and past ExpiresAt, it is automatically released before returning.
 func (s *Server) GetHoldDirect(ctx context.Context, holdID string) (Hold, error) {
-	var h Hold
-	var cAt, eAt, uAt int64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT hold_id, task_id, requester_hub, provider_hub, space, amount, status, created_at, expires_at, updated_at FROM holds WHERE hold_id = ?`,
+	h, err := s.scanHoldRow(s.db.QueryRowContext(ctx,
+		`SELECT hold_id, task_id, requester_hub, provider_hub, space, amount, status, acknowledged_at, created_at, expires_at, updated_at FROM holds WHERE hold_id = ?`,
 		holdID,
-	).Scan(&h.HoldID, &h.TaskID, &h.RequesterHub, &h.ProviderHub, &h.Space, &h.Amount, &h.Status, &cAt, &eAt, &uAt)
+	))
 	if err != nil {
 		return Hold{}, err
 	}
-	h.CreatedAt = time.Unix(0, cAt)
-	h.ExpiresAt = time.Unix(0, eAt)
-	h.UpdatedAt = time.Unix(0, uAt)
+	nowT := s.now()
+	if h.Status == HoldStatusActive && !nowT.Before(h.ExpiresAt) {
+		tx, berr := s.db.BeginTx(ctx, nil)
+		if berr == nil {
+			defer tx.Rollback()
+			if released, rerr := s.releaseExpiredHoldByIDTx(ctx, tx, holdID, nowT.UnixNano()); rerr == nil && released {
+				if cerr := tx.Commit(); cerr == nil {
+					if updated, gerr := s.scanHoldRow(s.db.QueryRowContext(ctx,
+						`SELECT hold_id, task_id, requester_hub, provider_hub, space, amount, status, acknowledged_at, created_at, expires_at, updated_at FROM holds WHERE hold_id = ?`,
+						holdID,
+					)); gerr == nil {
+						return updated, nil
+					}
+				}
+			}
+		}
+	}
 	return h, nil
 }
 
+// AckHoldDirect marks an active escrow hold as acknowledged by its provider hub, binding it to
+// a provider task ID and preventing the requester from releasing it before expiry.
+func (s *Server) AckHoldDirect(ctx context.Context, holdID, providerHub string, req AckHoldRequest) (Hold, int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Hold{}, http.StatusInternalServerError, err
+	}
+	defer tx.Rollback()
+
+	nowT := s.now()
+	now := nowT.UnixNano()
+	if _, err := s.releaseExpiredHoldByIDTx(ctx, tx, holdID, now); err != nil {
+		return Hold{}, http.StatusInternalServerError, err
+	}
+
+	h, err := s.scanHoldRow(tx.QueryRowContext(ctx,
+		`SELECT hold_id, task_id, requester_hub, provider_hub, space, amount, status, acknowledged_at, created_at, expires_at, updated_at FROM holds WHERE hold_id = ?`,
+		holdID,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Hold{}, http.StatusNotFound, errors.New("에스크로 홀드를 찾을 수 없습니다")
+	}
+	if err != nil {
+		return Hold{}, http.StatusInternalServerError, err
+	}
+	if h.ProviderHub != providerHub {
+		return Hold{}, http.StatusForbidden, errors.New("제공자 허브만 에스크로 홀드를 수락할 수 있습니다")
+	}
+	if h.Status != HoldStatusActive {
+		return Hold{}, http.StatusConflict, fmt.Errorf("유효하지 않거나 이미 처리된 에스크로 홀드입니다 (%s)", h.Status)
+	}
+	if req.RequesterHub != "" && h.RequesterHub != req.RequesterHub {
+		return Hold{}, http.StatusForbidden, errors.New("에스크로 홀드의 요청자가 일치하지 않습니다")
+	}
+	if req.Space != "" && h.Space != req.Space {
+		return Hold{}, http.StatusForbidden, errors.New("에스크로 홀드의 스페이스가 일치하지 않습니다")
+	}
+	if req.MinAmount > 0 && h.Amount < req.MinAmount {
+		return Hold{}, http.StatusBadRequest, fmt.Errorf("에스크로 홀드 금액(%d)이 요구 가격(%d)보다 낮습니다", h.Amount, req.MinAmount)
+	}
+	taskID := strings.TrimSpace(req.TaskID)
+	if h.AcknowledgedAt != nil {
+		if taskID != "" && h.TaskID != "" && h.TaskID != taskID {
+			return Hold{}, http.StatusConflict, errors.New("이미 다른 작업에 사용된 에스크로 홀드입니다")
+		}
+		return h, http.StatusOK, nil
+	}
+
+	newTaskID := h.TaskID
+	if taskID != "" {
+		newTaskID = taskID
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE holds SET acknowledged_at = ?, task_id = ?, updated_at = ? WHERE hold_id = ? AND status = ? AND acknowledged_at = 0`,
+		now, newTaskID, now, holdID, HoldStatusActive,
+	); err != nil {
+		return Hold{}, http.StatusInternalServerError, err
+	}
+	if err := tx.Commit(); err != nil {
+		if s.mOps != nil {
+			s.mOps.With("ack", "error").Inc()
+		}
+		return Hold{}, http.StatusInternalServerError, err
+	}
+	if s.mOps != nil {
+		s.mOps.With("ack", "ok").Inc()
+	}
+	ackT := time.Unix(0, now)
+	h.TaskID = newTaskID
+	h.AcknowledgedAt = &ackT
+	h.UpdatedAt = ackT
+	return h, http.StatusOK, nil
+}
+
 // ReleaseHoldDirect refunds an active hold back to its requester.
-// When callerHub is non-empty, providers can release anytime; requesters can release after expiry or when forceRequester is true.
+// Providers (or force) can release anytime; requesters can release before provider acknowledgment
+// (e.g. send failure) or after expiry.
 func (s *Server) ReleaseHoldDirect(ctx context.Context, holdID, callerHub, reason string, force bool) (Hold, int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -770,21 +892,16 @@ func (s *Server) ReleaseHoldDirect(ctx context.Context, holdID, callerHub, reaso
 	}
 	defer tx.Rollback()
 
-	var h Hold
-	var cAt, eAt, uAt int64
-	err = tx.QueryRowContext(ctx,
-		`SELECT hold_id, task_id, requester_hub, provider_hub, space, amount, status, created_at, expires_at, updated_at FROM holds WHERE hold_id = ?`,
+	h, err := s.scanHoldRow(tx.QueryRowContext(ctx,
+		`SELECT hold_id, task_id, requester_hub, provider_hub, space, amount, status, acknowledged_at, created_at, expires_at, updated_at FROM holds WHERE hold_id = ?`,
 		holdID,
-	).Scan(&h.HoldID, &h.TaskID, &h.RequesterHub, &h.ProviderHub, &h.Space, &h.Amount, &h.Status, &cAt, &eAt, &uAt)
+	))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Hold{}, http.StatusNotFound, errors.New("에스크로 홀드를 찾을 수 없습니다")
 	}
 	if err != nil {
 		return Hold{}, http.StatusInternalServerError, err
 	}
-	h.CreatedAt = time.Unix(0, cAt)
-	h.ExpiresAt = time.Unix(0, eAt)
-	h.UpdatedAt = time.Unix(0, uAt)
 
 	if !force && callerHub != h.ProviderHub && callerHub != h.RequesterHub {
 		return Hold{}, http.StatusForbidden, errors.New("에스크로 홀드 당사자만 해제할 수 있습니다")
@@ -796,8 +913,8 @@ func (s *Server) ReleaseHoldDirect(ctx context.Context, holdID, callerHub, reaso
 		return Hold{}, http.StatusConflict, fmt.Errorf("이미 정산된 홀드는 해제할 수 없습니다 (%s)", h.Status)
 	}
 	nowT := s.now()
-	if !force && callerHub == h.RequesterHub && nowT.Before(h.ExpiresAt) {
-		return Hold{}, http.StatusForbidden, errors.New("만료 전에는 제공자만 홀드를 해제할 수 있습니다")
+	if !force && callerHub == h.RequesterHub && h.AcknowledgedAt != nil && nowT.Before(h.ExpiresAt) {
+		return Hold{}, http.StatusForbidden, errors.New("제공자가 수락한 홀드는 만료 전에 요청자가 해제할 수 없습니다")
 	}
 
 	now := nowT.UnixNano()
@@ -832,6 +949,161 @@ func (s *Server) ReleaseHoldDirect(ctx context.Context, holdID, callerHub, reaso
 	h.Status = HoldStatusReleased
 	h.UpdatedAt = time.Unix(0, now)
 	return h, http.StatusOK, nil
+}
+
+// ReleaseExpiredHolds sweeps all active holds whose ExpiresAt <= now and refunds them to requesters.
+func (s *Server) ReleaseExpiredHolds(ctx context.Context) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	now := s.now().UnixNano()
+	n, err := s.releaseExpiredQueryTx(ctx, tx, now,
+		`SELECT hold_id, task_id, requester_hub, amount FROM holds WHERE status = ? AND expires_at <= ?`,
+		HoldStatusActive, now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if n > 0 && s.mOps != nil {
+		s.mOps.With("expire", "ok").Add(float64(n))
+	}
+	return n, nil
+}
+
+// ExpireLoop periodically releases expired escrow holds until ctx is canceled.
+func (s *Server) ExpireLoop(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if n, err := s.ReleaseExpiredHolds(ctx); err != nil {
+				s.log().Warn("만료 에스크로 홀드 자동 반환 실패", "err", err)
+			} else if n > 0 {
+				s.log().Info("만료 에스크로 홀드 자동 반환 완료", "count", n)
+			}
+		}
+	}
+}
+
+func (s *Server) releaseExpiredForHubTx(ctx context.Context, tx *sql.Tx, hubID string, now int64) (int, error) {
+	return s.releaseExpiredQueryTx(ctx, tx, now,
+		`SELECT hold_id, task_id, requester_hub, amount FROM holds WHERE requester_hub = ? AND status = ? AND expires_at <= ?`,
+		hubID, HoldStatusActive, now,
+	)
+}
+
+func (s *Server) releaseExpiredHoldByIDTx(ctx context.Context, tx *sql.Tx, holdID string, now int64) (bool, error) {
+	n, err := s.releaseExpiredQueryTx(ctx, tx, now,
+		`SELECT hold_id, task_id, requester_hub, amount FROM holds WHERE hold_id = ? AND status = ? AND expires_at <= ?`,
+		holdID, HoldStatusActive, now,
+	)
+	return n > 0, err
+}
+
+func (s *Server) releaseExpiredQueryTx(ctx context.Context, tx *sql.Tx, now int64, query string, args ...any) (int, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	type expiredHold struct {
+		holdID       string
+		taskID       string
+		requesterHub string
+		amount       int64
+	}
+	var list []expiredHold
+	for rows.Next() {
+		var eh expiredHold
+		if err := rows.Scan(&eh.holdID, &eh.taskID, &eh.requesterHub, &eh.amount); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		list = append(list, eh)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, eh := range list {
+		res, err := tx.ExecContext(ctx, `UPDATE holds SET status = ?, updated_at = ? WHERE hold_id = ? AND status = ?`,
+			HoldStatusReleased, now, eh.holdID, HoldStatusActive)
+		if err != nil {
+			return 0, err
+		}
+		if n, rerr := res.RowsAffected(); rerr != nil || n != 1 {
+			continue
+		}
+		if _, _, err := s.ensureAccountTx(ctx, tx, eh.requesterHub); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET balance = balance + ?, updated_at = ? WHERE hub_id = ?`,
+			eh.amount, now, eh.requesterHub); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO transfers (task_id, from_hub, to_hub, amount, kind, note, at) VALUES (?, 'escrow', ?, ?, 'refund', ?, ?)`,
+			eh.taskID, eh.requesterHub, eh.amount, eh.holdID+": expired", now,
+		); err != nil {
+			return 0, err
+		}
+	}
+	return len(list), nil
+}
+
+func (s *Server) scanHoldRow(row interface{ Scan(dest ...any) error }) (Hold, error) {
+	var h Hold
+	var ackAt, cAt, eAt, uAt int64
+	if err := row.Scan(&h.HoldID, &h.TaskID, &h.RequesterHub, &h.ProviderHub, &h.Space, &h.Amount, &h.Status, &ackAt, &cAt, &eAt, &uAt); err != nil {
+		return Hold{}, err
+	}
+	if ackAt != 0 {
+		t := time.Unix(0, ackAt)
+		h.AcknowledgedAt = &t
+	}
+	h.CreatedAt = time.Unix(0, cAt)
+	h.ExpiresAt = time.Unix(0, eAt)
+	h.UpdatedAt = time.Unix(0, uAt)
+	return h, nil
+}
+
+func migrateLedger(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(holds)`)
+	if err != nil {
+		return err
+	}
+	hasAck := false
+	for rows.Next() {
+		var (
+			cid, notnull, pk int
+			name, typ        string
+			dflt             sql.NullString
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "acknowledged_at" {
+			hasAck = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !hasAck {
+		if _, err := db.Exec(`ALTER TABLE holds ADD COLUMN acknowledged_at INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SettleDirect settles a verified dual-signed receipt directly inside the embedded ledger.
@@ -889,6 +1161,29 @@ func (s *Server) handleGetHold(w http.ResponseWriter, r *http.Request) {
 	}
 	if caller != h.RequesterHub && caller != h.ProviderHub {
 		writeErr(w, http.StatusForbidden, errors.New("홀드 당사자만 조회할 수 있습니다"))
+		return
+	}
+	writeJSON(w, http.StatusOK, h)
+}
+
+func (s *Server) handleAckHold(w http.ResponseWriter, r *http.Request) {
+	caller, err := s.authenticateHub(r)
+	if err != nil {
+		status := http.StatusUnauthorized
+		if errors.Is(err, errLedgerTooManyTokens) {
+			status = http.StatusServiceUnavailable
+		}
+		writeErr(w, status, err)
+		return
+	}
+	var req AckHoldRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	h, status, err := s.AckHoldDirect(r.Context(), r.PathValue("id"), caller, req)
+	if err != nil {
+		writeErr(w, status, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, h)
@@ -1087,6 +1382,12 @@ func (c *Client) CreateHold(ctx context.Context, req CreateHoldRequest) (Hold, e
 func (c *Client) GetHold(ctx context.Context, holdID string) (Hold, error) {
 	var h Hold
 	err := c.doHub(ctx, http.MethodGet, HoldPath+"/"+holdID, nil, &h)
+	return h, err
+}
+
+func (c *Client) AckHold(ctx context.Context, holdID string, req AckHoldRequest) (Hold, error) {
+	var h Hold
+	err := c.doHub(ctx, http.MethodPost, HoldPath+"/"+holdID+"/ack", req, &h)
 	return h, err
 }
 

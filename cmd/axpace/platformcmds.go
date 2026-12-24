@@ -159,10 +159,14 @@ func newPlatformServeCmd() *cobra.Command {
 				BaseContext:       func(net.Listener) context.Context { return ctx },
 			}
 			var wg sync.WaitGroup
-			wg.Add(1)
+			wg.Add(2)
 			go func() {
 				defer wg.Done()
 				ps.Directory.PruneLoop(ctx)
+			}()
+			go func() {
+				defer wg.Done()
+				ps.Ledger.ExpireLoop(ctx)
 			}()
 			shutdownDone := make(chan struct{})
 			go func() {
