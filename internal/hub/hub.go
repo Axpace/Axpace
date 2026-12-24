@@ -333,12 +333,15 @@ func (h *Hub) build(sc config.Space) (*space, error) {
 							Amount:       int64(credits),
 							CompletedAt:  h.opts.Now().Unix(),
 							LedgerURL:    h.ledgerURL(),
+							HoldID:       h.taskHoldIDFromDB(ctx, taskID),
 						},
 					}
 					if serr := rcpt.SignProvider(h.opts.Key); serr == nil {
 						meta = map[string]any{ledger.MetaReceipt: rcpt}
 					}
 				}
+			} else if sc.Publish != nil && (state == a2a.TaskStateFailed || state == a2a.TaskStateRejected || state == a2a.TaskStateCanceled) {
+				h.releaseTaskHold(ctx, taskID, string(state))
 			}
 			err := h.opts.DB.SetTaskStatusWithMeta(ctx, sc.Name, taskID, state, text, meta, artifacts...)
 			if err == nil {

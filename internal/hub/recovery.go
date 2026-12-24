@@ -53,6 +53,7 @@ func (h *Hub) Recover(ctx context.Context) (RecoveryReport, error) {
 		s, ok := h.space(ap.Agent)
 		if !ok || s.cfg.Publish == nil || s.pubExec == nil {
 			reason := "허브 재시작 후 공개 스페이스를 찾을 수 없어 요청이 취소되었습니다"
+			h.releaseTaskHold(ctx, a2a.TaskID(ap.TaskID), reason)
 			_ = db.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalRejected, Reason: reason})
 			_ = db.SetTaskStatus(ctx, ap.Agent, a2a.TaskID(ap.TaskID), a2a.TaskStateRejected, reason)
 			rep.ApprovalsExpired++
@@ -61,6 +62,7 @@ func (h *Hub) Recover(ctx context.Context) (RecoveryReport, error) {
 		lim := s.cfg.Publish.Approval.Limits.WithDefaults()
 		if now.After(ap.CreatedAt.Add(time.Duration(lim.PendingHours) * time.Hour)) {
 			reason := fmt.Sprintf("제공자가 %d시간 안에 승인하지 않았습니다", lim.PendingHours)
+			h.releaseTaskHold(ctx, a2a.TaskID(ap.TaskID), "승인 시간 초과")
 			_ = db.PutApproval(ctx, store.Approval{TaskID: ap.TaskID, Agent: ap.Agent, Sender: ap.Sender, Status: store.ApprovalRejected, Reason: "승인 시간 초과"})
 			_ = db.SetTaskStatus(ctx, ap.Agent, a2a.TaskID(ap.TaskID), a2a.TaskStateRejected, reason)
 			rep.ApprovalsExpired++
@@ -90,6 +92,7 @@ func (h *Hub) Recover(ctx context.Context) (RecoveryReport, error) {
 				rep.PeersToResume++
 				continue
 			}
+			h.releaseTaskHold(ctx, t.ID, "허브 재시작으로 중단된 작업입니다")
 			_ = db.SetTaskStatus(ctx, at.Agent, t.ID, a2a.TaskStateFailed, "허브 재시작으로 중단된 작업입니다")
 			rep.FailedUnrecovered++
 			continue
@@ -110,6 +113,7 @@ func (h *Hub) Recover(ctx context.Context) (RecoveryReport, error) {
 				}
 			}
 		}
+		h.releaseTaskHold(ctx, t.ID, "허브 재시작으로 중단된 작업입니다")
 		_ = db.SetTaskStatus(ctx, at.Agent, t.ID, a2a.TaskStateFailed, "허브 재시작으로 중단된 작업입니다")
 		rep.FailedUnrecovered++
 	}
@@ -285,6 +289,9 @@ func (h *Hub) runRecoveredApproval(s *space, task *a2a.Task, sender string) {
 			}
 			return true
 		})
+		if finalState == a2a.TaskStateFailed || finalState == a2a.TaskStateRejected || finalState == a2a.TaskStateCanceled {
+			h.releaseTaskHold(ctx, task.ID, string(finalState))
+		}
 		if err := h.opts.DB.SetTaskStatusWithMeta(ctx, s.cfg.Name, task.ID, finalState, finalText, finalMeta, arts...); err == nil {
 			h.notifyRecoveredPush(ctx, s.cfg.Name, task.ID)
 		}

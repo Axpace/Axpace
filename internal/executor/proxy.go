@@ -85,6 +85,9 @@ type Proxy struct {
 	PollMin, PollMax time.Duration
 	// OnComplete is invoked when a remote task transitions to completed (e.g. to co-sign credit receipts).
 	OnComplete func(ctx context.Context, localTaskID a2a.TaskID, remote *a2a.Task)
+	// OnTerminal is invoked when sending fails or a remote task ends in failed/rejected/canceled
+	// (e.g. to release an unacknowledged or lingering escrow hold).
+	OnTerminal func(ctx context.Context, localTaskID a2a.TaskID, holdID string, state a2a.TaskState, reason string)
 	Logger     *slog.Logger
 }
 
@@ -98,7 +101,17 @@ func (p *Proxy) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Se
 				return
 			}
 		}
+		var initialHoldID string
+		if !p.PersonalSpace && ec.StoredTask == nil && ec.Message != nil && ec.Message.Metadata != nil {
+			if hid, ok := ec.Message.Metadata[MetaHoldID].(string); ok {
+				initialHoldID = strings.TrimSpace(hid)
+			}
+		}
+		linked := false
 		fail := func(err error) {
+			if !linked && initialHoldID != "" && p.OnTerminal != nil {
+				p.OnTerminal(context.WithoutCancel(ctx), ec.TaskID, initialHoldID, a2a.TaskStateFailed, err.Error())
+			}
 			msg := a2a.NewMessageForTask(a2a.MessageRoleAgent, ec, a2a.NewTextPart(err.Error()))
 			yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateFailed, msg), nil)
 		}
@@ -111,11 +124,12 @@ func (p *Proxy) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Se
 		}
 		defer c.Destroy()
 
-		link, linked, err := p.Links.Link(ctx, string(ec.TaskID))
+		link, isLinked, err := p.Links.Link(ctx, string(ec.TaskID))
 		if err != nil {
 			fail(err)
 			return
 		}
+		linked = isLinked
 		meta := map[string]any{
 			MetaHops: Hops(ec.Message),
 		}
@@ -144,6 +158,9 @@ func (p *Proxy) Execute(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Se
 				}
 			}
 			meta[MetaCredits] = maxSpend
+			if !linked && initialHoldID != "" {
+				meta[MetaHoldID] = initialHoldID
+			}
 		}
 		out := &a2a.Message{
 			ID:       a2a.NewMessageID(),
@@ -325,6 +342,10 @@ func (p *Proxy) follow(ctx context.Context, ec *a2asrv.ExecutorContext, c Remote
 		case st.Terminal() || st == a2a.TaskStateInputRequired || st == a2a.TaskStateAuthRequired:
 			if st == a2a.TaskStateCompleted && p.OnComplete != nil {
 				p.OnComplete(context.WithoutCancel(ctx), ec.TaskID, remote)
+			} else if (st == a2a.TaskStateFailed || st == a2a.TaskStateRejected || st == a2a.TaskStateCanceled) && p.OnTerminal != nil {
+				if hid := proxyHoldID(ec); hid != "" {
+					p.OnTerminal(context.WithoutCancel(ctx), ec.TaskID, hid, st, note)
+				}
 			}
 			st, msg := p.finalStatusMessage(ec, st, remote.Status.Message, note)
 			yield(a2a.NewStatusUpdateEvent(ec, st, msg), nil)
@@ -389,6 +410,10 @@ func (p *Proxy) follow(ctx context.Context, ec *a2asrv.ExecutorContext, c Remote
 					}
 					if pst == a2a.TaskStateCompleted && p.OnComplete != nil {
 						p.OnComplete(context.WithoutCancel(ctx), ec.TaskID, &a2a.Task{ID: remote.ID, Status: v.Status})
+					} else if (pst == a2a.TaskStateFailed || pst == a2a.TaskStateRejected || pst == a2a.TaskStateCanceled) && p.OnTerminal != nil {
+						if hid := proxyHoldID(ec); hid != "" {
+							p.OnTerminal(context.WithoutCancel(ctx), ec.TaskID, hid, pst, pnote)
+						}
 					}
 					st, msg := p.finalStatusMessage(ec, pst, v.Status.Message, pnote)
 					yield(a2a.NewStatusUpdateEvent(ec, st, msg), nil)
@@ -592,6 +617,10 @@ func (p *Proxy) Resume(ctx context.Context, localTask *a2a.Task, link store.Remo
 			case st.Terminal() || st == a2a.TaskStateInputRequired || st == a2a.TaskStateAuthRequired:
 				if st == a2a.TaskStateCompleted && p.OnComplete != nil {
 					p.OnComplete(context.WithoutCancel(ctx), localTask.ID, remote)
+				} else if (st == a2a.TaskStateFailed || st == a2a.TaskStateRejected || st == a2a.TaskStateCanceled) && p.OnTerminal != nil {
+					if hid := proxyHoldID(ec); hid != "" {
+						p.OnTerminal(context.WithoutCancel(ctx), localTask.ID, hid, st, note)
+					}
 				}
 				if st == a2a.TaskStateAuthRequired {
 					st = a2a.TaskStateFailed
@@ -646,6 +675,25 @@ func (p *Proxy) Cancel(ctx context.Context, ec *a2asrv.ExecutorContext) iter.Seq
 		}
 		yield(a2a.NewStatusUpdateEvent(ec, a2a.TaskStateCanceled, nil), nil)
 	}
+}
+
+func proxyHoldID(ec *a2asrv.ExecutorContext) string {
+	if ec == nil {
+		return ""
+	}
+	if ec.Message != nil {
+		if hid := strings.TrimSpace(metaString(ec.Message, MetaHoldID)); hid != "" {
+			return hid
+		}
+	}
+	if ec.StoredTask != nil {
+		for _, m := range ec.StoredTask.History {
+			if hid := strings.TrimSpace(metaString(m, MetaHoldID)); hid != "" {
+				return hid
+			}
+		}
+	}
+	return ""
 }
 
 func (p *Proxy) log() *slog.Logger {

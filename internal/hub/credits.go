@@ -88,6 +88,71 @@ func cardPrice(card *a2a.AgentCard) int {
 	return 0
 }
 
+func cardLedgerURL(card *a2a.AgentCard) string {
+	if card == nil {
+		return ""
+	}
+	for _, ext := range card.Capabilities.Extensions {
+		if ext.URI != CreditsExtension || ext.Params == nil {
+			continue
+		}
+		if u, ok := ext.Params["ledgerUrl"].(string); ok {
+			return strings.TrimRight(strings.TrimSpace(u), "/")
+		}
+	}
+	return ""
+}
+
+func cardApproval(card *a2a.AgentCard) string {
+	if card == nil {
+		return ""
+	}
+	for _, ext := range card.Capabilities.Extensions {
+		if ext.URI != CreditsExtension || ext.Params == nil {
+			continue
+		}
+		if a, ok := ext.Params["approval"].(string); ok {
+			return strings.TrimSpace(a)
+		}
+	}
+	return ""
+}
+
+func (h *Hub) taskHoldIDFromDB(ctx context.Context, taskID a2a.TaskID) string {
+	at, err := h.opts.DB.Get(ctx, taskID)
+	if err != nil {
+		return ""
+	}
+	for _, m := range at.Task.History {
+		if id := messageHoldID(m); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func (h *Hub) releaseHoldID(ctx context.Context, holdID, reason string) {
+	holdID = strings.TrimSpace(holdID)
+	if holdID == "" {
+		return
+	}
+	lc, err := h.ledgerClient()
+	if err != nil {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if _, err := lc.ReleaseHold(rctx, holdID, reason); err != nil {
+		h.log.Warn("에스크로 홀드 반환 실패", "hold", holdID, "reason", reason, "err", err)
+	}
+}
+
+func (h *Hub) releaseTaskHold(ctx context.Context, taskID a2a.TaskID, reason string) {
+	if holdID := h.taskHoldIDFromDB(ctx, taskID); holdID != "" {
+		h.releaseHoldID(ctx, holdID, reason)
+	}
+}
+
 func messageMaxSpend(m *a2a.Message) int {
 	if m == nil || m.Metadata == nil {
 		return 0
@@ -143,6 +208,10 @@ func (h *Hub) handleRemoteComplete(ctx context.Context, localTaskID a2a.TaskID, 
 	}
 	if maxSpend := messageMaxSpend(at.Task.History[0]); rcpt.Payload.Amount > int64(maxSpend) {
 		h.log.Warn("영수증 금액이 승인된 한도를 초과했습니다", "task", localTaskID, "amount", rcpt.Payload.Amount, "maxSpend", maxSpend)
+		return
+	}
+	if expectedHoldID := messageHoldID(at.Task.History[0]); expectedHoldID != "" && rcpt.Payload.HoldID != expectedHoldID {
+		h.log.Warn("영수증 에스크로 홀드 ID가 요청 시 생성한 홀드와 다릅니다", "task", localTaskID, "want", expectedHoldID, "got", rcpt.Payload.HoldID)
 		return
 	}
 	if err := rcpt.SignRequester(h.opts.Key); err != nil {

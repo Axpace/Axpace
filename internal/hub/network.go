@@ -25,6 +25,7 @@ import (
 	"github.com/axpace/axpace/internal/directory"
 	"github.com/axpace/axpace/internal/executor"
 	"github.com/axpace/axpace/internal/identity"
+	"github.com/axpace/axpace/internal/ledger"
 	"github.com/axpace/axpace/internal/store"
 )
 
@@ -116,6 +117,15 @@ func (h *Hub) peerAgent(ctx context.Context, ref string) (*space, error) {
 		PollMax:  h.opts.PollMax,
 		OnComplete: func(cctx context.Context, localTaskID a2a.TaskID, remote *a2a.Task) {
 			h.handleRemoteComplete(cctx, localTaskID, ref, remote)
+		},
+		OnTerminal: func(cctx context.Context, localTaskID a2a.TaskID, holdID string, state a2a.TaskState, reason string) {
+			if holdID == "" {
+				return
+			}
+			if reason == "" {
+				reason = string(state)
+			}
+			h.releaseHoldID(cctx, holdID, reason)
 		},
 		Logger: h.log.With("peer", ref),
 	}
@@ -718,20 +728,61 @@ func (h *Hub) Choose(ctx context.Context, id, choice string) (*store.Proposal, *
 	if picked.Agent == "" {
 		approvedPrice = p.MaxSpend
 	}
-	var declaredPrice int
-	if _, pa, perr := h.opts.DB.PeerAgent(ctx, target); perr == nil && p.ReplyTo == "" {
+	var (
+		declaredPrice int
+		peer          store.Peer
+		pa            store.PeerAgent
+		peerCard      *a2a.AgentCard
+		hasPeer       bool
+	)
+	if pPeer, pAgent, perr := h.opts.DB.PeerAgent(ctx, target); perr == nil && p.ReplyTo == "" {
+		peer, pa, hasPeer = pPeer, pAgent, true
 		if card, cerr := catalog.Card(pa); cerr == nil {
+			peerCard = card
 			declaredPrice = cardPrice(card)
 		}
 	}
 	if p.ReplyTo == "" && declaredPrice > approvedPrice {
 		return p, nil, fmt.Errorf("%s의 현재 가격(%d 크레딧)이 확인 당시 가격(%d 크레딧)보다 높아 보내지 않았습니다", target, declaredPrice, approvedPrice)
 	}
+	var holdID string
+	if p.ReplyTo == "" && declaredPrice > 0 {
+		if !hasPeer || !identity.ValidHubID(peer.HubID) {
+			return p, nil, fmt.Errorf("%s는 유료 스페이스(%d 크레딧)지만 서명된 허브 ID가 없어 에스크로 홀드를 만들 수 없습니다", target, declaredPrice)
+		}
+		lc, lerr := h.ledgerClient()
+		if lerr != nil {
+			return p, nil, fmt.Errorf("유료 스페이스(%d 크레딧)에 요청하려면 중앙 원장을 설정하세요: %w", declaredPrice, lerr)
+		}
+		if peerLedger := cardLedgerURL(peerCard); peerLedger != "" && peerLedger != h.ledgerURL() {
+			return p, nil, fmt.Errorf("%s의 크레딧 원장(%s)이 내 원장(%s)과 다릅니다", target, peerLedger, h.ledgerURL())
+		}
+		ttlSeconds := int64(24 * 3600)
+		if cardApproval(peerCard) == config.ApproveManual {
+			ttlSeconds = 72 * 3600
+		}
+		hold, herr := lc.CreateHold(ctx, ledger.CreateHoldRequest{
+			ProviderHub: peer.HubID,
+			Space:       pa.Name,
+			Amount:      int64(declaredPrice),
+			TTLSeconds:  ttlSeconds,
+		})
+		if herr != nil {
+			return p, nil, herr
+		}
+		holdID = hold.HoldID
+	}
 	msg.SetMeta(executor.MetaProposal, p.ID)
 	if declaredPrice > 0 {
 		msg.SetMeta(executor.MetaCredits, declaredPrice)
+		if holdID != "" {
+			msg.SetMeta(executor.MetaHoldID, holdID)
+		}
 	}
 	if p, err = h.opts.DB.ClaimProposal(ctx, id, target); err != nil {
+		if holdID != "" {
+			h.releaseHoldID(ctx, holdID, "proposal claim failed")
+		}
 		return nil, nil, err
 	}
 
@@ -740,6 +791,9 @@ func (h *Hub) Choose(ctx context.Context, id, choice string) (*store.Proposal, *
 		as = Identity{}
 	}
 	fail := func(err error) (*store.Proposal, *a2a.Task, error) {
+		if holdID != "" {
+			h.releaseHoldID(ctx, holdID, err.Error())
+		}
 		p.Status, p.Error = store.ProposalFailed, err.Error()
 		_ = h.opts.DB.PutProposal(context.WithoutCancel(ctx), p)
 		return p, nil, err

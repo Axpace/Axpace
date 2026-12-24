@@ -209,6 +209,21 @@ func extractCardPrice(card *a2a.AgentCard) int {
 	return 0
 }
 
+func extractCardApproval(card *a2a.AgentCard) string {
+	if card == nil {
+		return ""
+	}
+	for _, ext := range card.Capabilities.Extensions {
+		if ext.URI != hub.CreditsExtension || ext.Params == nil {
+			continue
+		}
+		if s, ok := ext.Params["approval"].(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
 func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 	u, err := s.authenticateSession(r)
 	if err != nil {
@@ -244,12 +259,16 @@ func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, errors.New("유료 에이전트 외주에는 유효한 targetHubId(hub:...)가 필요합니다"))
 			return
 		}
+		ttlSeconds := int64(24 * 3600)
+		if extractCardApproval(card) == "manual" {
+			ttlSeconds = 72 * 3600
+		}
 		h, status, herr := s.Ledger.CreateHoldDirect(r.Context(), u.BuyerHubID, ledger.CreateHoldRequest{
 			TaskID:      orderID,
 			ProviderHub: targetHubID,
 			Space:       req.Agent,
 			Amount:      int64(price),
-			TTLSeconds:  3600,
+			TTLSeconds:  ttlSeconds,
 		})
 		if herr != nil {
 			writeErr(w, status, herr)
