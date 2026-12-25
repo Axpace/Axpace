@@ -129,7 +129,10 @@ func (s *Server) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	// Ensure buyer ledger account exists (and gets InitialGrant if configured).
+	// Ensure buyer ledger account exists and issue once-per-account initial free grant.
+	if err := s.ensureUserInitialGrant(r.Context(), user); err != nil {
+		s.Log.Warn("초기 무료 크레딧 지급 실패", "user", user.ID, "err", err)
+	}
 	_, _ = s.Ledger.BalanceDirect(r.Context(), user.BuyerHubID)
 	s.setSessionCookie(w, tok)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -302,6 +305,9 @@ func (s *Server) finishOAuthRedirect(w http.ResponseWriter, r *http.Request, use
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	if err := s.ensureUserInitialGrant(r.Context(), user); err != nil {
+		s.Log.Warn("초기 무료 크레딧 지급 실패", "user", user.ID, "err", err)
+	}
 	_, _ = s.Ledger.BalanceDirect(r.Context(), user.BuyerHubID)
 	s.setSessionCookie(w, sessTok)
 	dest := strings.TrimRight(s.cfg.WebURL, "/") + "/login#"
@@ -375,6 +381,78 @@ func (s *Server) upsertUser(ctx context.Context, provider, providerID, email, na
 		return nil, err
 	}
 	return &u, nil
+}
+
+// ensureUserInitialGrant grants cfg.InitialGrant free credits at most once per user account
+// (and blocks duplicate initial grants across accounts sharing the same normalized email).
+func (s *Server) ensureUserInitialGrant(ctx context.Context, u *User) error {
+	if u == nil || s.cfg.InitialGrant <= 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var grantAt int64
+	if err := tx.QueryRowContext(ctx, `SELECT initial_grant_at FROM users WHERE id = ?`, u.ID).Scan(&grantAt); err != nil {
+		return err
+	}
+	if grantAt != 0 {
+		return nil
+	}
+
+	normEmail := strings.TrimSpace(strings.ToLower(u.Email))
+	now := s.Now().UnixNano()
+	if normEmail != "" {
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM initial_grant_claims WHERE claim_key = ?`, "email:"+normEmail).Scan(&exists); err != nil {
+			return err
+		}
+		if exists > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE users SET initial_grant_at = -1, updated_at = ? WHERE id = ? AND initial_grant_at = 0`, now, u.ID); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}
+	}
+
+	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO initial_grant_claims (claim_key, user_id, amount, granted_at) VALUES (?, ?, ?, ?)`,
+		"user:"+u.ID, u.ID, s.cfg.InitialGrant, now)
+	if err != nil {
+		return err
+	}
+	if n, rerr := res.RowsAffected(); rerr != nil || n == 0 {
+		return tx.Commit()
+	}
+	if normEmail != "" {
+		eres, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO initial_grant_claims (claim_key, user_id, amount, granted_at) VALUES (?, ?, ?, ?)`,
+			"email:"+normEmail, u.ID, s.cfg.InitialGrant, now)
+		if err != nil {
+			return err
+		}
+		if n, rerr := eres.RowsAffected(); rerr != nil || n == 0 {
+			// Concurrent email claim won the race: skip granting and mark skipped.
+			_, _ = tx.ExecContext(ctx, `DELETE FROM initial_grant_claims WHERE claim_key = ?`, "user:"+u.ID)
+			_, _ = tx.ExecContext(ctx, `UPDATE users SET initial_grant_at = -1, updated_at = ? WHERE id = ? AND initial_grant_at = 0`, now, u.ID)
+			return tx.Commit()
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET initial_grant_at = ?, updated_at = ? WHERE id = ? AND initial_grant_at = 0`, now, now, u.ID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	if _, err := s.Ledger.GrantSystemFreeDirect(ctx, u.BuyerHubID, s.cfg.InitialGrant, "초기 지급"); err != nil {
+		// Roll back claim so a transient ledger error can be retried on next sign-in.
+		_, _ = s.db.ExecContext(context.WithoutCancel(ctx), `DELETE FROM initial_grant_claims WHERE user_id = ?`, u.ID)
+		_, _ = s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE users SET initial_grant_at = 0 WHERE id = ?`, u.ID)
+		return err
+	}
+	return nil
 }
 
 func (s *Server) createSession(ctx context.Context, userID string) (string, error) {
@@ -460,9 +538,11 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	acc, _ := s.Ledger.BalanceDirect(r.Context(), u.BuyerHubID)
 	hubs, _ := s.listUserHubs(r.Context(), u.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":       u,
-		"balance":    acc.Balance,
-		"pairedHubs": hubs,
+		"user":        u,
+		"balance":     acc.Balance,
+		"freeBalance": acc.FreeBalance,
+		"paidBalance": acc.PaidBalance,
+		"pairedHubs":  hubs,
 	})
 }
 
@@ -624,6 +704,10 @@ func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := s.Now().UnixNano()
+	if _, err := s.db.ExecContext(r.Context(), `DELETE FROM user_hubs WHERE hub_id = ? AND user_id != ?`, hubID, userID); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	if _, err := s.db.ExecContext(r.Context(),
 		`INSERT INTO user_hubs (user_id, hub_id, name, paired_at) VALUES (?, ?, ?, ?)
 		 ON CONFLICT(user_id, hub_id) DO UPDATE SET name = CASE WHEN excluded.name != '' THEN excluded.name ELSE user_hubs.name END, paired_at = excluded.paired_at`,
@@ -631,6 +715,13 @@ func (s *Server) handleDevicePoll(w http.ResponseWriter, r *http.Request) {
 	); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
+	}
+	// Merge any pre-existing unpaired hub balance into the user's shared account wallet.
+	var buyerHubID string
+	if berr := s.db.QueryRowContext(r.Context(), `SELECT buyer_hub_id FROM users WHERE id = ?`, userID).Scan(&buyerHubID); berr == nil && buyerHubID != "" {
+		if merr := s.Ledger.MergeAccountDirect(r.Context(), hubID, buyerHubID, "hub paired"); merr != nil {
+			s.Log.Warn("페어링 허브 기존 잔액 병합 실패", "hub", hubID, "account", buyerHubID, "err", merr)
+		}
 	}
 	_, _ = s.db.ExecContext(r.Context(), `UPDATE device_codes SET status = 'consumed' WHERE device_code = ?`, req.DeviceCode)
 

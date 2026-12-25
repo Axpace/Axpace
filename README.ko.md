@@ -286,18 +286,19 @@ axpace relay off                              # 중계 해제
 
 ### 크레딧 정산 & 평판
 
-공개 스페이스에 `--price`로 크레딧 가격을 설정하고, 중앙 원장(`axpace credits serve`)과 양측 허브 Ed25519 서명 영수증으로 완료 시 자동 정산할 수 있습니다. `axpace rate` 평가는 연결된 중앙 디렉터리에도 집계되어 `axpace find` 후보 정보에 함께 표시됩니다.
+내 스페이스를 공유해 다른 허브의 작업을 완료하면 무료(커뮤니티) 크레딧을 적립하고(원장 연결 시 기본 10 크레딧, `--price 0`으로 완전 무료 공유 가능), 남의 스페이스를 사용할 때 크레딧을 소모하는 상호 교환 방식으로 동작합니다. 원장은 무료분(`free`)과 유료분(`paid`)을 분리해 추적하며(무료분 우선 차감, 정산 시 종류 유지, 로그인 계정당 1회 초기 지급 및 페어링된 허브 간 잔액 공유), 에스크로 홀드와 양측 허브 Ed25519 서명 영수증으로 자동 정산합니다. `axpace rate` 평가는 연결된 중앙 디렉터리에도 집계되어 `axpace find` 후보 정보에 함께 표시됩니다.
 
 ```sh
-# 중앙 원장 운영자
+# 중앙 원장 운영자 (독립 실행 시 기본 --initial-grant 0)
 axpace credits serve --url https://ledger.example.com --listen 0.0.0.0:7792
 
 # 내 허브
 axpace credits use https://ledger.example.com
-axpace credits balance                         # 잔액 확인
-axpace credits history                         # 정산·지급 내역
+axpace credits balance                         # 총/무료/유료 잔액 확인
+axpace credits history                         # 정산·지급 내역 (무료/유료 구분)
 axpace credits settle                          # 미정산 영수증 재시도
 axpace space publish artist --skill "컨셉 아트" --price 15
+axpace space publish helper --skill "커뮤니티 Q&A" --price 0   # 완전 무료
 ```
 
 ### 링크 없이 찾기: 중앙 디렉터리

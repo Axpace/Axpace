@@ -69,8 +69,27 @@ func showBalance(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), tr("Ledger:  %s\nHub:     %s\nBalance: %d credits\n", "원장:   %s\n허브:   %s\n잔액:   %d 크레딧\n"), e.cfg.Ledger.URL, acc.HubID, acc.Balance)
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, tr("Ledger:  %s\nHub:     %s\n", "원장:   %s\n허브:   %s\n"), e.cfg.Ledger.URL, acc.HubID)
+	if acc.AccountID != "" && acc.AccountID != acc.HubID {
+		fmt.Fprintf(out, tr("Account: %s (shared)\n", "계정:   %s (공유 지갑)\n"), acc.AccountID)
+	}
+	fmt.Fprintf(out, tr("Balance: %d credits (free: %d, paid: %d)\n", "잔액:   %d 크레딧 (무료: %d, 유료: %d)\n"),
+		acc.Balance, acc.FreeBalance, acc.PaidBalance)
 	return nil
+}
+
+func formatCreditBreakdown(freeAmt, paidAmt int64) string {
+	switch {
+	case freeAmt > 0 && paidAmt > 0:
+		return fmt.Sprintf(tr("free %d + paid %d", "무료 %d + 유료 %d"), freeAmt, paidAmt)
+	case paidAmt > 0:
+		return fmt.Sprintf(tr("paid %d", "유료 %d"), paidAmt)
+	case freeAmt > 0:
+		return fmt.Sprintf(tr("free %d", "무료 %d"), freeAmt)
+	default:
+		return "-"
+	}
 }
 
 func newCreditsHistoryCmd() *cobra.Command {
@@ -93,6 +112,7 @@ func newCreditsHistoryCmd() *cobra.Command {
 			}
 			me := identity.HubIDOf(priv)
 			lc := &ledger.Client{URL: e.cfg.Ledger.URL, Key: priv}
+			acc, _ := lc.Balance(cmd.Context())
 			list, err := lc.History(cmd.Context(), limit)
 			if err != nil {
 				return err
@@ -103,14 +123,15 @@ func newCreditsHistoryCmd() *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, tr("TIME\tTYPE\tDELTA\tPEER\tTASK\tNOTE", "시각\t유형\t변동\t상대\t작업\t메모"))
+			fmt.Fprintln(tw, tr("TIME\tTYPE\tDELTA\tBREAKDOWN\tPEER\tTASK\tNOTE", "시각\t유형\t변동\t구분\t상대\t작업\t메모"))
 			for _, t := range list {
 				sign, peer := "-", t.ToHub
-				if t.ToHub == me {
+				if t.ToHub == me || (acc.AccountID != "" && t.ToHub == acc.AccountID) {
 					sign, peer = "+", t.FromHub
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s%d\t%s\t%s\t%s\n",
-					t.At.Local().Format("01-02 15:04"), t.Kind, sign, t.Amount, peer, orDash(t.TaskID), t.Note)
+				fmt.Fprintf(tw, "%s\t%s\t%s%d\t%s\t%s\t%s\t%s\n",
+					t.At.Local().Format("01-02 15:04"), t.Kind, sign, t.Amount,
+					formatCreditBreakdown(t.FreeAmount, t.PaidAmount), peer, orDash(t.TaskID), t.Note)
 			}
 			return tw.Flush()
 		},
@@ -208,7 +229,7 @@ func newCreditsSettleCmd() *cobra.Command {
 }
 
 func newCreditsGrantCmd() *cobra.Command {
-	var adminToken, ledgerURL, note string
+	var adminToken, ledgerURL, note, creditType string
 	cmd := &cobra.Command{
 		Use:   tr("grant <hub-id> <credits>", "grant <허브 ID> <크레딧>"),
 		Short: tr("Grant credits to a hub using the admin token", "관리자 토큰으로 특정 허브에 크레딧 지급"),
@@ -234,16 +255,18 @@ func newCreditsGrantCmd() *cobra.Command {
 				return errors.New(tr("credits must be a positive integer", "크레딧은 양의 정수여야 합니다"))
 			}
 			lc := &ledger.Client{URL: u}
-			acc, err := lc.Grant(cmd.Context(), adminToken, args[0], amt, note)
+			acc, err := lc.GrantWithType(cmd.Context(), adminToken, args[0], amt, creditType, note)
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), tr("Granted: %s -> balance %d credits\n", "지급 완료: %s → 잔액 %d 크레딧\n"), acc.HubID, acc.Balance)
+			fmt.Fprintf(cmd.OutOrStdout(), tr("Granted: %s -> balance %d credits (free: %d, paid: %d)\n", "지급 완료: %s → 잔액 %d 크레딧 (무료: %d, 유료: %d)\n"),
+				acc.HubID, acc.Balance, acc.FreeBalance, acc.PaidBalance)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&adminToken, "admin-token", "", tr("Ledger server admin token (or AXPACE_LEDGER_ADMIN_TOKEN)", "원장 서버 관리자 토큰 (또는 AXPACE_LEDGER_ADMIN_TOKEN)"))
 	cmd.Flags().StringVar(&ledgerURL, "url", "", tr("Ledger server URL (default: ledger.url in config.yaml)", "원장 서버 주소 (기본: config.yaml의 ledger.url)"))
+	cmd.Flags().StringVar(&creditType, "type", ledger.CreditFree, tr("Credit type: free (default) or paid", "지급 크레딧 종류: free(기본) 또는 paid"))
 	cmd.Flags().StringVar(&note, "note", "", tr("Grant note", "지급 메모"))
 	return cmd
 }

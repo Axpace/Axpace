@@ -42,15 +42,22 @@ const (
 )
 
 const (
+	CreditFree = "free"
+	CreditPaid = "paid"
+)
+
+const (
 	defaultHoldTTL = 24 * time.Hour
 	maxHoldTTL     = 7 * 24 * time.Hour
 )
 
 const ledgerSchema = `
 CREATE TABLE IF NOT EXISTS accounts (
-	hub_id     TEXT PRIMARY KEY,
-	balance    INTEGER NOT NULL,
-	updated_at INTEGER NOT NULL
+	hub_id       TEXT PRIMARY KEY,
+	balance      INTEGER NOT NULL,
+	free_balance INTEGER NOT NULL DEFAULT 0,
+	paid_balance INTEGER NOT NULL DEFAULT 0,
+	updated_at   INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS settled_receipts (
 	task_id       TEXT NOT NULL,
@@ -58,87 +65,105 @@ CREATE TABLE IF NOT EXISTS settled_receipts (
 	provider_hub  TEXT NOT NULL,
 	space         TEXT NOT NULL,
 	amount        INTEGER NOT NULL,
+	free_amount   INTEGER NOT NULL DEFAULT 0,
+	paid_amount   INTEGER NOT NULL DEFAULT 0,
 	completed_at  INTEGER NOT NULL,
 	data          BLOB NOT NULL,
 	settled_at    INTEGER NOT NULL,
 	PRIMARY KEY (provider_hub, task_id)
 );
 CREATE TABLE IF NOT EXISTS transfers (
-	id       INTEGER PRIMARY KEY AUTOINCREMENT,
-	task_id  TEXT NOT NULL DEFAULT '',
-	from_hub TEXT NOT NULL,
-	to_hub   TEXT NOT NULL,
-	amount   INTEGER NOT NULL,
-	kind     TEXT NOT NULL,
-	note     TEXT NOT NULL DEFAULT '',
-	at       INTEGER NOT NULL
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_id     TEXT NOT NULL DEFAULT '',
+	from_hub    TEXT NOT NULL,
+	to_hub      TEXT NOT NULL,
+	amount      INTEGER NOT NULL,
+	free_amount INTEGER NOT NULL DEFAULT 0,
+	paid_amount INTEGER NOT NULL DEFAULT 0,
+	kind        TEXT NOT NULL,
+	note        TEXT NOT NULL DEFAULT '',
+	at          INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS transfers_from ON transfers(from_hub, at DESC);
 CREATE INDEX IF NOT EXISTS transfers_to ON transfers(to_hub, at DESC);
 CREATE TABLE IF NOT EXISTS holds (
-	hold_id         TEXT PRIMARY KEY,
-	task_id         TEXT NOT NULL DEFAULT '',
-	requester_hub   TEXT NOT NULL,
-	provider_hub    TEXT NOT NULL,
-	space           TEXT NOT NULL,
-	amount          INTEGER NOT NULL,
-	status          TEXT NOT NULL,
-	acknowledged_at INTEGER NOT NULL DEFAULT 0,
-	created_at      INTEGER NOT NULL,
-	expires_at      INTEGER NOT NULL,
-	updated_at      INTEGER NOT NULL
+	hold_id           TEXT PRIMARY KEY,
+	task_id           TEXT NOT NULL DEFAULT '',
+	requester_hub     TEXT NOT NULL,
+	requester_account TEXT NOT NULL DEFAULT '',
+	provider_hub      TEXT NOT NULL,
+	space             TEXT NOT NULL,
+	amount            INTEGER NOT NULL,
+	free_amount       INTEGER NOT NULL DEFAULT 0,
+	paid_amount       INTEGER NOT NULL DEFAULT 0,
+	status            TEXT NOT NULL,
+	acknowledged_at   INTEGER NOT NULL DEFAULT 0,
+	created_at        INTEGER NOT NULL,
+	expires_at        INTEGER NOT NULL,
+	updated_at        INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS holds_status ON holds(status, expires_at);
 CREATE INDEX IF NOT EXISTS holds_requester ON holds(requester_hub, created_at DESC);
 `
 
-// Account is one hub's balance on the central ledger.
+// Account is one hub's (or shared account's) balance on the central ledger.
 type Account struct {
-	HubID     string    `json:"hubId"`
-	Balance   int64     `json:"balance"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	HubID       string    `json:"hubId"`
+	AccountID   string    `json:"accountId,omitempty"`
+	Balance     int64     `json:"balance"`
+	FreeBalance int64     `json:"freeBalance"`
+	PaidBalance int64     `json:"paidBalance"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 // Transfer is one recorded credit movement on the central ledger.
 type Transfer struct {
-	ID      int64     `json:"id"`
-	TaskID  string    `json:"taskId,omitempty"`
-	FromHub string    `json:"fromHub"`
-	ToHub   string    `json:"toHub"`
-	Amount  int64     `json:"amount"`
-	Kind    string    `json:"kind"` // grant, settle
-	Note    string    `json:"note,omitempty"`
-	At      time.Time `json:"at"`
+	ID         int64     `json:"id"`
+	TaskID     string    `json:"taskId,omitempty"`
+	FromHub    string    `json:"fromHub"`
+	ToHub      string    `json:"toHub"`
+	Amount     int64     `json:"amount"`
+	FreeAmount int64     `json:"freeAmount"`
+	PaidAmount int64     `json:"paidAmount"`
+	Kind       string    `json:"kind"` // grant, hold, settle, refund, merge
+	Note       string    `json:"note,omitempty"`
+	At         time.Time `json:"at"`
 }
 
 // SettleResult is returned by POST /v1/settle.
 type SettleResult struct {
 	TaskID         string    `json:"taskId"`
 	Amount         int64     `json:"amount"`
+	FreeAmount     int64     `json:"freeAmount"`
+	PaidAmount     int64     `json:"paidAmount"`
 	AlreadySettled bool      `json:"alreadySettled,omitempty"`
 	SettledAt      time.Time `json:"settledAt"`
 }
 
 // GrantRequest is the body of POST /v1/grant.
 type GrantRequest struct {
-	HubID  string `json:"hubId"`
-	Amount int64  `json:"amount"`
-	Note   string `json:"note,omitempty"`
+	HubID      string `json:"hubId"`
+	Amount     int64  `json:"amount"`
+	CreditType string `json:"creditType,omitempty"` // "free" (default) or "paid"
+	Note       string `json:"note,omitempty"`
 }
 
 // Hold represents an escrowed credit reservation created prior to task execution.
 type Hold struct {
-	HoldID         string     `json:"holdId"`
-	TaskID         string     `json:"taskId,omitempty"`
-	RequesterHub   string     `json:"requesterHub"`
-	ProviderHub    string     `json:"providerHub"`
-	Space          string     `json:"space"`
-	Amount         int64      `json:"amount"`
-	Status         string     `json:"status"`
-	AcknowledgedAt *time.Time `json:"acknowledgedAt,omitempty"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	ExpiresAt      time.Time  `json:"expiresAt"`
-	UpdatedAt      time.Time  `json:"updatedAt"`
+	HoldID           string     `json:"holdId"`
+	TaskID           string     `json:"taskId,omitempty"`
+	RequesterHub     string     `json:"requesterHub"`
+	requesterAccount string
+	ProviderHub      string     `json:"providerHub"`
+	Space            string     `json:"space"`
+	Amount           int64      `json:"amount"`
+	FreeAmount       int64      `json:"freeAmount"`
+	PaidAmount       int64      `json:"paidAmount"`
+	Status           string     `json:"status"`
+	AcknowledgedAt   *time.Time `json:"acknowledgedAt,omitempty"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	ExpiresAt        time.Time  `json:"expiresAt"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
 }
 
 // CreateHoldRequest is the body of POST /v1/holds.
@@ -172,6 +197,13 @@ type Server struct {
 	Metrics      *metrics.Registry
 	Now          func() time.Time
 	Log          *slog.Logger
+
+	// AccountResolver optionally maps a hub ID to its canonical ledger account ID
+	// (for example, a platform user's shared wallet across all paired hubs).
+	AccountResolver func(ctx context.Context, hubID string) (string, error)
+	// AccountHubs optionally returns all hub IDs sharing the same canonical account
+	// so history queries include transactions across all paired hubs.
+	AccountHubs func(ctx context.Context, hubID string) ([]string, error)
 
 	mOps            *metrics.CounterVec
 	mCreditsSettled *metrics.Counter
@@ -326,29 +358,98 @@ func (s *Server) authenticateHub(r *http.Request) (string, error) {
 	return c.Iss, nil
 }
 
-func (s *Server) ensureAccountTx(ctx context.Context, tx *sql.Tx, hubID string) (int64, int64, error) {
-	if s.InitialGrant < 0 {
-		return 0, 0, errors.New("초기 지급 크레딧은 0 이상이어야 합니다")
+func (s *Server) resolveAccount(ctx context.Context, hubID string) (string, error) {
+	if s.AccountResolver == nil {
+		return hubID, nil
 	}
-	var bal, updated int64
-	err := tx.QueryRowContext(ctx, `SELECT balance, updated_at FROM accounts WHERE hub_id = ?`, hubID).Scan(&bal, &updated)
-	if err == nil {
-		return bal, updated, nil
+	accID, err := s.AccountResolver(ctx, hubID)
+	if err != nil {
+		return "", err
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, 0, err
+	accID = strings.TrimSpace(accID)
+	if accID == "" {
+		return hubID, nil
 	}
-	now := s.now().UnixNano()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO accounts (hub_id, balance, updated_at) VALUES (?, ?, ?)`, hubID, s.InitialGrant, now); err != nil {
-		return 0, 0, err
+	return accID, nil
+}
+
+func (s *Server) accountHubIDs(ctx context.Context, hubID string) ([]string, error) {
+	accID, err := s.resolveAccount(ctx, hubID)
+	if err != nil {
+		return nil, err
 	}
-	if s.InitialGrant > 0 {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO transfers (from_hub, to_hub, amount, kind, note, at) VALUES ('system', ?, ?, 'grant', '초기 지급', ?)`,
-			hubID, s.InitialGrant, now); err != nil {
-			return 0, 0, err
+	seen := map[string]bool{hubID: true, accID: true}
+	out := []string{hubID}
+	if accID != hubID {
+		out = append(out, accID)
+	}
+	if s.AccountHubs != nil {
+		extra, err := s.AccountHubs(ctx, hubID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range extra {
+			id = strings.TrimSpace(id)
+			if id != "" && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
 		}
 	}
-	return s.InitialGrant, now, nil
+	return out, nil
+}
+
+func normalizeCreditType(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", CreditFree:
+		return CreditFree, nil
+	case CreditPaid:
+		return CreditPaid, nil
+	default:
+		return "", fmt.Errorf("유효하지 않은 크레딧 종류입니다: %q (free 또는 paid)", raw)
+	}
+}
+
+// splitDebit deducts free credits first, then paid credits.
+func splitDebit(freeBal, paidBal, amount int64) (freeUse, paidUse int64, ok bool) {
+	if amount <= 0 || freeBal < 0 || paidBal < 0 {
+		return 0, 0, false
+	}
+	freeUse = min(freeBal, amount)
+	paidUse = amount - freeUse
+	if paidUse > paidBal {
+		return 0, 0, false
+	}
+	return freeUse, paidUse, true
+}
+
+func (s *Server) ensureAccountTx(ctx context.Context, tx *sql.Tx, accountID string) (freeBal, paidBal, updated int64, err error) {
+	if s.InitialGrant < 0 {
+		return 0, 0, 0, errors.New("초기 지급 크레딧은 0 이상이어야 합니다")
+	}
+	err = tx.QueryRowContext(ctx, `SELECT free_balance, paid_balance, updated_at FROM accounts WHERE hub_id = ?`, accountID).Scan(&freeBal, &paidBal, &updated)
+	if err == nil {
+		return freeBal, paidBal, updated, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, 0, err
+	}
+	now := s.now().UnixNano()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO accounts (hub_id, balance, free_balance, paid_balance, updated_at) VALUES (?, ?, ?, 0, ?)`,
+		accountID, s.InitialGrant, s.InitialGrant, now,
+	); err != nil {
+		return 0, 0, 0, err
+	}
+	if s.InitialGrant > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO transfers (from_hub, to_hub, amount, free_amount, paid_amount, kind, note, at) VALUES ('system', ?, ?, ?, 0, 'grant', '초기 지급', ?)`,
+			accountID, s.InitialGrant, s.InitialGrant, now,
+		); err != nil {
+			return 0, 0, 0, err
+		}
+	}
+	return s.InitialGrant, 0, now, nil
 }
 
 func (s *Server) handleBalance(w http.ResponseWriter, r *http.Request) {
@@ -361,22 +462,8 @@ func (s *Server) handleBalance(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, status, err)
 		return
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	acc, err := s.BalanceDirect(r.Context(), hubID)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	defer tx.Rollback()
-	if _, err := s.releaseExpiredForHubTx(r.Context(), tx, hubID, s.now().UnixNano()); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	bal, updated, err := s.ensureAccountTx(r.Context(), tx, hubID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := tx.Commit(); err != nil {
 		if s.mOps != nil {
 			s.mOps.With("balance", "error").Inc()
 		}
@@ -386,7 +473,7 @@ func (s *Server) handleBalance(w http.ResponseWriter, r *http.Request) {
 	if s.mOps != nil {
 		s.mOps.With("balance", "ok").Inc()
 	}
-	writeJSON(w, http.StatusOK, Account{HubID: hubID, Balance: bal, UpdatedAt: time.Unix(0, updated)})
+	writeJSON(w, http.StatusOK, acc)
 }
 
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
@@ -403,26 +490,8 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
 		limit = min(l, 200)
 	}
-	rows, err := s.db.QueryContext(r.Context(),
-		`SELECT id, task_id, from_hub, to_hub, amount, kind, note, at FROM transfers WHERE from_hub = ? OR to_hub = ? ORDER BY at DESC, id DESC LIMIT ?`,
-		hubID, hubID, limit)
+	out, err := s.HistoryDirect(r.Context(), hubID, limit)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	defer rows.Close()
-	out := []Transfer{}
-	for rows.Next() {
-		var t Transfer
-		var at int64
-		if err := rows.Scan(&t.ID, &t.TaskID, &t.FromHub, &t.ToHub, &t.Amount, &t.Kind, &t.Note, &at); err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		}
-		t.At = time.Unix(0, at)
-		out = append(out, t)
-	}
-	if err := rows.Err(); err != nil {
 		if s.mOps != nil {
 			s.mOps.With("history", "error").Inc()
 		}
@@ -476,6 +545,18 @@ func (s *Server) handleSettle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) settleReceiptTx(ctx context.Context, rcpt Receipt) (SettleResult, int, error) {
+	reqAcc, err := s.resolveAccount(ctx, rcpt.Payload.RequesterHub)
+	if err != nil {
+		return SettleResult{}, http.StatusInternalServerError, err
+	}
+	provAcc, err := s.resolveAccount(ctx, rcpt.Payload.ProviderHub)
+	if err != nil {
+		return SettleResult{}, http.StatusInternalServerError, err
+	}
+	if reqAcc == provAcc {
+		return SettleResult{}, http.StatusBadRequest, errors.New("동일 계정에 연결된 허브 간에는 크레딧을 정산할 수 없습니다")
+	}
+
 	raw, _ := json.Marshal(&rcpt)
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -485,13 +566,13 @@ func (s *Server) settleReceiptTx(ctx context.Context, rcpt Receipt) (SettleResul
 	defer tx.Rollback()
 
 	var (
-		existingReq, existingSpace                   string
-		existingAmt, existingCompletedAt, existingAt int64
+		existingReq, existingSpace                                       string
+		existingAmt, existingFree, existingPaid, existingCompletedAt, existingAt int64
 	)
 	err = tx.QueryRowContext(ctx,
-		`SELECT requester_hub, space, amount, completed_at, settled_at FROM settled_receipts WHERE provider_hub = ? AND task_id = ?`,
+		`SELECT requester_hub, space, amount, free_amount, paid_amount, completed_at, settled_at FROM settled_receipts WHERE provider_hub = ? AND task_id = ?`,
 		rcpt.Payload.ProviderHub, rcpt.Payload.TaskID,
-	).Scan(&existingReq, &existingSpace, &existingAmt, &existingCompletedAt, &existingAt)
+	).Scan(&existingReq, &existingSpace, &existingAmt, &existingFree, &existingPaid, &existingCompletedAt, &existingAt)
 	if err == nil {
 		if existingReq != rcpt.Payload.RequesterHub ||
 			existingSpace != rcpt.Payload.Space ||
@@ -502,6 +583,8 @@ func (s *Server) settleReceiptTx(ctx context.Context, rcpt Receipt) (SettleResul
 		return SettleResult{
 			TaskID:         rcpt.Payload.TaskID,
 			Amount:         existingAmt,
+			FreeAmount:     existingFree,
+			PaidAmount:     existingPaid,
 			AlreadySettled: true,
 			SettledAt:      time.Unix(0, existingAt),
 		}, http.StatusOK, nil
@@ -510,29 +593,31 @@ func (s *Server) settleReceiptTx(ctx context.Context, rcpt Receipt) (SettleResul
 		return SettleResult{}, http.StatusInternalServerError, err
 	}
 
-	reqBal, _, err := s.ensureAccountTx(ctx, tx, rcpt.Payload.RequesterHub)
+	reqFree, reqPaid, _, err := s.ensureAccountTx(ctx, tx, reqAcc)
 	if err != nil {
 		return SettleResult{}, http.StatusInternalServerError, err
 	}
-	provBal, _, err := s.ensureAccountTx(ctx, tx, rcpt.Payload.ProviderHub)
+	provFree, provPaid, _, err := s.ensureAccountTx(ctx, tx, provAcc)
 	if err != nil {
 		return SettleResult{}, http.StatusInternalServerError, err
 	}
+	provBal := provFree + provPaid
 	if rcpt.Payload.Amount > math.MaxInt64-provBal {
 		return SettleResult{}, http.StatusBadRequest, errors.New("제공자 잔액 한도를 초과합니다")
 	}
 
 	now := s.now().UnixNano()
+	var usedFree, usedPaid int64
 	if rcpt.Payload.HoldID != "" {
 		if _, err := s.releaseExpiredHoldByIDTx(ctx, tx, rcpt.Payload.HoldID, now); err != nil {
 			return SettleResult{}, http.StatusInternalServerError, err
 		}
-		var hReq, hProv, hSpace, hStatus string
-		var hAmt int64
+		var hReq, hReqAcc, hProv, hSpace, hStatus string
+		var hAmt, hFree, hPaid int64
 		herr := tx.QueryRowContext(ctx,
-			`SELECT requester_hub, provider_hub, space, amount, status FROM holds WHERE hold_id = ?`,
+			`SELECT requester_hub, requester_account, provider_hub, space, amount, free_amount, paid_amount, status FROM holds WHERE hold_id = ?`,
 			rcpt.Payload.HoldID,
-		).Scan(&hReq, &hProv, &hSpace, &hAmt, &hStatus)
+		).Scan(&hReq, &hReqAcc, &hProv, &hSpace, &hAmt, &hFree, &hPaid, &hStatus)
 		if errors.Is(herr, sql.ErrNoRows) {
 			return SettleResult{}, http.StatusNotFound, errors.New("에스크로 홀드를 찾을 수 없습니다")
 		}
@@ -548,35 +633,59 @@ func (s *Server) settleReceiptTx(ctx context.Context, rcpt Receipt) (SettleResul
 		if rcpt.Payload.Amount > hAmt {
 			return SettleResult{}, http.StatusBadRequest, fmt.Errorf("정산 금액(%d)이 홀드 금액(%d)을 초과합니다", rcpt.Payload.Amount, hAmt)
 		}
+		if hFree+hPaid != hAmt {
+			hFree, hPaid = hAmt, 0
+		}
+		if hReqAcc == "" {
+			hReqAcc = reqAcc
+		}
+		// Consume free credits first, refunding unused credits to their original bucket.
+		usedFree = min(hFree, rcpt.Payload.Amount)
+		usedPaid = rcpt.Payload.Amount - usedFree
+		refundFree := hFree - usedFree
+		refundPaid := hPaid - usedPaid
+		refundTotal := refundFree + refundPaid
+
 		if _, err := tx.ExecContext(ctx, `UPDATE holds SET status = ?, task_id = ?, updated_at = ? WHERE hold_id = ?`,
 			HoldStatusCaptured, rcpt.Payload.TaskID, now, rcpt.Payload.HoldID); err != nil {
 			return SettleResult{}, http.StatusInternalServerError, err
 		}
-		if refund := hAmt - rcpt.Payload.Amount; refund > 0 {
-			if _, err := tx.ExecContext(ctx, `UPDATE accounts SET balance = balance + ?, updated_at = ? WHERE hub_id = ?`,
-				refund, now, rcpt.Payload.RequesterHub); err != nil {
+		if refundTotal > 0 {
+			if _, _, _, err := s.ensureAccountTx(ctx, tx, hReqAcc); err != nil {
 				return SettleResult{}, http.StatusInternalServerError, err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO transfers (task_id, from_hub, to_hub, amount, kind, note, at) VALUES (?, 'escrow', ?, ?, 'refund', ?, ?)`,
-				rcpt.Payload.TaskID, rcpt.Payload.RequesterHub, refund, rcpt.Payload.HoldID, now); err != nil {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE accounts SET balance = balance + ?, free_balance = free_balance + ?, paid_balance = paid_balance + ?, updated_at = ? WHERE hub_id = ?`,
+				refundTotal, refundFree, refundPaid, now, hReqAcc,
+			); err != nil {
+				return SettleResult{}, http.StatusInternalServerError, err
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO transfers (task_id, from_hub, to_hub, amount, free_amount, paid_amount, kind, note, at) VALUES (?, 'escrow', ?, ?, ?, ?, 'refund', ?, ?)`,
+				rcpt.Payload.TaskID, rcpt.Payload.RequesterHub, refundTotal, refundFree, refundPaid, rcpt.Payload.HoldID, now,
+			); err != nil {
 				return SettleResult{}, http.StatusInternalServerError, err
 			}
 		}
 	} else {
-		if _, err := s.releaseExpiredForHubTx(ctx, tx, rcpt.Payload.RequesterHub, now); err != nil {
+		if _, err := s.releaseExpiredForHubTx(ctx, tx, reqAcc, now); err != nil {
 			return SettleResult{}, http.StatusInternalServerError, err
 		}
-		if reqBal, _, err = s.ensureAccountTx(ctx, tx, rcpt.Payload.RequesterHub); err != nil {
+		if reqFree, reqPaid, _, err = s.ensureAccountTx(ctx, tx, reqAcc); err != nil {
 			return SettleResult{}, http.StatusInternalServerError, err
 		}
-		if reqBal < rcpt.Payload.Amount {
+		var ok bool
+		usedFree, usedPaid, ok = splitDebit(reqFree, reqPaid, rcpt.Payload.Amount)
+		if !ok {
 			if s.mOps != nil {
 				s.mOps.With("settle", "insufficient_balance").Inc()
 			}
-			return SettleResult{}, http.StatusPaymentRequired, fmt.Errorf("크레딧 잔액이 부족합니다 (보유: %d, 필요: %d)", reqBal, rcpt.Payload.Amount)
+			return SettleResult{}, http.StatusPaymentRequired, fmt.Errorf("크레딧 잔액이 부족합니다 (보유: %d, 필요: %d)", reqFree+reqPaid, rcpt.Payload.Amount)
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE accounts SET balance = balance - ?, updated_at = ? WHERE hub_id = ? AND balance >= ?`,
-			rcpt.Payload.Amount, now, rcpt.Payload.RequesterHub, rcpt.Payload.Amount)
+		res, err := tx.ExecContext(ctx,
+			`UPDATE accounts SET balance = balance - ?, free_balance = free_balance - ?, paid_balance = paid_balance - ?, updated_at = ? WHERE hub_id = ? AND free_balance >= ? AND paid_balance >= ?`,
+			rcpt.Payload.Amount, usedFree, usedPaid, now, reqAcc, usedFree, usedPaid,
+		)
 		if err != nil {
 			return SettleResult{}, http.StatusInternalServerError, err
 		}
@@ -585,16 +694,23 @@ func (s *Server) settleReceiptTx(ctx context.Context, rcpt Receipt) (SettleResul
 		}
 	}
 
-	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET balance = balance + ?, updated_at = ? WHERE hub_id = ?`,
-		rcpt.Payload.Amount, now, rcpt.Payload.ProviderHub); err != nil {
+	// Preserve credit type on provider settlement (free -> free, paid -> paid).
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE accounts SET balance = balance + ?, free_balance = free_balance + ?, paid_balance = paid_balance + ?, updated_at = ? WHERE hub_id = ?`,
+		rcpt.Payload.Amount, usedFree, usedPaid, now, provAcc,
+	); err != nil {
 		return SettleResult{}, http.StatusInternalServerError, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO transfers (task_id, from_hub, to_hub, amount, kind, note, at) VALUES (?, ?, ?, ?, 'settle', ?, ?)`,
-		rcpt.Payload.TaskID, rcpt.Payload.RequesterHub, rcpt.Payload.ProviderHub, rcpt.Payload.Amount, rcpt.Payload.Space, now); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO transfers (task_id, from_hub, to_hub, amount, free_amount, paid_amount, kind, note, at) VALUES (?, ?, ?, ?, ?, ?, 'settle', ?, ?)`,
+		rcpt.Payload.TaskID, rcpt.Payload.RequesterHub, rcpt.Payload.ProviderHub, rcpt.Payload.Amount, usedFree, usedPaid, rcpt.Payload.Space, now,
+	); err != nil {
 		return SettleResult{}, http.StatusInternalServerError, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO settled_receipts (task_id, requester_hub, provider_hub, space, amount, completed_at, data, settled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		rcpt.Payload.TaskID, rcpt.Payload.RequesterHub, rcpt.Payload.ProviderHub, rcpt.Payload.Space, rcpt.Payload.Amount, rcpt.Payload.CompletedAt, raw, now); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO settled_receipts (task_id, requester_hub, provider_hub, space, amount, free_amount, paid_amount, completed_at, data, settled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rcpt.Payload.TaskID, rcpt.Payload.RequesterHub, rcpt.Payload.ProviderHub, rcpt.Payload.Space, rcpt.Payload.Amount, usedFree, usedPaid, rcpt.Payload.CompletedAt, raw, now,
+	); err != nil {
 		return SettleResult{}, http.StatusInternalServerError, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -609,39 +725,74 @@ func (s *Server) settleReceiptTx(ctx context.Context, rcpt Receipt) (SettleResul
 	if s.mCreditsSettled != nil {
 		s.mCreditsSettled.Add(float64(rcpt.Payload.Amount))
 	}
-	s.log().Info("크레딧 정산 완료", "task", rcpt.Payload.TaskID, "from", rcpt.Payload.RequesterHub, "to", rcpt.Payload.ProviderHub, "amount", rcpt.Payload.Amount)
-	return SettleResult{TaskID: rcpt.Payload.TaskID, Amount: rcpt.Payload.Amount, SettledAt: time.Unix(0, now)}, http.StatusOK, nil
+	s.log().Info("크레딧 정산 완료", "task", rcpt.Payload.TaskID, "from", rcpt.Payload.RequesterHub, "to", rcpt.Payload.ProviderHub, "amount", rcpt.Payload.Amount, "free", usedFree, "paid", usedPaid)
+	return SettleResult{
+		TaskID:     rcpt.Payload.TaskID,
+		Amount:     rcpt.Payload.Amount,
+		FreeAmount: usedFree,
+		PaidAmount: usedPaid,
+		SettledAt:  time.Unix(0, now),
+	}, http.StatusOK, nil
 }
 
-// BalanceDirect returns or initializes the account balance for hubID.
+// BalanceDirect returns or initializes the account balance for hubID (resolving shared accounts).
 func (s *Server) BalanceDirect(ctx context.Context, hubID string) (Account, error) {
+	accID, err := s.resolveAccount(ctx, hubID)
+	if err != nil {
+		return Account{}, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Account{}, err
 	}
 	defer tx.Rollback()
-	if _, err := s.releaseExpiredForHubTx(ctx, tx, hubID, s.now().UnixNano()); err != nil {
+	if _, err := s.releaseExpiredForHubTx(ctx, tx, accID, s.now().UnixNano()); err != nil {
 		return Account{}, err
 	}
-	bal, updated, err := s.ensureAccountTx(ctx, tx, hubID)
+	freeBal, paidBal, updated, err := s.ensureAccountTx(ctx, tx, accID)
 	if err != nil {
 		return Account{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return Account{}, err
 	}
-	return Account{HubID: hubID, Balance: bal, UpdatedAt: time.Unix(0, updated)}, nil
+	acc := Account{
+		HubID:       hubID,
+		Balance:     freeBal + paidBal,
+		FreeBalance: freeBal,
+		PaidBalance: paidBal,
+		UpdatedAt:   time.Unix(0, updated),
+	}
+	if accID != hubID {
+		acc.AccountID = accID
+	}
+	return acc, nil
 }
 
-// HistoryDirect returns recent credit transfers involving hubID.
+// HistoryDirect returns recent credit transfers involving hubID (and any hubs sharing its account).
 func (s *Server) HistoryDirect(ctx context.Context, hubID string, limit int) ([]Transfer, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	limit = min(limit, 200)
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, task_id, from_hub, to_hub, amount, kind, note, at FROM transfers WHERE from_hub = ? OR to_hub = ? ORDER BY at DESC, id DESC LIMIT ?`,
-		hubID, hubID, limit)
+	hubs, err := s.accountHubIDs(ctx, hubID)
+	if err != nil {
+		return nil, err
+	}
+	placeholders := strings.TrimRight(strings.Repeat("?,", len(hubs)), ",")
+	query := fmt.Sprintf(
+		`SELECT id, task_id, from_hub, to_hub, amount, free_amount, paid_amount, kind, note, at FROM transfers WHERE from_hub IN (%s) OR to_hub IN (%s) ORDER BY at DESC, id DESC LIMIT ?`,
+		placeholders, placeholders,
+	)
+	args := make([]any, 0, len(hubs)*2+1)
+	for _, id := range hubs {
+		args = append(args, id)
+	}
+	for _, id := range hubs {
+		args = append(args, id)
+	}
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -650,7 +801,7 @@ func (s *Server) HistoryDirect(ctx context.Context, hubID string, limit int) ([]
 	for rows.Next() {
 		var t Transfer
 		var at int64
-		if err := rows.Scan(&t.ID, &t.TaskID, &t.FromHub, &t.ToHub, &t.Amount, &t.Kind, &t.Note, &at); err != nil {
+		if err := rows.Scan(&t.ID, &t.TaskID, &t.FromHub, &t.ToHub, &t.Amount, &t.FreeAmount, &t.PaidAmount, &t.Kind, &t.Note, &at); err != nil {
 			return nil, err
 		}
 		t.At = time.Unix(0, at)
@@ -659,30 +810,66 @@ func (s *Server) HistoryDirect(ctx context.Context, hubID string, limit int) ([]
 	return out, rows.Err()
 }
 
-// GrantDirect credits hubID directly (intended for trusted server-side admin/platform flows).
+// GrantDirect credits hubID with free credits (intended for trusted server-side admin/platform flows).
 func (s *Server) GrantDirect(ctx context.Context, hubID string, amount int64, note string) (Account, error) {
+	return s.GrantWithTypeDirect(ctx, hubID, amount, CreditFree, note)
+}
+
+// GrantWithTypeDirect credits hubID with either free or paid credits (default: free).
+func (s *Server) GrantWithTypeDirect(ctx context.Context, hubID string, amount int64, creditType, note string) (Account, error) {
+	return s.grantInternal(ctx, "admin", hubID, amount, creditType, note)
+}
+
+// GrantSystemFreeDirect credits hubID with system-issued free credits (e.g. once-per-account initial grant).
+func (s *Server) GrantSystemFreeDirect(ctx context.Context, hubID string, amount int64, note string) (Account, error) {
+	return s.grantInternal(ctx, "system", hubID, amount, CreditFree, note)
+}
+
+func (s *Server) grantInternal(ctx context.Context, fromHub, hubID string, amount int64, creditType, note string) (Account, error) {
 	if !identity.ValidHubID(hubID) || amount <= 0 {
 		return Account{}, errors.New("유효한 hubId(hub:...)와 양수 amount가 필요합니다")
+	}
+	ct, err := normalizeCreditType(creditType)
+	if err != nil {
+		return Account{}, err
+	}
+	accID, err := s.resolveAccount(ctx, hubID)
+	if err != nil {
+		return Account{}, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Account{}, err
 	}
 	defer tx.Rollback()
-	bal, _, err := s.ensureAccountTx(ctx, tx, hubID)
+	freeBal, paidBal, _, err := s.ensureAccountTx(ctx, tx, accID)
 	if err != nil {
 		return Account{}, err
 	}
-	if amount > math.MaxInt64-bal {
+	totalBal := freeBal + paidBal
+	if amount > math.MaxInt64-totalBal {
 		return Account{}, errors.New("잔액 한도를 초과합니다")
 	}
+	var addFree, addPaid int64
+	if ct == CreditPaid {
+		addPaid = amount
+	} else {
+		addFree = amount
+	}
+	newFree := freeBal + addFree
+	newPaid := paidBal + addPaid
+	newBal := newFree + newPaid
 	now := s.now().UnixNano()
-	newBal := bal + amount
-	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET balance = ?, updated_at = ? WHERE hub_id = ?`, newBal, now, hubID); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE accounts SET balance = ?, free_balance = ?, paid_balance = ?, updated_at = ? WHERE hub_id = ?`,
+		newBal, newFree, newPaid, now, accID,
+	); err != nil {
 		return Account{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO transfers (from_hub, to_hub, amount, kind, note, at) VALUES ('admin', ?, ?, 'grant', ?, ?)`,
-		hubID, amount, note, now); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO transfers (from_hub, to_hub, amount, free_amount, paid_amount, kind, note, at) VALUES (?, ?, ?, ?, ?, 'grant', ?, ?)`,
+		fromHub, hubID, amount, addFree, addPaid, note, now,
+	); err != nil {
 		return Account{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -691,7 +878,81 @@ func (s *Server) GrantDirect(ctx context.Context, hubID string, amount int64, no
 	if s.mOps != nil {
 		s.mOps.With("grant", "ok").Inc()
 	}
-	return Account{HubID: hubID, Balance: newBal, UpdatedAt: time.Unix(0, now)}, nil
+	acc := Account{
+		HubID:       hubID,
+		Balance:     newBal,
+		FreeBalance: newFree,
+		PaidBalance: newPaid,
+		UpdatedAt:   time.Unix(0, now),
+	}
+	if accID != hubID {
+		acc.AccountID = accID
+	}
+	return acc, nil
+}
+
+// MergeAccountDirect moves any existing balance and active hold ownership from fromAccountID
+// into toAccountID (used when a previously unpaired hub is linked to a user's shared account).
+func (s *Server) MergeAccountDirect(ctx context.Context, fromAccountID, toAccountID, note string) error {
+	if fromAccountID == "" || toAccountID == "" || fromAccountID == toAccountID {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	now := s.now().UnixNano()
+	if _, err := s.releaseExpiredForHubTx(ctx, tx, fromAccountID, now); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE holds SET requester_account = ? WHERE requester_account = ? AND status = ?`,
+		toAccountID, fromAccountID, HoldStatusActive,
+	); err != nil {
+		return err
+	}
+
+	var fromFree, fromPaid int64
+	err = tx.QueryRowContext(ctx, `SELECT free_balance, paid_balance FROM accounts WHERE hub_id = ?`, fromAccountID).Scan(&fromFree, &fromPaid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return tx.Commit()
+	}
+	if err != nil {
+		return err
+	}
+	total := fromFree + fromPaid
+	if total <= 0 {
+		return tx.Commit()
+	}
+
+	toFree, toPaid, _, err := s.ensureAccountTx(ctx, tx, toAccountID)
+	if err != nil {
+		return err
+	}
+	if total > math.MaxInt64-(toFree+toPaid) {
+		return errors.New("잔액 한도를 초과합니다")
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE accounts SET balance = 0, free_balance = 0, paid_balance = 0, updated_at = ? WHERE hub_id = ?`,
+		now, fromAccountID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE accounts SET balance = balance + ?, free_balance = free_balance + ?, paid_balance = paid_balance + ?, updated_at = ? WHERE hub_id = ?`,
+		total, fromFree, fromPaid, now, toAccountID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO transfers (from_hub, to_hub, amount, free_amount, paid_amount, kind, note, at) VALUES (?, ?, ?, ?, ?, 'merge', ?, ?)`,
+		fromAccountID, toAccountID, total, fromFree, fromPaid, note, now,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // CreateHoldDirect reserves escrowed credits from requesterHub for providerHub/space.
@@ -701,6 +962,17 @@ func (s *Server) CreateHoldDirect(ctx context.Context, requesterHub string, req 
 	}
 	if requesterHub == req.ProviderHub {
 		return Hold{}, http.StatusBadRequest, errors.New("요청자와 제공자 허브가 같을 수 없습니다")
+	}
+	reqAcc, err := s.resolveAccount(ctx, requesterHub)
+	if err != nil {
+		return Hold{}, http.StatusInternalServerError, err
+	}
+	provAcc, err := s.resolveAccount(ctx, req.ProviderHub)
+	if err != nil {
+		return Hold{}, http.StatusInternalServerError, err
+	}
+	if reqAcc == provAcc {
+		return Hold{}, http.StatusBadRequest, errors.New("동일 계정에 연결된 허브 간에는 크레딧을 정산할 수 없습니다")
 	}
 	ttl := defaultHoldTTL
 	if req.TTLSeconds > 0 {
@@ -715,25 +987,28 @@ func (s *Server) CreateHoldDirect(ctx context.Context, requesterHub string, req 
 
 	nowT := s.now()
 	now := nowT.UnixNano()
-	if _, err := s.releaseExpiredForHubTx(ctx, tx, requesterHub, now); err != nil {
+	if _, err := s.releaseExpiredForHubTx(ctx, tx, reqAcc, now); err != nil {
 		return Hold{}, http.StatusInternalServerError, err
 	}
-	bal, _, err := s.ensureAccountTx(ctx, tx, requesterHub)
+	freeBal, paidBal, _, err := s.ensureAccountTx(ctx, tx, reqAcc)
 	if err != nil {
 		return Hold{}, http.StatusInternalServerError, err
 	}
-	if bal < req.Amount {
+	freeAmt, paidAmt, ok := splitDebit(freeBal, paidBal, req.Amount)
+	if !ok {
 		if s.mOps != nil {
 			s.mOps.With("hold", "insufficient_balance").Inc()
 		}
-		return Hold{}, http.StatusPaymentRequired, fmt.Errorf("크레딧 잔액이 부족합니다 (보유: %d, 필요: %d)", bal, req.Amount)
+		return Hold{}, http.StatusPaymentRequired, fmt.Errorf("크레딧 잔액이 부족합니다 (보유: %d, 필요: %d)", freeBal+paidBal, req.Amount)
 	}
 
 	exp := nowT.Add(ttl).UnixNano()
 	holdID := newHoldID()
 
-	res, err := tx.ExecContext(ctx, `UPDATE accounts SET balance = balance - ?, updated_at = ? WHERE hub_id = ? AND balance >= ?`,
-		req.Amount, now, requesterHub, req.Amount)
+	res, err := tx.ExecContext(ctx,
+		`UPDATE accounts SET balance = balance - ?, free_balance = free_balance - ?, paid_balance = paid_balance - ?, updated_at = ? WHERE hub_id = ? AND free_balance >= ? AND paid_balance >= ?`,
+		req.Amount, freeAmt, paidAmt, now, reqAcc, freeAmt, paidAmt,
+	)
 	if err != nil {
 		return Hold{}, http.StatusInternalServerError, err
 	}
@@ -741,14 +1016,14 @@ func (s *Server) CreateHoldDirect(ctx context.Context, requesterHub string, req 
 		return Hold{}, http.StatusPaymentRequired, errors.New("크레딧 홀드 차감에 실패했습니다")
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO holds (hold_id, task_id, requester_hub, provider_hub, space, amount, status, created_at, expires_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		holdID, req.TaskID, requesterHub, req.ProviderHub, req.Space, req.Amount, HoldStatusActive, now, exp, now,
+		`INSERT INTO holds (hold_id, task_id, requester_hub, requester_account, provider_hub, space, amount, free_amount, paid_amount, status, created_at, expires_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		holdID, req.TaskID, requesterHub, reqAcc, req.ProviderHub, req.Space, req.Amount, freeAmt, paidAmt, HoldStatusActive, now, exp, now,
 	); err != nil {
 		return Hold{}, http.StatusInternalServerError, err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO transfers (task_id, from_hub, to_hub, amount, kind, note, at) VALUES (?, ?, 'escrow', ?, 'hold', ?, ?)`,
-		req.TaskID, requesterHub, req.Amount, holdID, now,
+		`INSERT INTO transfers (task_id, from_hub, to_hub, amount, free_amount, paid_amount, kind, note, at) VALUES (?, ?, 'escrow', ?, ?, ?, 'hold', ?, ?)`,
+		req.TaskID, requesterHub, req.Amount, freeAmt, paidAmt, holdID, now,
 	); err != nil {
 		return Hold{}, http.StatusInternalServerError, err
 	}
@@ -765,26 +1040,28 @@ func (s *Server) CreateHoldDirect(ctx context.Context, requesterHub string, req 
 		s.mCreditsHeld.Add(float64(req.Amount))
 	}
 	return Hold{
-		HoldID:       holdID,
-		TaskID:       req.TaskID,
-		RequesterHub: requesterHub,
-		ProviderHub:  req.ProviderHub,
-		Space:        req.Space,
-		Amount:       req.Amount,
-		Status:       HoldStatusActive,
-		CreatedAt:    time.Unix(0, now),
-		ExpiresAt:    time.Unix(0, exp),
-		UpdatedAt:    time.Unix(0, now),
+		HoldID:           holdID,
+		TaskID:           req.TaskID,
+		RequesterHub:     requesterHub,
+		requesterAccount: reqAcc,
+		ProviderHub:      req.ProviderHub,
+		Space:            req.Space,
+		Amount:           req.Amount,
+		FreeAmount:       freeAmt,
+		PaidAmount:       paidAmt,
+		Status:           HoldStatusActive,
+		CreatedAt:        time.Unix(0, now),
+		ExpiresAt:        time.Unix(0, exp),
+		UpdatedAt:        time.Unix(0, now),
 	}, http.StatusOK, nil
 }
+
+const selectHoldCols = `SELECT hold_id, task_id, requester_hub, requester_account, provider_hub, space, amount, free_amount, paid_amount, status, acknowledged_at, created_at, expires_at, updated_at FROM holds`
 
 // GetHoldDirect reads holdID without HTTP auth (trusted callers only).
 // If the hold is active and past ExpiresAt, it is automatically released before returning.
 func (s *Server) GetHoldDirect(ctx context.Context, holdID string) (Hold, error) {
-	h, err := s.scanHoldRow(s.db.QueryRowContext(ctx,
-		`SELECT hold_id, task_id, requester_hub, provider_hub, space, amount, status, acknowledged_at, created_at, expires_at, updated_at FROM holds WHERE hold_id = ?`,
-		holdID,
-	))
+	h, err := s.scanHoldRow(s.db.QueryRowContext(ctx, selectHoldCols+` WHERE hold_id = ?`, holdID))
 	if err != nil {
 		return Hold{}, err
 	}
@@ -795,10 +1072,7 @@ func (s *Server) GetHoldDirect(ctx context.Context, holdID string) (Hold, error)
 			defer tx.Rollback()
 			if released, rerr := s.releaseExpiredHoldByIDTx(ctx, tx, holdID, nowT.UnixNano()); rerr == nil && released {
 				if cerr := tx.Commit(); cerr == nil {
-					if updated, gerr := s.scanHoldRow(s.db.QueryRowContext(ctx,
-						`SELECT hold_id, task_id, requester_hub, provider_hub, space, amount, status, acknowledged_at, created_at, expires_at, updated_at FROM holds WHERE hold_id = ?`,
-						holdID,
-					)); gerr == nil {
+					if updated, gerr := s.scanHoldRow(s.db.QueryRowContext(ctx, selectHoldCols+` WHERE hold_id = ?`, holdID)); gerr == nil {
 						return updated, nil
 					}
 				}
@@ -823,10 +1097,7 @@ func (s *Server) AckHoldDirect(ctx context.Context, holdID, providerHub string, 
 		return Hold{}, http.StatusInternalServerError, err
 	}
 
-	h, err := s.scanHoldRow(tx.QueryRowContext(ctx,
-		`SELECT hold_id, task_id, requester_hub, provider_hub, space, amount, status, acknowledged_at, created_at, expires_at, updated_at FROM holds WHERE hold_id = ?`,
-		holdID,
-	))
+	h, err := s.scanHoldRow(tx.QueryRowContext(ctx, selectHoldCols+` WHERE hold_id = ?`, holdID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Hold{}, http.StatusNotFound, errors.New("에스크로 홀드를 찾을 수 없습니다")
 	}
@@ -882,7 +1153,7 @@ func (s *Server) AckHoldDirect(ctx context.Context, holdID, providerHub string, 
 	return h, http.StatusOK, nil
 }
 
-// ReleaseHoldDirect refunds an active hold back to its requester.
+// ReleaseHoldDirect refunds an active hold back to its requester's original credit buckets.
 // Providers (or force) can release anytime; requesters can release before provider acknowledgment
 // (e.g. send failure) or after expiry.
 func (s *Server) ReleaseHoldDirect(ctx context.Context, holdID, callerHub, reason string, force bool) (Hold, int, error) {
@@ -892,10 +1163,7 @@ func (s *Server) ReleaseHoldDirect(ctx context.Context, holdID, callerHub, reaso
 	}
 	defer tx.Rollback()
 
-	h, err := s.scanHoldRow(tx.QueryRowContext(ctx,
-		`SELECT hold_id, task_id, requester_hub, provider_hub, space, amount, status, acknowledged_at, created_at, expires_at, updated_at FROM holds WHERE hold_id = ?`,
-		holdID,
-	))
+	h, err := s.scanHoldRow(tx.QueryRowContext(ctx, selectHoldCols+` WHERE hold_id = ?`, holdID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Hold{}, http.StatusNotFound, errors.New("에스크로 홀드를 찾을 수 없습니다")
 	}
@@ -917,14 +1185,29 @@ func (s *Server) ReleaseHoldDirect(ctx context.Context, holdID, callerHub, reaso
 		return Hold{}, http.StatusForbidden, errors.New("제공자가 수락한 홀드는 만료 전에 요청자가 해제할 수 없습니다")
 	}
 
+	refundAcc := h.requesterAccount
+	if refundAcc == "" {
+		refundAcc, err = s.resolveAccount(ctx, h.RequesterHub)
+		if err != nil {
+			return Hold{}, http.StatusInternalServerError, err
+		}
+	}
+	refundFree, refundPaid := h.FreeAmount, h.PaidAmount
+	if refundFree+refundPaid != h.Amount {
+		refundFree, refundPaid = h.Amount, 0
+	}
+
 	now := nowT.UnixNano()
 	if _, err := tx.ExecContext(ctx, `UPDATE holds SET status = ?, updated_at = ? WHERE hold_id = ?`, HoldStatusReleased, now, holdID); err != nil {
 		return Hold{}, http.StatusInternalServerError, err
 	}
-	if _, _, err := s.ensureAccountTx(ctx, tx, h.RequesterHub); err != nil {
+	if _, _, _, err := s.ensureAccountTx(ctx, tx, refundAcc); err != nil {
 		return Hold{}, http.StatusInternalServerError, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET balance = balance + ?, updated_at = ? WHERE hub_id = ?`, h.Amount, now, h.RequesterHub); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE accounts SET balance = balance + ?, free_balance = free_balance + ?, paid_balance = paid_balance + ?, updated_at = ? WHERE hub_id = ?`,
+		h.Amount, refundFree, refundPaid, now, refundAcc,
+	); err != nil {
 		return Hold{}, http.StatusInternalServerError, err
 	}
 	note := holdID
@@ -932,8 +1215,8 @@ func (s *Server) ReleaseHoldDirect(ctx context.Context, holdID, callerHub, reaso
 		note = holdID + ": " + reason
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO transfers (task_id, from_hub, to_hub, amount, kind, note, at) VALUES (?, 'escrow', ?, ?, 'refund', ?, ?)`,
-		h.TaskID, h.RequesterHub, h.Amount, note, now,
+		`INSERT INTO transfers (task_id, from_hub, to_hub, amount, free_amount, paid_amount, kind, note, at) VALUES (?, 'escrow', ?, ?, ?, ?, 'refund', ?, ?)`,
+		h.TaskID, h.RequesterHub, h.Amount, refundFree, refundPaid, note, now,
 	); err != nil {
 		return Hold{}, http.StatusInternalServerError, err
 	}
@@ -960,7 +1243,7 @@ func (s *Server) ReleaseExpiredHolds(ctx context.Context) (int, error) {
 	defer tx.Rollback()
 	now := s.now().UnixNano()
 	n, err := s.releaseExpiredQueryTx(ctx, tx, now,
-		`SELECT hold_id, task_id, requester_hub, amount FROM holds WHERE status = ? AND expires_at <= ?`,
+		`SELECT hold_id, task_id, requester_hub, requester_account, amount, free_amount, paid_amount FROM holds WHERE status = ? AND expires_at <= ?`,
 		HoldStatusActive, now,
 	)
 	if err != nil {
@@ -993,16 +1276,16 @@ func (s *Server) ExpireLoop(ctx context.Context) {
 	}
 }
 
-func (s *Server) releaseExpiredForHubTx(ctx context.Context, tx *sql.Tx, hubID string, now int64) (int, error) {
+func (s *Server) releaseExpiredForHubTx(ctx context.Context, tx *sql.Tx, accountID string, now int64) (int, error) {
 	return s.releaseExpiredQueryTx(ctx, tx, now,
-		`SELECT hold_id, task_id, requester_hub, amount FROM holds WHERE requester_hub = ? AND status = ? AND expires_at <= ?`,
-		hubID, HoldStatusActive, now,
+		`SELECT hold_id, task_id, requester_hub, requester_account, amount, free_amount, paid_amount FROM holds WHERE (requester_account = ? OR (requester_account = '' AND requester_hub = ?)) AND status = ? AND expires_at <= ?`,
+		accountID, accountID, HoldStatusActive, now,
 	)
 }
 
 func (s *Server) releaseExpiredHoldByIDTx(ctx context.Context, tx *sql.Tx, holdID string, now int64) (bool, error) {
 	n, err := s.releaseExpiredQueryTx(ctx, tx, now,
-		`SELECT hold_id, task_id, requester_hub, amount FROM holds WHERE hold_id = ? AND status = ? AND expires_at <= ?`,
+		`SELECT hold_id, task_id, requester_hub, requester_account, amount, free_amount, paid_amount FROM holds WHERE hold_id = ? AND status = ? AND expires_at <= ?`,
 		holdID, HoldStatusActive, now,
 	)
 	return n > 0, err
@@ -1017,12 +1300,15 @@ func (s *Server) releaseExpiredQueryTx(ctx context.Context, tx *sql.Tx, now int6
 		holdID       string
 		taskID       string
 		requesterHub string
+		requesterAcc string
 		amount       int64
+		freeAmount   int64
+		paidAmount   int64
 	}
 	var list []expiredHold
 	for rows.Next() {
 		var eh expiredHold
-		if err := rows.Scan(&eh.holdID, &eh.taskID, &eh.requesterHub, &eh.amount); err != nil {
+		if err := rows.Scan(&eh.holdID, &eh.taskID, &eh.requesterHub, &eh.requesterAcc, &eh.amount, &eh.freeAmount, &eh.paidAmount); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -1041,16 +1327,29 @@ func (s *Server) releaseExpiredQueryTx(ctx context.Context, tx *sql.Tx, now int6
 		if n, rerr := res.RowsAffected(); rerr != nil || n != 1 {
 			continue
 		}
-		if _, _, err := s.ensureAccountTx(ctx, tx, eh.requesterHub); err != nil {
-			return 0, err
+		refundAcc := eh.requesterAcc
+		if refundAcc == "" {
+			refundAcc, err = s.resolveAccount(ctx, eh.requesterHub)
+			if err != nil {
+				return 0, err
+			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET balance = balance + ?, updated_at = ? WHERE hub_id = ?`,
-			eh.amount, now, eh.requesterHub); err != nil {
+		refundFree, refundPaid := eh.freeAmount, eh.paidAmount
+		if refundFree+refundPaid != eh.amount {
+			refundFree, refundPaid = eh.amount, 0
+		}
+		if _, _, _, err := s.ensureAccountTx(ctx, tx, refundAcc); err != nil {
 			return 0, err
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO transfers (task_id, from_hub, to_hub, amount, kind, note, at) VALUES (?, 'escrow', ?, ?, 'refund', ?, ?)`,
-			eh.taskID, eh.requesterHub, eh.amount, eh.holdID+": expired", now,
+			`UPDATE accounts SET balance = balance + ?, free_balance = free_balance + ?, paid_balance = paid_balance + ?, updated_at = ? WHERE hub_id = ?`,
+			eh.amount, refundFree, refundPaid, now, refundAcc,
+		); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO transfers (task_id, from_hub, to_hub, amount, free_amount, paid_amount, kind, note, at) VALUES (?, 'escrow', ?, ?, ?, ?, 'refund', ?, ?)`,
+			eh.taskID, eh.requesterHub, eh.amount, refundFree, refundPaid, eh.holdID+": expired", now,
 		); err != nil {
 			return 0, err
 		}
@@ -1061,7 +1360,7 @@ func (s *Server) releaseExpiredQueryTx(ctx context.Context, tx *sql.Tx, now int6
 func (s *Server) scanHoldRow(row interface{ Scan(dest ...any) error }) (Hold, error) {
 	var h Hold
 	var ackAt, cAt, eAt, uAt int64
-	if err := row.Scan(&h.HoldID, &h.TaskID, &h.RequesterHub, &h.ProviderHub, &h.Space, &h.Amount, &h.Status, &ackAt, &cAt, &eAt, &uAt); err != nil {
+	if err := row.Scan(&h.HoldID, &h.TaskID, &h.RequesterHub, &h.requesterAccount, &h.ProviderHub, &h.Space, &h.Amount, &h.FreeAmount, &h.PaidAmount, &h.Status, &ackAt, &cAt, &eAt, &uAt); err != nil {
 		return Hold{}, err
 	}
 	if ackAt != 0 {
@@ -1074,12 +1373,13 @@ func (s *Server) scanHoldRow(row interface{ Scan(dest ...any) error }) (Hold, er
 	return h, nil
 }
 
-func migrateLedger(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(holds)`)
+func tableColumns(db *sql.DB, table string) (map[string]bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	hasAck := false
+	defer rows.Close()
+	cols := map[string]bool{}
 	for rows.Next() {
 		var (
 			cid, notnull, pk int
@@ -1087,21 +1387,108 @@ func migrateLedger(db *sql.DB) error {
 			dflt             sql.NullString
 		)
 		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
+			return nil, err
 		}
-		if name == "acknowledged_at" {
-			hasAck = true
-		}
+		cols[name] = true
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	return cols, rows.Err()
+}
+
+func migrateLedger(db *sql.DB) error {
+	// 1. accounts: separate free_balance and paid_balance, migrating legacy balance -> free_balance.
+	accCols, err := tableColumns(db, "accounts")
+	if err != nil {
 		return err
 	}
-	if !hasAck {
+	migratedAccounts := false
+	if !accCols["free_balance"] {
+		if _, err := db.Exec(`ALTER TABLE accounts ADD COLUMN free_balance INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+		migratedAccounts = true
+	}
+	if !accCols["paid_balance"] {
+		if _, err := db.Exec(`ALTER TABLE accounts ADD COLUMN paid_balance INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if migratedAccounts {
+		if _, err := db.Exec(`UPDATE accounts SET free_balance = balance, paid_balance = 0`); err != nil {
+			return err
+		}
+	}
+
+	// 2. holds: acknowledged_at, requester_account, free_amount, paid_amount.
+	holdCols, err := tableColumns(db, "holds")
+	if err != nil {
+		return err
+	}
+	if !holdCols["acknowledged_at"] {
 		if _, err := db.Exec(`ALTER TABLE holds ADD COLUMN acknowledged_at INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return err
 		}
+	}
+	if !holdCols["requester_account"] {
+		if _, err := db.Exec(`ALTER TABLE holds ADD COLUMN requester_account TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !holdCols["free_amount"] {
+		if _, err := db.Exec(`ALTER TABLE holds ADD COLUMN free_amount INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !holdCols["paid_amount"] {
+		if _, err := db.Exec(`ALTER TABLE holds ADD COLUMN paid_amount INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if _, err := db.Exec(`UPDATE holds SET requester_account = requester_hub WHERE requester_account = ''`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`UPDATE holds SET free_amount = amount, paid_amount = 0 WHERE free_amount = 0 AND paid_amount = 0 AND amount > 0`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS holds_req_account ON holds(requester_account, status, expires_at)`); err != nil {
+		return err
+	}
+
+	// 3. transfers: free_amount, paid_amount.
+	txCols, err := tableColumns(db, "transfers")
+	if err != nil {
+		return err
+	}
+	if !txCols["free_amount"] {
+		if _, err := db.Exec(`ALTER TABLE transfers ADD COLUMN free_amount INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !txCols["paid_amount"] {
+		if _, err := db.Exec(`ALTER TABLE transfers ADD COLUMN paid_amount INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if _, err := db.Exec(`UPDATE transfers SET free_amount = amount, paid_amount = 0 WHERE free_amount = 0 AND paid_amount = 0 AND amount > 0`); err != nil {
+		return err
+	}
+
+	// 4. settled_receipts: free_amount, paid_amount.
+	srCols, err := tableColumns(db, "settled_receipts")
+	if err != nil {
+		return err
+	}
+	if !srCols["free_amount"] {
+		if _, err := db.Exec(`ALTER TABLE settled_receipts ADD COLUMN free_amount INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !srCols["paid_amount"] {
+		if _, err := db.Exec(`ALTER TABLE settled_receipts ADD COLUMN paid_amount INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if _, err := db.Exec(`UPDATE settled_receipts SET free_amount = amount, paid_amount = 0 WHERE free_amount = 0 AND paid_amount = 0 AND amount > 0`); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1296,43 +1683,20 @@ func (s *Server) handleGrant(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("유효한 hubId(hub:...)와 양수 amount가 필요합니다"))
 		return
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	ct, err := normalizeCreditType(req.CreditType)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	defer tx.Rollback()
-	bal, _, err := s.ensureAccountTx(r.Context(), tx, req.HubID)
+	acc, err := s.GrantWithTypeDirect(r.Context(), req.HubID, req.Amount, ct, req.Note)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	if req.Amount > math.MaxInt64-bal {
-		writeErr(w, http.StatusBadRequest, errors.New("잔액 한도를 초과합니다"))
-		return
-	}
-	now := s.now().UnixNano()
-	newBal := bal + req.Amount
-	if _, err := tx.ExecContext(r.Context(), `UPDATE accounts SET balance = ?, updated_at = ? WHERE hub_id = ?`, newBal, now, req.HubID); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	if _, err := tx.ExecContext(r.Context(), `INSERT INTO transfers (from_hub, to_hub, amount, kind, note, at) VALUES ('admin', ?, ?, 'grant', ?, ?)`,
-		req.HubID, req.Amount, req.Note, now); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	if err := tx.Commit(); err != nil {
 		if s.mOps != nil {
 			s.mOps.With("grant", "error").Inc()
 		}
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if s.mOps != nil {
-		s.mOps.With("grant", "ok").Inc()
-	}
-	writeJSON(w, http.StatusOK, Account{HubID: req.HubID, Balance: newBal, UpdatedAt: time.Unix(0, now)})
+	writeJSON(w, http.StatusOK, acc)
 }
 
 // --- Client ---
@@ -1368,8 +1732,17 @@ func (c *Client) Settle(ctx context.Context, rcpt Receipt) (SettleResult, error)
 }
 
 func (c *Client) Grant(ctx context.Context, adminToken, hubID string, amount int64, note string) (Account, error) {
+	return c.GrantWithType(ctx, adminToken, hubID, amount, CreditFree, note)
+}
+
+func (c *Client) GrantWithType(ctx context.Context, adminToken, hubID string, amount int64, creditType, note string) (Account, error) {
 	var acc Account
-	err := c.do(ctx, http.MethodPost, GrantPath, "Bearer "+adminToken, GrantRequest{HubID: hubID, Amount: amount, Note: note}, &acc)
+	err := c.do(ctx, http.MethodPost, GrantPath, "Bearer "+adminToken, GrantRequest{
+		HubID:      hubID,
+		Amount:     amount,
+		CreditType: creditType,
+		Note:       note,
+	}, &acc)
 	return acc, err
 }
 

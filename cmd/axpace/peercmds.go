@@ -652,7 +652,6 @@ func newSpacePublishCmd() *cobra.Command {
 					p.Approval.Default = old.Approval.Default
 				}
 				p.Approval.Rules, p.Approval.Limits = old.Approval.Rules, old.Approval.Limits
-				p.Approval.Rules, p.Approval.Limits = old.Approval.Rules, old.Approval.Limits
 				p.Price = old.Price
 				p.Isolation = old.Isolation.Clone()
 			}
@@ -730,6 +729,8 @@ func newSpacePublishCmd() *cobra.Command {
 					return errors.New(tr("--price must be >= 0", "--price는 0 이상이어야 합니다"))
 				}
 				p.Price = price
+			} else if s.Publish == nil && e.cfg.Ledger.URL != "" {
+				p.Price = config.DefaultPublishPrice
 			}
 			if e.cfg.IsCLIRunner(s.Runner) {
 				if drv, derr := executor.ResolveDriver(s.Runner, e.cfg.CustomRunners); derr == nil {
@@ -782,7 +783,7 @@ func newSpacePublishCmd() *cobra.Command {
 	f.IntVar(&perDay, "per-day", 0, tr("Max requests per peer per day (default 20)", "허브 하나가 하루에 보낼 수 있는 요청 수 (기본 20)"))
 	f.IntVar(&concurrent, "concurrent", 0, tr("Max concurrent external tasks (default 2)", "동시에 처리할 요청 수 (기본 2)"))
 	f.IntVar(&maxInputMB, "max-input-mb", 0, tr("Max size per request in MB (default 20)", "요청 하나의 최대 크기 MB (기본 20)"))
-	f.IntVar(&price, "price", 0, tr("Credit price per request (default 0: free)", "요청당 크레딧 가격 (기본 0: 무료)"))
+	f.IntVar(&price, "price", 0, tr("Credit price per request (default 10 when ledger connected, 0 for free)", "요청당 크레딧 단가 (원장 연결 시 기본 10, 0은 완전 무료)"))
 	f.StringVar(&isolationMode, "isolation", "", tr("External request isolation mode: process (default), sandbox (macOS/Linux OS sandbox), container (Docker/Podman)", "외부 요청 격리 모드: process(기본), sandbox(macOS/Linux OS 샌드박스), container(Docker/Podman)"))
 	f.StringVar(&containerRuntime, "container-runtime", "", tr("Container runtime: docker or podman (default: auto-detect)", "컨테이너 런타임: docker 또는 podman (기본: 자동 감지)"))
 	f.StringVar(&containerImage, "container-image", "", tr("Container image name for container isolation mode", "container 모드에서 실행할 이미지"))

@@ -28,17 +28,24 @@ import (
 
 const platformSchema = `
 CREATE TABLE IF NOT EXISTS users (
-	id            TEXT PRIMARY KEY,
-	provider      TEXT NOT NULL,
-	provider_id   TEXT NOT NULL,
-	email         TEXT NOT NULL DEFAULT '',
-	name          TEXT NOT NULL DEFAULT '',
-	avatar_url    TEXT NOT NULL DEFAULT '',
-	buyer_hub_id  TEXT NOT NULL,
-	buyer_key_hex TEXT NOT NULL,
-	created_at    INTEGER NOT NULL,
-	updated_at    INTEGER NOT NULL,
+	id               TEXT PRIMARY KEY,
+	provider         TEXT NOT NULL,
+	provider_id      TEXT NOT NULL,
+	email            TEXT NOT NULL DEFAULT '',
+	name             TEXT NOT NULL DEFAULT '',
+	avatar_url       TEXT NOT NULL DEFAULT '',
+	buyer_hub_id     TEXT NOT NULL,
+	buyer_key_hex    TEXT NOT NULL,
+	initial_grant_at INTEGER NOT NULL DEFAULT 0,
+	created_at       INTEGER NOT NULL,
+	updated_at       INTEGER NOT NULL,
 	UNIQUE(provider, provider_id)
+);
+CREATE TABLE IF NOT EXISTS initial_grant_claims (
+	claim_key  TEXT PRIMARY KEY,
+	user_id    TEXT NOT NULL,
+	amount     INTEGER NOT NULL,
+	granted_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (
 	token      TEXT PRIMARY KEY,
@@ -170,6 +177,10 @@ func Open(cfg Config) (*Server, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migratePlatform(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 
 	dirSrv, err := directory.Open(filepath.Join(cfg.DataDir, "directory.db"), cfg.URL)
 	if err != nil {
@@ -188,7 +199,9 @@ func Open(cfg Config) (*Server, error) {
 		db.Close()
 		return nil, err
 	}
-	ledSrv.InitialGrant = cfg.InitialGrant
+	// Initial grants on the unified platform are issued once per logged-in user account
+	// (with email deduplication), never per newly generated hub key.
+	ledSrv.InitialGrant = 0
 	ledSrv.AdminToken = cfg.AdminToken
 	ledSrv.Log = cfg.Log.With("subsystem", "ledger")
 
@@ -212,8 +225,106 @@ func Open(cfg Config) (*Server, error) {
 	}
 
 	relSrv.ControlAuthorizer = s.authorizeControlRequest
+	ledSrv.AccountResolver = s.resolveLedgerAccount
+	ledSrv.AccountHubs = s.resolveLedgerAccountHubs
 	s.initMetrics()
 	return s, nil
+}
+
+func migratePlatform(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(users)`)
+	if err != nil {
+		return err
+	}
+	hasGrantCol := false
+	for rows.Next() {
+		var (
+			cid, notnull, pk int
+			name, typ        string
+			dflt             sql.NullString
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "initial_grant_at" {
+			hasGrantCol = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !hasGrantCol {
+		if _, err := db.Exec(`ALTER TABLE users ADD COLUMN initial_grant_at INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+		// Existing pre-migration users already received hub-level initial grants.
+		if _, err := db.Exec(`UPDATE users SET initial_grant_at = created_at WHERE initial_grant_at = 0`); err != nil {
+			return err
+		}
+		if _, err := db.Exec(`INSERT OR IGNORE INTO initial_grant_claims (claim_key, user_id, amount, granted_at) SELECT 'user:' || id, id, 0, created_at FROM users`); err != nil {
+			return err
+		}
+		if _, err := db.Exec(`INSERT OR IGNORE INTO initial_grant_claims (claim_key, user_id, amount, granted_at) SELECT 'email:' || LOWER(TRIM(email)), id, 0, created_at FROM users WHERE TRIM(email) != ''`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// resolveLedgerAccount maps any hub paired to a platform user to that user's shared buyer_hub_id
+// wallet so all paired hubs and web orders share one balance.
+func (s *Server) resolveLedgerAccount(ctx context.Context, hubID string) (string, error) {
+	var buyerHubID string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT u.buyer_hub_id FROM user_hubs uh JOIN users u ON u.id = uh.user_id WHERE uh.hub_id = ? LIMIT 1`,
+		hubID,
+	).Scan(&buyerHubID)
+	if err == nil && buyerHubID != "" {
+		return buyerHubID, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	return hubID, nil
+}
+
+// resolveLedgerAccountHubs returns all hub IDs (buyer hub + paired hubs) belonging to the owner of hubID.
+func (s *Server) resolveLedgerAccountHubs(ctx context.Context, hubID string) ([]string, error) {
+	var userID, buyerHubID string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, buyer_hub_id FROM users WHERE buyer_hub_id = ? LIMIT 1`,
+		hubID,
+	).Scan(&userID, &buyerHubID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = s.db.QueryRowContext(ctx,
+			`SELECT u.id, u.buyer_hub_id FROM user_hubs uh JOIN users u ON u.id = uh.user_id WHERE uh.hub_id = ? LIMIT 1`,
+			hubID,
+		).Scan(&userID, &buyerHubID)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return []string{hubID}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := []string{buyerHubID}
+	rows, err := s.db.QueryContext(ctx, `SELECT hub_id FROM user_hubs WHERE user_id = ?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var hid string
+		if err := rows.Scan(&hid); err != nil {
+			return nil, err
+		}
+		if hid != "" && hid != buyerHubID {
+			out = append(out, hid)
+		}
+	}
+	return out, rows.Err()
 }
 
 func (s *Server) initMetrics() {
