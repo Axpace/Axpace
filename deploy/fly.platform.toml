@@ -1,0 +1,53 @@
+# Fly.io deployment manifest for the Axpace Unified Platform Server
+# (Directory + Relay + Owner Control Tunnel + Credits Ledger + Web Auth/Orders + /metrics)
+#
+# Usage (from repository root):
+#   fly apps create axpace-platform --org personal
+#   fly volumes create platform_data --app axpace-platform --region nrt --size 1 --yes
+#   fly secrets set --app axpace-platform AXPACE_GITHUB_CLIENT_ID=... AXPACE_GITHUB_CLIENT_SECRET=...
+#   fly deploy . --config deploy/fly.platform.toml --ha=false --remote-only
+
+app = "axpace-platform"
+primary_region = "nrt"
+
+[build]
+  dockerfile = "../Dockerfile"
+  [build.args]
+    DIRECTORY_DEFAULT_URL = "https://api.axpace.app"
+
+[processes]
+  app = "platform serve"
+
+[env]
+  PORT = "7800"
+  AXPACE_PLATFORM_URL = "https://api.axpace.app"
+  AXPACE_WEB_URL = "https://axpace.app"
+  AXPACE_PLATFORM_DATA = "/data/platform"
+  AXPACE_LEDGER_INITIAL_GRANT = "100"
+  AXPACE_DEMO_HUB = "true"
+  AXPACE_DIRECTORY_CLIENT_IP_HEADER = "Fly-Client-IP"
+  AXPACE_DIRECTORY_SEARCH_RPM = "120"
+  AXPACE_DIRECTORY_REGISTER_RPM = "30"
+
+[http_service]
+  internal_port = 7800
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/healthz"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+
+[[mounts]]
+  source = "platform_data"
+  destination = "/data"
+  processes = ["app"]

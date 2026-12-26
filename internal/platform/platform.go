@@ -24,6 +24,7 @@ import (
 	"github.com/axpace/axpace/internal/ledger"
 	"github.com/axpace/axpace/internal/metrics"
 	"github.com/axpace/axpace/internal/relay"
+	"github.com/axpace/axpace/internal/store"
 )
 
 const platformSchema = `
@@ -109,6 +110,7 @@ type Config struct {
 	MetricsToken   string
 	AllowHTTP      bool
 	AllowDevAuth   bool
+	DemoHub        bool
 	TrustProxy     bool
 	ClientIPHeader string
 
@@ -136,6 +138,11 @@ type Server struct {
 	StartedAt  time.Time
 
 	mOrders *metrics.CounterVec
+
+	demoMu    sync.Mutex
+	demoHub   *hub.Hub
+	demoHubID string
+	demoDB    *store.DB
 
 	trackWg sync.WaitGroup
 	ctx     context.Context
@@ -361,7 +368,24 @@ func (s *Server) Close() error {
 	case <-done:
 	case <-time.After(5 * time.Second):
 	}
-	return errors.Join(s.Relay.Close(), s.Directory.Close(), s.Ledger.Close(), s.db.Close())
+	s.demoMu.Lock()
+	dh, ddb := s.demoHub, s.demoDB
+	s.demoHub = nil
+	s.demoHubID = ""
+	s.demoDB = nil
+	s.demoMu.Unlock()
+
+	var errs []error
+	if dh != nil {
+		cctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		errs = append(errs, dh.Close(cctx))
+		cancel()
+	}
+	if ddb != nil {
+		errs = append(errs, ddb.Close())
+	}
+	errs = append(errs, s.Relay.Close(), s.Directory.Close(), s.Ledger.Close(), s.db.Close())
+	return errors.Join(errs...)
 }
 
 // Handler returns the unified HTTP handler routing Directory, Relay, Ledger, Auth, Device Pairing,

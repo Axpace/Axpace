@@ -45,6 +45,7 @@ func newPlatformServeCmd() *cobra.Command {
 		initialGrant int64
 		allowHTTP    bool
 		allowDevAuth bool
+		demoHub      bool
 		trustProxy   bool
 		clientIPHdr  string
 	)
@@ -106,6 +107,9 @@ func newPlatformServeCmd() *cobra.Command {
 			if !cmd.Flags().Changed("allow-dev-auth") {
 				allowDevAuth = envTruthy("AXPACE_ALLOW_DEV_AUTH")
 			}
+			if !cmd.Flags().Changed("demo-hub") {
+				demoHub = envTruthy("AXPACE_DEMO_HUB")
+			}
 			if !cmd.Flags().Changed("trust-proxy") {
 				trustProxy = envTruthy("AXPACE_DIRECTORY_TRUST_PROXY")
 			}
@@ -132,6 +136,7 @@ func newPlatformServeCmd() *cobra.Command {
 				MetricsToken:       metricsToken,
 				AllowHTTP:          allowHTTP,
 				AllowDevAuth:       allowDevAuth,
+				DemoHub:            demoHub,
 				TrustProxy:         trustProxy,
 				ClientIPHeader:     clientIPHdr,
 				GitHubClientID:     strings.TrimSpace(os.Getenv("AXPACE_GITHUB_CLIENT_ID")),
@@ -151,6 +156,12 @@ func newPlatformServeCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+
+			if demoHub {
+				if err := ps.StartDemoHub(ctx); err != nil {
+					return err
+				}
+			}
 
 			srv := &http.Server{
 				Handler:           ps.Handler(),
@@ -204,6 +215,7 @@ func newPlatformServeCmd() *cobra.Command {
 	f.StringVar(&metricsToken, "metrics-token", "", tr("Prometheus /metrics bearer token (or AXPACE_METRICS_TOKEN)", "/metrics Prometheus 인증 토큰 (또는 AXPACE_METRICS_TOKEN)"))
 	f.BoolVar(&allowHTTP, "allow-http", false, tr("Allow http:// for local testing (do not use in production)", "http:// 및 로컬 테스트 허용 (운영 금지)"))
 	f.BoolVar(&allowDevAuth, "allow-dev-auth", false, tr("Allow dev quick sign-in and test credit top-ups", "개발용 간편 로그인 및 테스트 크레딧 충전 허용"))
+	f.BoolVar(&demoHub, "demo-hub", false, tr("Start built-in official demo Spaces (sandbox-echo 0 cr, escrow-demo 10 cr)", "공식 데모 스페이스(sandbox-echo 0 cr, escrow-demo 10 cr) 함께 실행"))
 	f.BoolVar(&trustProxy, "trust-proxy", false, tr("Trust reverse-proxy X-Forwarded-For header", "리버스 프록시 X-Forwarded-For 신뢰"))
 	f.StringVar(&clientIPHdr, "client-ip-header", "", tr("Proxy client IP header name", "프록시 클라이언트 IP 헤더 이름"))
 	return cmd
