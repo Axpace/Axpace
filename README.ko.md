@@ -335,7 +335,7 @@ axpace serve -d --remote-control
 docker compose -f deploy/docker-compose.observability.yml up -d --build
 ```
 
-자세한 환경변수, OAuth 설정 및 Grafana 프로비저닝은 [docs/platform-hosting.md](docs/platform-hosting.md)를 참고하세요.
+자세한 환경변수, OAuth 설정, 운영자 전용 Fly.io Managed Grafana(`fly-metrics.net`) / Grafana Cloud 연동 및 대시보드 프로비저닝은 [docs/platform-hosting.md](docs/platform-hosting.md)를 참고하세요.
 
 ---
 

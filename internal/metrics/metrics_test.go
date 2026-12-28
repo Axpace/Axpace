@@ -107,3 +107,40 @@ func TestProtectHandler(t *testing.T) {
 		}
 	})
 }
+
+func TestProtectPrivateHandler(t *testing.T) {
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	h := ProtectPrivateHandler(okHandler)
+
+	cases := []struct {
+		name       string
+		remoteAddr string
+		wantCode   int
+	}{
+		{"ipv4 loopback", "127.0.0.1:43210", http.StatusOK},
+		{"ipv6 loopback", "[::1]:43210", http.StatusOK},
+		{"rfc1918 10/8", "10.0.1.5:43210", http.StatusOK},
+		{"rfc1918 172.16/12 fly internal", "172.19.12.34:43210", http.StatusOK},
+		{"rfc1918 192.168/16", "192.168.1.20:43210", http.StatusOK},
+		{"fly 6pn ula fdaa::/16", "[fdaa:0:1234:a7b:89:abcd:ef01:2]:43210", http.StatusOK},
+		{"ipv4-mapped private", "[::ffff:172.19.0.2]:43210", http.StatusOK},
+		{"public ipv4 rejected", "203.0.113.10:43210", http.StatusForbidden},
+		{"public ipv6 rejected", "[2001:db8::1]:43210", http.StatusForbidden},
+		{"malformed rejected", "not-an-ip", http.StatusForbidden},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+			req.RemoteAddr = tc.remoteAddr
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("remote=%q status=%d, want %d", tc.remoteAddr, rec.Code, tc.wantCode)
+			}
+		})
+	}
+}

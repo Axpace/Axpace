@@ -30,7 +30,7 @@
       "type": "row"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "gridPos": { "h": 4, "w": 4, "x": 0, "y": 1 },
       "id": 1,
@@ -39,7 +39,7 @@
       "type": "stat"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "gridPos": { "h": 4, "w": 4, "x": 4, "y": 1 },
       "id": 2,
@@ -48,7 +48,7 @@
       "type": "stat"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "gridPos": { "h": 4, "w": 4, "x": 8, "y": 1 },
       "id": 3,
@@ -57,7 +57,7 @@
       "type": "stat"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "gridPos": { "h": 4, "w": 4, "x": 12, "y": 1 },
       "id": 4,
@@ -66,7 +66,7 @@
       "type": "stat"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "gridPos": { "h": 4, "w": 4, "x": 16, "y": 1 },
       "id": 5,
@@ -75,7 +75,7 @@
       "type": "stat"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "gridPos": { "h": 4, "w": 4, "x": 20, "y": 1 },
       "id": 6,
@@ -91,7 +91,7 @@
       "type": "row"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
       "gridPos": { "h": 7, "w": 12, "x": 0, "y": 6 },
       "id": 7,
@@ -106,7 +106,7 @@
       "type": "timeseries"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
       "gridPos": { "h": 7, "w": 12, "x": 12, "y": 6 },
       "id": 8,
@@ -121,7 +121,7 @@
       "type": "timeseries"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
       "gridPos": { "h": 7, "w": 12, "x": 0, "y": 13 },
       "id": 9,
@@ -136,7 +136,7 @@
       "type": "timeseries"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "gridPos": { "h": 7, "w": 12, "x": 12, "y": 13 },
       "id": 10,
@@ -158,7 +158,7 @@
       "type": "row"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "gridPos": { "h": 7, "w": 8, "x": 0, "y": 21 },
       "id": 11,
@@ -173,7 +173,7 @@
       "type": "timeseries"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "gridPos": { "h": 7, "w": 8, "x": 8, "y": 21 },
       "id": 12,
@@ -188,7 +188,7 @@
       "type": "timeseries"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "axpace-prometheus" },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
       "gridPos": { "h": 7, "w": 8, "x": 16, "y": 21 },
       "id": 13,
@@ -201,17 +201,86 @@
       ],
       "title": "Hub Gate Decisions (15m)",
       "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 28 },
+      "id": 103,
+      "title": "Runtime & Resource Health",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "gridPos": { "h": 6, "w": 8, "x": 0, "y": 29 },
+      "id": 14,
+      "targets": [
+        {
+          "expr": "axpace_uptime_seconds{service=\"platform\"}",
+          "legendFormat": "platform",
+          "refId": "A"
+        }
+      ],
+      "title": "Platform Uptime",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 6, "w": 8, "x": 8, "y": 29 },
+      "id": 15,
+      "targets": [
+        {
+          "expr": "axpace_go_goroutines",
+          "legendFormat": "goroutines",
+          "refId": "A"
+        }
+      ],
+      "title": "Active Goroutines",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] },
+      "gridPos": { "h": 6, "w": 8, "x": 16, "y": 29 },
+      "id": 16,
+      "targets": [
+        {
+          "expr": "axpace_go_mem_alloc_bytes",
+          "legendFormat": "heap alloc",
+          "refId": "A"
+        }
+      ],
+      "title": "Go Memory Allocated",
+      "type": "timeseries"
     }
   ],
   "refresh": "15s",
   "schemaVersion": 39,
   "style": "dark",
   "tags": ["axpace", "a2a", "observability"],
-  "templating": { "list": [] },
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "label": "Prometheus",
+        "multi": false,
+        "name": "datasource",
+        "options": [],
+        "query": "prometheus",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "type": "datasource"
+      }
+    ]
+  },
   "time": { "from": "now-1h", "to": "now" },
   "timepicker": {},
   "timezone": "",
   "title": "Axpace Operations & Hub Telemetry",
   "uid": "axpace-ops",
-  "version": 1
+  "version": 2
 }
