@@ -293,3 +293,68 @@ func TestDirectoryPrune(t *testing.T) {
 		t.Fatalf("remaining after Prune = %+v, want only %s", res, freshID)
 	}
 }
+
+func TestDirectoryExtraAudiences(t *testing.T) {
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Start()
+	defer srv.Close()
+
+	ds, err := directory.Open(filepath.Join(t.TempDir(), "dir.db"), "https://api.axpace.app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	ds.AllowHTTP = true
+	ds.ExtraAudiences = []string{"https://directory.axpace.app/"}
+	srv.Config.Handler = ds.Handler()
+
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	hubID := identity.HubIDOf(priv)
+
+	var hubSrv *httptest.Server
+	hubSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != catalog.DirectoryPath {
+			http.NotFound(w, r)
+			return
+		}
+		dir := catalog.Directory{
+			HubID:  hubID,
+			Name:   "alias-hub",
+			JWKS:   identity.JWKS{Keys: []identity.JWK{identity.PublicJWK(priv.Public().(ed25519.PublicKey))}},
+			Agents: []json.RawMessage{signedCardBytes(t, priv, hubSrv.URL, "review")},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(dir)
+	}))
+	defer hubSrv.Close()
+
+	sendRegister := func(aud string) int {
+		tok, err := identity.SignToken(priv, aud, "", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"url":"` + hubSrv.URL + `"}`
+		req, err := http.NewRequest(http.MethodPost, srv.URL+directory.RegisterPath, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := sendRegister("https://directory.axpace.app"); code != http.StatusOK {
+		t.Fatalf("alias audience status = %d, want 200", code)
+	}
+	if code := sendRegister("https://api.axpace.app"); code != http.StatusOK {
+		t.Fatalf("primary audience status = %d, want 200", code)
+	}
+	if code := sendRegister("https://evil.example.com"); code != http.StatusUnauthorized {
+		t.Fatalf("untrusted audience status = %d, want 401", code)
+	}
+}

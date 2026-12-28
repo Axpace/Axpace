@@ -111,8 +111,12 @@ type Config struct {
 	AllowHTTP      bool
 	AllowDevAuth   bool
 	DemoHub        bool
-	TrustProxy     bool
-	ClientIPHeader string
+	TrustProxy              bool
+	ClientIPHeader          string
+	ExtraDirectoryAudiences []string
+	AuthRatePerMin          int
+	OrderRatePerMin         int
+	APIRatePerMin           int
 
 	GitHubClientID     string
 	GitHubClientSecret string
@@ -137,7 +141,12 @@ type Server struct {
 	Now        func() time.Time
 	StartedAt  time.Time
 
-	mOrders *metrics.CounterVec
+	mOrders      *metrics.CounterVec
+	mRateLimited *metrics.CounterVec
+
+	limiterMu        sync.Mutex
+	limiters         map[string]*ipLimiter
+	lastLimiterSweep time.Time
 
 	demoMu    sync.Mutex
 	demoHub   *hub.Hub
@@ -197,6 +206,7 @@ func Open(cfg Config) (*Server, error) {
 	dirSrv.AllowHTTP = cfg.AllowHTTP
 	dirSrv.TrustProxy = cfg.TrustProxy
 	dirSrv.ClientIPHeader = cfg.ClientIPHeader
+	dirSrv.ExtraAudiences = append([]string(nil), cfg.ExtraDirectoryAudiences...)
 	dirSrv.HTTPClient = cfg.HTTPClient
 	dirSrv.Log = cfg.Log.With("subsystem", "directory")
 
@@ -227,6 +237,7 @@ func Open(cfg Config) (*Server, error) {
 		Log:        cfg.Log,
 		Now:        cfg.Now,
 		StartedAt:  cfg.Now(),
+		limiters:   map[string]*ipLimiter{},
 		ctx:        ctx,
 		cancel:     cancel,
 	}
@@ -339,6 +350,7 @@ func (s *Server) initMetrics() {
 	s.Metrics.Merge(s.Relay.Metrics)
 	s.Metrics.Merge(s.Ledger.Metrics)
 	s.mOrders = s.Metrics.NewCounterVec("axpace_platform_orders_total", "Total web outsourcing orders by terminal or current state.", "state")
+	s.mRateLimited = s.Metrics.NewCounterVec("axpace_platform_rate_limited_total", "Total platform API requests rejected by rate limiters.", "bucket")
 	s.Metrics.NewFuncGauge("axpace_platform_users_total", "Total registered web platform users.", func() float64 {
 		var n int
 		if err := s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
@@ -424,35 +436,35 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle(ledger.HoldPath+"/", ledH)
 
 	// Auth & session endpoints
-	mux.HandleFunc("GET /api/auth/providers", s.handleAuthProviders)
-	mux.HandleFunc("POST /api/auth/dev-login", s.handleDevLogin)
-	mux.HandleFunc("GET /api/auth/github", s.handleGitHubLogin)
-	mux.HandleFunc("GET /api/auth/github/callback", s.handleGitHubCallback)
-	mux.HandleFunc("GET /api/auth/google", s.handleGoogleLogin)
-	mux.HandleFunc("GET /api/auth/google/callback", s.handleGoogleCallback)
-	mux.HandleFunc("GET /api/auth/me", s.handleMe)
-	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	mux.HandleFunc("GET /api/auth/providers", s.withRateLimit("api", s.apiRPM(), s.handleAuthProviders))
+	mux.HandleFunc("POST /api/auth/dev-login", s.withRateLimit("auth", s.authRPM(), s.handleDevLogin))
+	mux.HandleFunc("GET /api/auth/github", s.withRateLimit("auth", s.authRPM(), s.handleGitHubLogin))
+	mux.HandleFunc("GET /api/auth/github/callback", s.withRateLimit("auth", s.authRPM(), s.handleGitHubCallback))
+	mux.HandleFunc("GET /api/auth/google", s.withRateLimit("auth", s.authRPM(), s.handleGoogleLogin))
+	mux.HandleFunc("GET /api/auth/google/callback", s.withRateLimit("auth", s.authRPM(), s.handleGoogleCallback))
+	mux.HandleFunc("GET /api/auth/me", s.withRateLimit("api", s.apiRPM(), s.handleMe))
+	mux.HandleFunc("POST /api/auth/logout", s.withRateLimit("auth", s.authRPM(), s.handleLogout))
 
 	// Device pairing (`axpace login`)
-	mux.HandleFunc("POST /api/device/start", s.handleDeviceStart)
-	mux.HandleFunc("POST /api/device/approve", s.handleDeviceApprove)
-	mux.HandleFunc("POST /api/device/poll", s.handleDevicePoll)
+	mux.HandleFunc("POST /api/device/start", s.withRateLimit("device", s.deviceRPM(), s.handleDeviceStart))
+	mux.HandleFunc("POST /api/device/approve", s.withRateLimit("device", s.deviceRPM(), s.handleDeviceApprove))
+	mux.HandleFunc("POST /api/device/poll", s.withRateLimit("device", s.deviceRPM(), s.handleDevicePoll))
 
 	// Paired hubs & owner control proxy
-	mux.HandleFunc("GET /api/hubs", s.handleListHubs)
-	mux.HandleFunc("DELETE /api/hubs/{hubId}", s.handleUnpairHub)
-	mux.HandleFunc("/api/hubs/{hubId}/control/", s.handleControlProxy)
+	mux.HandleFunc("GET /api/hubs", s.withRateLimit("api", s.apiRPM(), s.handleListHubs))
+	mux.HandleFunc("DELETE /api/hubs/{hubId}", s.withRateLimit("auth", s.authRPM(), s.handleUnpairHub))
+	mux.HandleFunc("/api/hubs/{hubId}/control/", s.withRateLimit("api", s.apiRPM(), s.handleControlProxy))
 
 	// Web outsourcing orders & credits
-	mux.HandleFunc("POST /api/orders", s.handleCreateOrder)
-	mux.HandleFunc("GET /api/orders", s.handleListOrders)
-	mux.HandleFunc("GET /api/orders/{id}", s.handleGetOrder)
-	mux.HandleFunc("POST /api/orders/{id}/reply", s.handleReplyOrder)
-	mux.HandleFunc("POST /api/orders/{id}/cancel", s.handleCancelOrder)
-	mux.HandleFunc("POST /api/orders/{id}/rate", s.handleRateOrder)
-	mux.HandleFunc("GET /api/credits/balance", s.handleBuyerBalance)
-	mux.HandleFunc("GET /api/credits/history", s.handleBuyerHistory)
-	mux.HandleFunc("POST /api/credits/grant", s.handleBuyerGrant)
+	mux.HandleFunc("POST /api/orders", s.withRateLimit("orders", s.orderRPM(), s.handleCreateOrder))
+	mux.HandleFunc("GET /api/orders", s.withRateLimit("api", s.apiRPM(), s.handleListOrders))
+	mux.HandleFunc("GET /api/orders/{id}", s.withRateLimit("api", s.apiRPM(), s.handleGetOrder))
+	mux.HandleFunc("POST /api/orders/{id}/reply", s.withRateLimit("orders", s.orderRPM(), s.handleReplyOrder))
+	mux.HandleFunc("POST /api/orders/{id}/cancel", s.withRateLimit("orders", s.orderRPM(), s.handleCancelOrder))
+	mux.HandleFunc("POST /api/orders/{id}/rate", s.withRateLimit("orders", s.orderRPM(), s.handleRateOrder))
+	mux.HandleFunc("GET /api/credits/balance", s.withRateLimit("api", s.apiRPM(), s.handleBuyerBalance))
+	mux.HandleFunc("GET /api/credits/history", s.withRateLimit("api", s.apiRPM(), s.handleBuyerHistory))
+	mux.HandleFunc("POST /api/credits/grant", s.withRateLimit("orders", s.orderRPM(), s.handleBuyerGrant))
 
 	// Prometheus metrics
 	mux.Handle("GET /metrics", metrics.ProtectHandler(s.Metrics.Handler(), s.cfg.MetricsToken))

@@ -143,11 +143,16 @@
       "targets": [
         {
           "expr": "sum by (bucket) (increase(axpace_directory_rate_limited_total[15m]))",
-          "legendFormat": "{{bucket}}",
+          "legendFormat": "dir:{{bucket}}",
           "refId": "A"
+        },
+        {
+          "expr": "sum by (bucket) (increase(axpace_platform_rate_limited_total[15m]))",
+          "legendFormat": "api:{{bucket}}",
+          "refId": "B"
         }
       ],
-      "title": "Directory Rate Limit Rejections (15m)",
+      "title": "Rate Limit Rejections (15m)",
       "type": "timeseries"
     },
     {
