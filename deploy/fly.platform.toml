@@ -23,6 +23,7 @@ primary_region = "nrt"
   AXPACE_PLATFORM_URL = "https://api.axpace.app"
   AXPACE_WEB_URL = "https://axpace.app"
   AXPACE_PLATFORM_DATA = "/data/platform"
+  AXPACE_METRICS_LISTEN = ":9091"
   AXPACE_LEDGER_INITIAL_GRANT = "100"
   AXPACE_DEMO_HUB = "true"
   AXPACE_DIRECTORY_CLIENT_IP_HEADER = "Fly-Client-IP"
@@ -51,3 +52,10 @@ primary_region = "nrt"
   source = "platform_data"
   destination = "/data"
   processes = ["app"]
+
+# Private internal-only Prometheus scraping for Fly.io Managed Grafana (https://fly-metrics.net).
+# Port 9091 is intentionally NOT listed in [http_service], so it is unreachable from the public internet.
+# Public https://api.axpace.app/metrics remains protected by AXPACE_METRICS_TOKEN (Bearer auth).
+[metrics]
+  port = 9091
+  path = "/metrics"

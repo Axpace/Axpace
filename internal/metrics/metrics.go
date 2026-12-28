@@ -145,16 +145,39 @@ func ProtectHandler(h http.Handler, token string) http.Handler {
 	})
 }
 
+// ProtectPrivateHandler restricts a metrics handler to loopback, link-local, and
+// RFC1918/RFC4193 private network peers (for example Fly.io 6PN internal scrapers).
+// It is intended for a dedicated internal-only listener that is never exposed publicly.
+func ProtectPrivateHandler(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isPrivateOrLoopbackRemote(r.RemoteAddr) {
+			http.Error(w, "internal metrics endpoint restricted to private/loopback networks", http.StatusForbidden)
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
 func isLoopbackRemote(remoteAddr string) bool {
+	addr, ok := parseRemoteAddr(remoteAddr)
+	return ok && addr.IsLoopback()
+}
+
+func isPrivateOrLoopbackRemote(remoteAddr string) bool {
+	addr, ok := parseRemoteAddr(remoteAddr)
+	return ok && (addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast())
+}
+
+func parseRemoteAddr(remoteAddr string) (netip.Addr, bool) {
 	host := strings.TrimSpace(remoteAddr)
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
-		return false
+		return netip.Addr{}, false
 	}
-	return addr.Unmap().IsLoopback()
+	return addr.Unmap(), true
 }
 
 // Counter is a monotonically increasing float64 counter (stored as uint64 bits).

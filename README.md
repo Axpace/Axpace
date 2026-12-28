@@ -335,7 +335,7 @@ axpace serve -d --remote-control
 docker compose -f deploy/docker-compose.observability.yml up -d --build
 ```
 
-See [docs/platform-hosting.md](docs/platform-hosting.md) for environment variables, OAuth setup, and Grafana dashboard provisioning.
+See [docs/platform-hosting.md](docs/platform-hosting.md) for environment variables, OAuth setup, operator-only Fly.io Managed Grafana (`fly-metrics.net`) / Grafana Cloud scraping, and dashboard provisioning.
 
 ---
 

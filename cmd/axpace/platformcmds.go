@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/axpace/axpace/internal/config"
+	"github.com/axpace/axpace/internal/metrics"
 	"github.com/axpace/axpace/internal/platform"
 )
 
@@ -40,9 +41,10 @@ func newPlatformServeCmd() *cobra.Command {
 		webURL       string
 		dataDir      string
 		corsOrigins  string
-		adminToken   string
-		metricsToken string
-		initialGrant int64
+		adminToken    string
+		metricsToken  string
+		metricsListen string
+		initialGrant  int64
 		allowHTTP    bool
 		allowDevAuth bool
 		demoHub      bool
@@ -101,6 +103,9 @@ func newPlatformServeCmd() *cobra.Command {
 			if metricsToken == "" {
 				metricsToken = strings.TrimSpace(os.Getenv("AXPACE_METRICS_TOKEN"))
 			}
+			if metricsListen == "" {
+				metricsListen = strings.TrimSpace(os.Getenv("AXPACE_METRICS_LISTEN"))
+			}
 			if !cmd.Flags().Changed("allow-http") {
 				allowHTTP = envTruthy("AXPACE_ALLOW_HTTP")
 			}
@@ -154,11 +159,23 @@ func newPlatformServeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var metricsLn net.Listener
+			if metricsListen != "" {
+				metricsLn, err = net.Listen("tcp", metricsListen)
+				if err != nil {
+					_ = ln.Close()
+					return fmt.Errorf("listen internal metrics (%s): %w", metricsListen, err)
+				}
+			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
 			if demoHub {
 				if err := ps.StartDemoHub(ctx); err != nil {
+					if metricsLn != nil {
+						_ = metricsLn.Close()
+					}
+					_ = ln.Close()
 					return err
 				}
 			}
@@ -168,6 +185,26 @@ func newPlatformServeCmd() *cobra.Command {
 				ReadHeaderTimeout: 10 * time.Second,
 				IdleTimeout:       120 * time.Second,
 				BaseContext:       func(net.Listener) context.Context { return ctx },
+			}
+			var metricsSrv *http.Server
+			var metricsErrCh chan error
+			if metricsLn != nil {
+				mmux := http.NewServeMux()
+				mmux.Handle("GET /metrics", metrics.ProtectPrivateHandler(ps.Metrics.Handler()))
+				metricsSrv = &http.Server{
+					Handler:           mmux,
+					ReadHeaderTimeout: 5 * time.Second,
+					IdleTimeout:       60 * time.Second,
+					BaseContext:       func(net.Listener) context.Context { return ctx },
+				}
+				metricsErrCh = make(chan error, 1)
+				go func() {
+					err := metricsSrv.Serve(metricsLn)
+					if errors.Is(err, http.ErrServerClosed) {
+						err = nil
+					}
+					metricsErrCh <- err
+				}()
 			}
 			var wg sync.WaitGroup
 			wg.Add(2)
@@ -186,10 +223,16 @@ func newPlatformServeCmd() *cobra.Command {
 				sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				_ = srv.Shutdown(sctx)
+				if metricsSrv != nil {
+					_ = metricsSrv.Shutdown(sctx)
+				}
 			}()
 
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, tr("Axpace unified platform server listening: %s -> %s\n", "Axpace 통합 플랫폼 서버 실행 중: %s → %s\n"), strings.TrimRight(selfURL, "/"), ln.Addr())
+			if metricsLn != nil {
+				fmt.Fprintf(out, tr("Internal metrics endpoint (private/loopback only): http://%s/metrics\n", "내부 메트릭 엔드포인트 (사설/루프백 네트워크 전용): http://%s/metrics\n"), metricsLn.Addr())
+			}
 			fmt.Fprintf(out, tr("Web frontend: %s   Data: %s   Initial credits: %d\n", "웹 프론트엔드: %s   데이터: %s   초기 크레딧: %d\n"), strings.TrimRight(webURL, "/"), dataDir, initialGrant)
 			fmt.Fprintf(out, tr("Pair hub: axpace login --platform %s\n", "허브 연결: axpace login --platform %s\n"), strings.TrimRight(selfURL, "/"))
 
@@ -197,10 +240,14 @@ func newPlatformServeCmd() *cobra.Command {
 			stop()
 			<-shutdownDone
 			wg.Wait()
+			var metricsServeErr error
+			if metricsErrCh != nil {
+				metricsServeErr = <-metricsErrCh
+			}
 			if !errors.Is(serveErr, http.ErrServerClosed) {
 				return serveErr
 			}
-			return nil
+			return metricsServeErr
 		},
 	}
 
@@ -213,6 +260,7 @@ func newPlatformServeCmd() *cobra.Command {
 	f.Int64Var(&initialGrant, "initial-grant", 100, tr("Initial free credit grant per signed-in account (once per user)", "로그인 계정당 1회 초기 지급 무료 크레딧"))
 	f.StringVar(&adminToken, "admin-token", "", tr("Ledger admin token (or AXPACE_LEDGER_ADMIN_TOKEN)", "원장 관리자 토큰 (또는 AXPACE_LEDGER_ADMIN_TOKEN)"))
 	f.StringVar(&metricsToken, "metrics-token", "", tr("Prometheus /metrics bearer token (or AXPACE_METRICS_TOKEN)", "/metrics Prometheus 인증 토큰 (또는 AXPACE_METRICS_TOKEN)"))
+	f.StringVar(&metricsListen, "metrics-listen", "", tr("Dedicated private/loopback-only /metrics listen address (e.g. :9091 for Fly.io [metrics], or AXPACE_METRICS_LISTEN)", "사설/루프백 네트워크 전용 /metrics 리슨 주소 (예: Fly.io [metrics]용 :9091, 또는 AXPACE_METRICS_LISTEN)"))
 	f.BoolVar(&allowHTTP, "allow-http", false, tr("Allow http:// for local testing (do not use in production)", "http:// 및 로컬 테스트 허용 (운영 금지)"))
 	f.BoolVar(&allowDevAuth, "allow-dev-auth", false, tr("Allow dev quick sign-in and test credit top-ups", "개발용 간편 로그인 및 테스트 크레딧 충전 허용"))
 	f.BoolVar(&demoHub, "demo-hub", false, tr("Start built-in official demo Spaces (sandbox-echo 0 cr, escrow-demo 10 cr)", "공식 데모 스페이스(sandbox-echo 0 cr, escrow-demo 10 cr) 함께 실행"))
