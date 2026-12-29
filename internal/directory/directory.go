@@ -103,7 +103,10 @@ type RegisterRequest struct {
 type Server struct {
 	// URL is the directory's own public address; tokens must be made for it.
 	URL string
-	db  *sql.DB
+	// ExtraAudiences lists additional public base URLs accepted as valid JWT `aud` values
+	// (for example accepting https://directory.axpace.app when the unified platform serves on https://api.axpace.app).
+	ExtraAudiences []string
+	db             *sql.DB
 	// HTTPClient fetches registering hubs.
 	HTTPClient *http.Client
 	// AllowHTTP accepts hub addresses without TLS and skips private-IP SSRF checks (local testing only).
@@ -257,6 +260,22 @@ func (s *Server) Handler() http.Handler {
 	return withReadCORS(mux)
 }
 
+func (s *Server) audienceAllowed(aud string) bool {
+	want := strings.TrimRight(strings.TrimSpace(aud), "/")
+	if want == "" {
+		return false
+	}
+	if want == strings.TrimRight(strings.TrimSpace(s.URL), "/") {
+		return true
+	}
+	for _, extra := range s.ExtraAudiences {
+		if e := strings.TrimRight(strings.TrimSpace(extra), "/"); e != "" && want == e {
+			return true
+		}
+	}
+	return false
+}
+
 // caller checks the hub token: it must be made for this directory and used once.
 func (s *Server) caller(r *http.Request) (string, error) {
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -264,7 +283,7 @@ func (s *Server) caller(r *http.Request) (string, error) {
 		return "", errors.New("허브 서명 토큰이 필요합니다")
 	}
 	now := s.Now()
-	c, err := identity.VerifyToken(tok, func(aud string) bool { return strings.TrimRight(aud, "/") == s.URL }, now)
+	c, err := identity.VerifyToken(tok, s.audienceAllowed, now)
 	if err != nil {
 		return "", err
 	}

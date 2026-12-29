@@ -22,6 +22,8 @@
 | `AXPACE_LEDGER_ADMIN_TOKEN` | (empty) | Bearer token for `POST /v1/grant` and admin hold release |
 | `AXPACE_METRICS_TOKEN` | (empty) | Bearer token protecting public `GET /metrics` (loopback-only when empty) |
 | `AXPACE_METRICS_LISTEN` | (empty) | Optional dedicated internal-only `/metrics` listener (e.g. `:9091` for Fly.io `[metrics]`), restricted to private/loopback networks |
+| `AXPACE_DIRECTORY_EXTRA_AUDIENCES` | (empty) | Comma-separated alias URLs accepted as directory JWT `aud` (e.g. `https://directory.axpace.app`) |
+| `AXPACE_PLATFORM_AUTH_RPM` / `ORDER_RPM` / `API_RPM` | `30` / `30` / `120` | Per-IP rate limits for `/api/auth/*`, `/api/orders` writes, and general `/api/*` endpoints (`-1` disables) |
 | `AXPACE_ALLOW_DEV_AUTH` | `false` | Enable `/api/auth/dev-login` and `/api/credits/grant` for local testing |
 | `AXPACE_ALLOW_HTTP` | `false` | Allow `http://` and loopback targets for local development only |
 | `AXPACE_GITHUB_CLIENT_ID` / `SECRET` | (empty) | GitHub OAuth app credentials (`<platform-url>/api/auth/github/callback`) |

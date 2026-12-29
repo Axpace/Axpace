@@ -46,10 +46,14 @@ func newPlatformServeCmd() *cobra.Command {
 		metricsListen string
 		initialGrant  int64
 		allowHTTP    bool
-		allowDevAuth bool
-		demoHub      bool
-		trustProxy   bool
-		clientIPHdr  string
+		allowDevAuth    bool
+		demoHub         bool
+		trustProxy      bool
+		clientIPHdr     string
+		extraDirAuds    string
+		authRatePerMin  int
+		orderRatePerMin int
+		apiRatePerMin   int
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -121,6 +125,36 @@ func newPlatformServeCmd() *cobra.Command {
 			if !cmd.Flags().Changed("client-ip-header") {
 				clientIPHdr = strings.TrimSpace(os.Getenv("AXPACE_DIRECTORY_CLIENT_IP_HEADER"))
 			}
+			if !cmd.Flags().Changed("directory-extra-audiences") {
+				extraDirAuds = strings.TrimSpace(os.Getenv("AXPACE_DIRECTORY_EXTRA_AUDIENCES"))
+			}
+			if !cmd.Flags().Changed("auth-rpm") {
+				if v := strings.TrimSpace(os.Getenv("AXPACE_PLATFORM_AUTH_RPM")); v != "" {
+					if n, err := strconv.Atoi(v); err == nil {
+						authRatePerMin = n
+					}
+				}
+			}
+			if !cmd.Flags().Changed("order-rpm") {
+				if v := strings.TrimSpace(os.Getenv("AXPACE_PLATFORM_ORDER_RPM")); v != "" {
+					if n, err := strconv.Atoi(v); err == nil {
+						orderRatePerMin = n
+					}
+				}
+			}
+			if !cmd.Flags().Changed("api-rpm") {
+				if v := strings.TrimSpace(os.Getenv("AXPACE_PLATFORM_API_RPM")); v != "" {
+					if n, err := strconv.Atoi(v); err == nil {
+						apiRatePerMin = n
+					}
+				}
+			}
+			var extraAudiences []string
+			for _, part := range strings.Split(extraDirAuds, ",") {
+				if a := strings.TrimSpace(part); a != "" {
+					extraAudiences = append(extraAudiences, a)
+				}
+			}
 			if corsOrigins == "" {
 				corsOrigins = strings.TrimSpace(os.Getenv("AXPACE_CORS_ORIGINS"))
 			}
@@ -142,8 +176,12 @@ func newPlatformServeCmd() *cobra.Command {
 				AllowHTTP:          allowHTTP,
 				AllowDevAuth:       allowDevAuth,
 				DemoHub:            demoHub,
-				TrustProxy:         trustProxy,
-				ClientIPHeader:     clientIPHdr,
+				TrustProxy:              trustProxy,
+				ClientIPHeader:          clientIPHdr,
+				ExtraDirectoryAudiences: extraAudiences,
+				AuthRatePerMin:          authRatePerMin,
+				OrderRatePerMin:         orderRatePerMin,
+				APIRatePerMin:           apiRatePerMin,
 				GitHubClientID:     strings.TrimSpace(os.Getenv("AXPACE_GITHUB_CLIENT_ID")),
 				GitHubClientSecret: strings.TrimSpace(os.Getenv("AXPACE_GITHUB_CLIENT_SECRET")),
 				GoogleClientID:     strings.TrimSpace(os.Getenv("AXPACE_GOOGLE_CLIENT_ID")),
@@ -266,6 +304,10 @@ func newPlatformServeCmd() *cobra.Command {
 	f.BoolVar(&demoHub, "demo-hub", false, tr("Start built-in official demo Spaces (sandbox-echo 0 cr, escrow-demo 10 cr)", "공식 데모 스페이스(sandbox-echo 0 cr, escrow-demo 10 cr) 함께 실행"))
 	f.BoolVar(&trustProxy, "trust-proxy", false, tr("Trust reverse-proxy X-Forwarded-For header", "리버스 프록시 X-Forwarded-For 신뢰"))
 	f.StringVar(&clientIPHdr, "client-ip-header", "", tr("Proxy client IP header name", "프록시 클라이언트 IP 헤더 이름"))
+	f.StringVar(&extraDirAuds, "directory-extra-audiences", "", tr("Extra directory JWT audience URLs (comma-separated, e.g. https://directory.axpace.app)", "추가 디렉터리 JWT audience URL 목록 (쉼표 구분, 예: https://directory.axpace.app)"))
+	f.IntVar(&authRatePerMin, "auth-rpm", 0, tr("Auth API requests per IP per minute (0 = default 30, -1 = unlimited)", "인증 API IP당 분당 요청 제한 (0=기본 30, -1=무제한)"))
+	f.IntVar(&orderRatePerMin, "order-rpm", 0, tr("Order write API requests per IP per minute (0 = default 30, -1 = unlimited)", "주문 쓰기 API IP당 분당 요청 제한 (0=기본 30, -1=무제한)"))
+	f.IntVar(&apiRatePerMin, "api-rpm", 0, tr("General platform API requests per IP per minute (0 = default 120, -1 = unlimited)", "일반 플랫폼 API IP당 분당 요청 제한 (0=기본 120, -1=무제한)"))
 	return cmd
 }
 
